@@ -35,6 +35,8 @@ const QQ_CSS = `
 .cpq-select{width:100%;border:1px solid var(--line);background:#faf7ef;border-radius:8px;padding:6px 8px;font-size:11px;margin-top:4px;color:var(--ink)}
 .cpq-result{margin-top:8px;font-size:10.5px;color:var(--teal);white-space:pre-wrap;word-break:break-all}
 .cpq details{border-top:1px solid var(--line);margin-top:12px;padding-top:10px}.cpq summary{cursor:pointer;font-size:11px;color:var(--muted);list-style:none}.cpq summary::-webkit-details-marker{display:none}.cpq summary::before{content:'▸';display:inline-block;margin-right:5px;color:#a39b8b;transition:.15s}.cpq details[open] summary::before{transform:rotate(90deg)}
+.cpq-nav{display:flex;flex-wrap:wrap;gap:5px;margin-top:14px}.cpq-nav .cpq-btn{padding:7px 14px;font-size:13px}.cpq-nav [aria-pressed=true]{background:#356f67;color:white;border-color:#356f67}
+.cpq .cpq-grid{display:block}.cpq [hidden]{display:none!important}.cpq .cpq-list{max-height:350px}.cpq :focus-visible{outline:3px solid #b48b4e;outline-offset:2px}
 @media(max-width:900px){.cpq-grid{grid-template-columns:1fr}.cpq-stats{grid-template-columns:1fr 1fr}.cpq-settings,.cpq-group-form{grid-template-columns:1fr}}
 `;
 
@@ -129,7 +131,8 @@ export default {
         const saveBtn = el('button', 'cpq-btn primary cpq-save', '保存设置');
         saveBtn.type = 'button';
         const msg = el('div', 'cpq-msg');
-        settingsCard.append(settingsLbl, setupHint, settings, saveBtn, msg);
+        settingsCard.append(settingsLbl, setupHint, settings, saveBtn);
+        msg.setAttribute('role', 'status');
 
         const groupCard = el('div', 'cpq-card');
         const groupLbl = el('div', 'cpq-lbl');
@@ -147,8 +150,25 @@ export default {
         const groupResult = el('div', 'cpq-result');
         groupCard.append(groupLbl, groupForm, groupBtn, groupResult);
 
-        grid.append(messagesCard, eventsCard, settingsCard, groupCard);
-        app.append(grid);
+        const nav = el('nav', 'cpq-nav');
+        nav.setAttribute('aria-label', 'QQ 功能');
+        const views = [['消息', messagesCard], ['连接设置', settingsCard], ['事件记录', eventsCard], ['群管理', groupCard]];
+        let selected = '消息';
+        const choose = (label) => {
+          selected = label;
+          for (const [key, card, tab] of views) {
+            card.hidden = key !== label;
+            tab.setAttribute('aria-pressed', String(key === label));
+          }
+        };
+        for (const view of views) {
+          const [label, card] = view;
+          const tab = el('button', 'cpq-btn', label);
+          tab.type = 'button'; tab.addEventListener('click', () => choose(label));
+          view.push(tab); nav.append(tab); grid.append(card);
+        }
+        choose(selected);
+        app.append(nav, msg, grid);
         root.append(app);
 
         let snapshot = null;
@@ -183,7 +203,7 @@ export default {
           if (!snapshot) return;
           const status = snapshot.status || {};
           if (firstStatus) {
-            if (status.state !== 'online') grid.prepend(settingsCard);
+            if (status.state !== 'online' && selected === '消息') choose('连接设置');
             firstStatus = false;
           }
           const [label, tone] = stateInfo(status.state);
@@ -215,6 +235,7 @@ export default {
           updateField(urlInput, snapshot.config?.wsUrl || status.wsUrl || '');
           updateField(receiveInput, snapshot.config?.receive || 'private:*');
           updateField(sttInput, snapshot.config?.sttCommand || '');
+          connectBtn.hidden = status.state === 'online'; disconnectBtn.hidden = status.state === 'disabled' || status.state === 'offline';
           connectBtn.disabled = busy; disconnectBtn.disabled = busy; saveBtn.disabled = busy;
           if (status.lastError) showMsg(status.lastError, true);
         };

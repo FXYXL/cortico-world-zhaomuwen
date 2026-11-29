@@ -1,10 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import { create, defaults } from '../src/index.ts';
+import { COMPANION_CONFIG_GROUPS } from '../src/config.ts';
 
 function world(extraCfg: Record<string, unknown> = {}) {
   const dataDir = mkdtempSync(join(tmpdir(), 'companion-panel-'));
@@ -101,12 +102,13 @@ test('merges 返回合并摘要，供新面板撤销', async () => {
 
 test('QQ/B站面板和工具默认关闭，打开可选开关后才出现', async () => {
   const off = world();
-  assert.deepEqual(off.webUi().panels.map((panel) => panel.id), ['life']);
+  assert.deepEqual(off.webUi().panels.map((panel) => panel.id), ['life', 'settings']);
+  assert.deepEqual((off.webUi() as { config?: unknown[] }).config, []);
   assert.equal(off.tools().some((tool) => tool.name.startsWith('qq_')), false);
   const offRecent = await off.tools().find((tool) => tool.name === 'qq_recent')?.handler({});
   assert.equal(offRecent, undefined);
   const on = world({ qqChannelEnabled: true, biliChannelEnabled: true });
-  assert.deepEqual(on.webUi().panels.map((panel) => panel.id), ['life', 'qq', 'bili']);
+  assert.deepEqual(on.webUi().panels.map((panel) => panel.id), ['life', 'qq', 'bili', 'settings']);
   const onNames = on.tools().map((tool) => tool.name);
   assert.ok(onNames.includes('qq_status'));
   assert.ok(onNames.includes('qq_recent'));
@@ -143,4 +145,30 @@ test('decideProactive 返回效用 terms 和 threshold', () => {
   assert.ok(Array.isArray(result.terms));
   assert.ok((result.terms as unknown[]).length >= 2);
   assert.equal(typeof result.threshold, 'number');
+});
+
+
+test('设置页只读取声明的字段，替换旧的自动配置页', async (t) => {
+  const dataDir = mkdtempSync(join(tmpdir(), 'coo-settings-'));
+  const cfg = { ...defaults(), biliChannelEnabled: true };
+  const dir = join(dataDir, 'private-companion', 'bili');
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, 'selfwatch-config.json'), JSON.stringify({ enabled: true, everyMinutes: 100, topics: '月亮' }));
+  const w = create({ id: 'companion', cfg, timezone: 'Asia/Shanghai', botDir: dataDir, dataDir, repoRoot: dataDir,
+    secret: () => '', persist: (patch: Partial<typeof cfg>) => Object.assign(cfg, patch) } as never) as any;
+  t.after(() => { w.memoryStore.close(); rmSync(dataDir, { recursive: true, force: true }); });
+  w.migrateSelfWatchSettings();
+  const fields = await w.webUi().invoke('settings', 'fields', []);
+  const groups = COMPANION_CONFIG_GROUPS;
+  const paths = groups.flatMap((g: any) => Object.keys(g.schema.properties));
+  assert.deepEqual(fields.map((f: any) => f.path).sort(), paths.sort());
+  assert.deepEqual(w.webUi().config, []);
+  assert.equal(new Set(paths).size, paths.length);
+  assert.equal(fields.find((f: any) => f.key === 'biliSelfWatchTopics').value, '月亮');
+  cfg.biliSelfWatchTopics = '水族箱';
+  w.migrateSelfWatchSettings();
+  assert.equal(w.biliSelfWatchConfig().topics, '水族箱');
+  await w.invokeBiliPanel('selfwatch', [{ enabled: false, topics: '', everyMinutes: 180 }]);
+  assert.equal(cfg.biliSelfWatchEnabled, false);
+  assert.equal(cfg.biliSelfWatchTopics, '');
 });

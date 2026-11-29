@@ -39,6 +39,8 @@ const BILI_CSS = `
 .cpb-msg{display:none;margin-top:8px;padding:6px 8px;border-radius:8px;font-size:10.5px;background:#e2efea;color:#2f625b}.cpb-msg.bad{background:#f7e3dd;color:#8f4637}.cpb-msg.on{display:block}
 .cpb-account{display:flex;gap:11px;align-items:center}.cpb-face{width:52px;height:52px;border-radius:50%;object-fit:cover;background:#eee6da;border:1px solid var(--line)}
 .cpb-account b{display:block;font-size:14px}.cpb-account span{display:block;color:var(--muted);font-size:10.5px;margin-top:2px}
+.cpb-result{text-align:left;color:var(--ink);font:inherit}.cpb-detail2 .cpb-result{width:100%;margin:5px 0}
+.cpb-detail2{max-height:360px;overflow:auto}.cpb-detail2:empty{display:none}.cpb :focus-visible{outline:3px solid #ad7c45;outline-offset:2px}
 @media(max-width:900px){.cpb-grid{grid-template-columns:1fr}.cpb-search{flex-direction:column}.cpb-search .cpb-input{min-width:0}}
 `;
 
@@ -103,7 +105,11 @@ export default {
             const result = await ctx.invoke('history', [20]); const rows = result.history || [];
             detail.replaceChildren(el('b', '', '观看记录'));
             if (!rows.length) detail.append(el('p', '', '没有读取到观看记录。'));
-            for (const row of rows) detail.append(el('p', '', `${row.title}（${row.bvid}）· ${row.author}`));
+            for (const row of rows) {
+              const link = el('button', 'cpb-result', row.title || row.bvid);
+              link.type = 'button'; link.addEventListener('click', () => void showInfo(row.bvid));
+              detail.append(link);
+            }
             searchMsg.textContent = rows.length ? `最近 ${rows.length} 条` : '';
           } catch (error) { searchMsg.textContent = `读取失败：${error instanceof Error ? error.message : String(error)}`; }
         };
@@ -154,7 +160,7 @@ export default {
               const data = await ctx.invoke('search', [query, 8]); const hits = data.hits || [];
               searchMsg.textContent = hits.length ? `找到 ${hits.length} 条` : '没有找到。';
               for (const hit of hits) {
-                const row = el('div', 'cpb-result'); row.append(el('b', '', hit.title || hit.bvid), el('span', '', `${hit.author || ''} · ${hit.bvid} · ${hit.duration || 0} 秒`));
+                const row = el('button', 'cpb-result'); row.type = 'button'; row.append(el('b', '', hit.title || hit.bvid), el('span', '', `${hit.author || ''} · ${hit.bvid} · ${hit.duration || 0} 秒`));
                 row.addEventListener('click', () => void showInfo(hit.bvid)); results.append(row);
               }
             }
@@ -256,7 +262,7 @@ export default {
         };
         ctx.interval(() => { void pollLogin(); }, 2500);
         await Promise.all([loadStatus(), loadObservation()]);
-        ctx.interval(() => { void loadObservation(); }, 5_000);
+        ctx.interval(() => { if (!doc.hidden) void loadObservation(); }, 5_000);
       },
     },
   },

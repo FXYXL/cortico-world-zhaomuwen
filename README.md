@@ -5,7 +5,7 @@
 > 把 AstrBot 插件 [`astrbot_plugin_private_companion`](https://github.com/menglimi/astrbot_plugin_private_companion)（中文名同样是「我会永远陪着你」）里
 > **“有自己的生活、会在合适的时候主动开口”** 这套机制，独立实现成 Coopanion 的 World 扩展。
 
-npm：`cortico-world-private-companion` · 当前 `0.8.8`（已发布）。首次升级请先备份 `records.json`/`.bak`/`state.json`。
+npm：`cortico-world-private-companion` · 当前 `0.8.9`（已发布）。首次升级请先备份 `records.json`/`.bak`/`state.json`。
 
 ## 致谢与来源
 
@@ -36,7 +36,11 @@ npm：`cortico-world-private-companion` · 当前 `0.8.8`（已发布）。首�
 - **主动开口**：QQ 群聊、B站观看、记忆里的未完成话头、日程/天气/节日一起进入效用判断，决定“现在值不值得开口”，而不是随机问候。
 - **模型跨通道做事**：在 QQ 里看到 B站链接可以转去观看/一起看，在 B站看完也可以回到 QQ 分享；通道是工具，不抢对话。
 
-开启「B站自己看」后，鱼鱼在清醒、有精力、没在忙，且距离上次聊天至少 30 分钟时才有机会选片。每次选片，新片和重看各有一半机会，片源不足时用另一边补。新片从兴趣搜索或热门里挑，重看用 B 站历史和鱼鱼自己的观看账，近期重看有 24 小时间隔。原有的观看间隔和文字、画面额度继续生效。鱼鱼可以在主动联系关闭时自己看。她选择现在分享或延后分享时，开口仍遵守免打扰和频率规则。
+「鱼鱼闲时主动做事」默认开启。清醒、有精力、未在忙且至少 30 分钟无人说话时，一段新的空闲、日程、心情或时段变化可以给鱼鱼一次选择。相同情境当天只问一次，两次至少隔 45 分钟。鱼鱼可以单纯想逛逛，也可以写一条生活手记，或什么都不做。手记在生活面板的日记中查看。开启 QQ 设置里的「允许闲时发 QQ 空间说说」后，已连接的 SnowLuma / NapCat 账号也可以发好友可见的文字动态，每个本地自然日最多尝试一次。
+
+在扩展的「配置」页签可以按场景浏览或搜索全部配置。首页显示常用开关，分类里的字段直接展示；修改后约 700 毫秒自动保存，也可以点「保存修改」手动写入。
+
+开启「B站自己看」后，选择时会列出新片和看过的旧片，也会提醒鱼鱼上次主动选了什么。鱼鱼点名 BV、选择文字或带画面。也可以按自己的兴趣搜新片，或凭记得的标题关键词查找清单外的老片，再决定看不看。点名的片子不可用时本次跳过。不再按固定间隔自动抽片，只在闲时活动里由她选择；每日文字/画面额度继续生效。看完后鱼鱼独立选择现在分享、延后或自己留着，并逐项决定评论、@、点赞和投币。想分享的感受会进入主动联系的由头系统，遵守原有免打扰和频率设置。
 
 看完后鱼鱼也会考虑是否点赞、投一枚币或留条评论。决定评论后，她再判断要不要 @ 主人。点赞、投币和顶层评论都按账号与视频去重，仍使用现有互动开关和评论额度。
 
@@ -75,7 +79,7 @@ QQ 和 B站都可以单独关闭；只开记忆也完整可用，打开通道后
 ```powershell
 cd "D:\Coopanion\data\extensions"
 # package.json → dependencies 加：
-#   "cortico-world-private-companion": "^0.8.8"
+#   "cortico-world-private-companion": "^0.8.9"
 node "D:\Coopanion\resources\app\node_modules\pnpm\bin\pnpm.cjs" install --no-frozen-lockfile
 ```
 
@@ -166,7 +170,7 @@ node "D:\Coopanion\resources\app\node_modules\pnpm\bin\pnpm.cjs" install --no-fr
 
 ## 记忆面板
 
-World 页新增「记忆」面板（`src/webui/client.js`）：
+World 页提供「生活与记忆」面板（`src/webui/client.js`）：
 
 - **概览**：记录/事件数、kind 与 scope 分布、规则/人物/话头、归档、合并摘要、隔离区、上次巩固/合并/反思；
 - **此刻**：心情/精力/正在做什么、今日主动与走神额度；

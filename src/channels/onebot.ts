@@ -447,13 +447,16 @@ export class OneBotChannel {
       socket.on('open', () => {
         clearTimeout(openTimer);
         this.state = 'online';
+        this.statusExtra.selfId = '';
+        this.statusExtra.appName = '';
+        this.statusExtra.appVersion = '';
         this.statusExtra.connectedAt = new Date().toISOString();
         this.reconnectCount = 0;
         void this.call('get_login_info').then((result) => {
           const data = result && typeof result === 'object' ? (result as Record<string, unknown>).data as Record<string, unknown> | undefined : undefined;
           if (data) {
             this.statusExtra.selfId = String(data.user_id ?? '');
-            this.statusExtra.appName = asString(data.nickname);
+            if (!this.statusExtra.appName) this.statusExtra.appName = asString(data.nickname);
           }
         }).catch(() => {});
         void this.call('get_version_info').then((result) => {

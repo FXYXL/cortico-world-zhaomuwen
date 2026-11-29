@@ -1,5 +1,8 @@
 # 发布与更新（npm）
 
+> 本文的流程仍然有效，但示例版本（0.4.x）和用例数（92）是历史数字。  
+> 当前版本、测试数、Git 状态以 `package.json`、`CHANGELOG.md` 和根目录 `HANDOFF.md` 为准。
+
 包名：**`cortico-world-private-companion`**（2026-10-29 查过 npm 上 404，可用）。
 npm 上的名字与 Coopanion 市场展示名互不影响：卡片显示 `cortico.displayName`「我会永远陪着你」。
 

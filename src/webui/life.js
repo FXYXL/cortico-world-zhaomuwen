@@ -177,6 +177,7 @@ const CSS = `
 .cp-app.cp-mid .cp-now-dec{grid-column:1/3}
 .cp-app.cp-mid .cp-dec{grid-column:1/3}
 .cp-app.cp-mid .cp-mini,.cp-app.cp-mid .cp-side,.cp-app.cp-mid .cp-feed{grid-column:1/3}
+.cp-tabs{max-width:100%;flex-wrap:wrap}.cp-app :focus-visible{outline:3px solid #ad7c45;outline-offset:2px}
 @media(max-width:1250px){
   .cp-grid{grid-template-columns:1fr 1fr}
   .cp-hero{grid-column:1}.cp-day{grid-column:2}.cp-dec{grid-column:1/3}
@@ -334,7 +335,11 @@ export default {
           app.classList.toggle('cp-mid', width >= 760 && width < 1120);
         };
         fit();
-        if (typeof ResizeObserver === 'function') new ResizeObserver(fit).observe(app);
+        if (typeof ResizeObserver === 'function') {
+          const observer = new ResizeObserver(fit);
+          observer.observe(app);
+          ctx.own({ dispose: () => observer.disconnect() });
+        }
 
         let dash = null;
         let graph = null;
@@ -382,7 +387,10 @@ export default {
           if (id !== 'memory') setGraphFullscreen(false);
           if (id === 'memory' && current !== 'memory' && canvasState) setAutoRotate(true);
           current = id;
-          for (const [key, button] of tabButtons) button.classList.toggle('on', key === id);
+          for (const [key, button] of tabButtons) {
+            button.classList.toggle('on', key === id);
+            button.setAttribute('aria-pressed', String(key === id));
+          }
           nowView.style.display = id === 'now' ? '' : 'none';
           memoryView.style.display = id === 'memory' ? '' : 'none';
           mindView.style.display = id === 'mind' ? '' : 'none';
@@ -428,7 +436,7 @@ export default {
           const a = el('div', 'cp-avatar', '鲸');
           a.style.width = '58px'; a.style.height = '58px'; a.style.fontSize = '28px';
           const info = el('div');
-          info.append(el('p', 'cp-name', '我会永远陪着你'));
+          info.append(el('p', 'cp-name', d.name || '大肥鱼'));
           const rel = d.relationship;
           info.append(el('div', 'cp-sub', `${rel.relation || '陪伴'} · 认识第 ${rel.daysTogether ?? '—'} 天`));
           const chips = el('div', 'cp-row');
@@ -473,7 +481,7 @@ export default {
           dayCard.classList.add('cp-daywide');
           const feed = renderFeed(d.mind || []);
           feed.classList.add('cp-feed');
-          nowView.append(grid, dayCard, feed);
+          nowView.append(grid, dayCard, renderJournal(d), feed);
         }
 
         function renderDay(d) {
@@ -690,17 +698,21 @@ export default {
           modelCard.append(model);
           grid.append(modelCard);
           bondView.append(grid);
+          bondView.append(renderJournal(d));
+        }
+
+        function renderJournal(d) {
           const card = section('最近日记');
           const list = el('div');
-          for (const entry of d.timeline.filter((event) => event.kind === 'journal').slice(-5).reverse()) {
+          for (const entry of [...(d.journal || [])].reverse()) {
             const line = el('div', 'cp-ev');
             line.style.marginBottom = '6px';
-            line.textContent = new Date(entry.at).toLocaleDateString('zh-CN') + ' · ' + entry.text;
+            line.textContent = new Date(entry.ts).toLocaleDateString('zh-CN') + ' · ' + entry.kind + ' · ' + entry.text;
             list.append(line);
           }
           if (!list.childNodes.length) list.append(el('div', 'cp-empty', '还没有日记。'));
           card.append(list);
-          bondView.append(card);
+          return card;
         }
 
         function makeMemoryView() {

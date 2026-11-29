@@ -108,6 +108,17 @@ export class BiliWatchLedger {
     return this.entries.slice(-Math.max(1, Math.min(200, limit))).reverse();
   }
 
+  searchTitle(query: string, limit = 16): BiliWatchEntry[] {
+    const key = titleKey(query);
+    if (!key) return [];
+    const found = new Map<string, BiliWatchEntry>();
+    for (let i = this.entries.length - 1; i >= 0 && found.size < limit; i--) {
+      const item = this.entries[i];
+      if (!found.has(item.bvid) && titleKey(item.title).includes(key)) found.set(item.bvid, item);
+    }
+    return [...found.values()];
+  }
+
   count(): number {
     return this.entries.length + this.legacyBvids.size;
   }

@@ -13,6 +13,21 @@ const obj = (properties: Record<string, unknown>, required: string[]): Record<st
 
 export const TOOL_SPECS: ToolSpec[] = [
   {
+    name: 'companion_idle_decide',
+    description: '收到闲时活动邀请时选一次。视频填新片或重看、确切 BV 和观看方式。手记或好友可见的 QQ 动态填正文。也可以什么都不做。',
+    parameters: obj({
+      opportunity: { type: 'string', description: '本次活动编号' },
+      query: { type: 'string', description: 'find_old 按标题找旧片，find_new 按兴趣找新片，找到后再选' },
+      action: { type: 'string', enum: ['skip', 'journal', 'qzone', 'discover', 'rewatch', 'find_old', 'find_new'] },
+      bvid: { type: 'string', description: '想看的那条视频' },
+      mode: { type: 'string', enum: ['text', 'frames'] },
+      allow_text_fallback: { type: 'boolean', description: '抽帧失败时是否愿意只看文字' },
+      reason: { type: 'string', description: '自己此刻为什么想这样做' },
+      text: { type: 'string', description: '生活手记或空间说说的正文' },
+    }, ['opportunity', 'action']),
+    tags: ['write'],
+  },
+  {
     name: 'companion_state',
     description:
       '查看或修改你自己此刻的状态：精力、心情、正在做什么、在哪。'
@@ -720,6 +735,7 @@ export const TOOL_SPECS: ToolSpec[] = [
 
 /** 给人看的一句话（设置页与市场）。 */
 export const TOOL_SUMMARIES: Record<string, string> = {
+  companion_idle_decide: '为这次空闲选择一项活动，也可以跳过。',
   companion_state: '查看/修改角色自己的精力、心情、在做什么。',
   companion_agenda: '查看/安排今天的节目单。',
   companion_profile: '读写关系卡：称呼、关系、生日、偏好。',

@@ -6,6 +6,8 @@
  * 只管“它自己的生活在动”和“什么时候它想开口”。人格仍由 CONSTITUTION.md 提供。
  */
 import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
+import { randomUUID } from 'node:crypto';
+import { idleVideoMenu, shortlist, type IdleHistory, type IdleOpportunity } from './idle-activities.ts';
 import { tmpdir } from 'node:os';
 import { execFile, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
@@ -54,7 +56,8 @@ import { formatLocal, hmToMinutes, humanSpan, inWindow, localParts, startOfLocal
 const ENV_PROMPT_FILE = fileURLToPath(new URL('../ENV_PROMPT.md', import.meta.url));
 const TICK_MS = 60_000;
 const BILI_SELF_WATCH_IDLE_MS = 30 * 60_000;
-const BILI_SELF_WATCH_RETRY_MS = 15 * 60_000;
+const IDLE_DECISION_TTL = 10 * 60_000;
+const IDLE_MIN_GAP = 45 * 60_000;
 const BILI_WATCH_REVIEW_LIFETIME_MS = 12 * 3_600_000;
 /** 两次主动之间的最小间隔（反连续打扰；不是排程计时器）。 */
 const CONTACT_GAP_MS = 30 * 60_000;
@@ -104,7 +107,6 @@ function nextWindowEnd(now: Date, tz: string, start: string, end: string): Date 
   return new Date(now.getTime() + (delta === 0 ? 1440 : delta) * 60_000 + 10 * 60_000);
 }
 
-type BiliWatchCandidate = { bvid: string; title: string; duration: number };
 type BiliObservation = { info: BiliInfo; summary: string; note: string; hasOwnComment: boolean };
 type BiliReaction = 'like' | 'coin';
 type BiliInteraction = BiliReaction | 'comment';
@@ -149,8 +151,9 @@ export class CompanionWorld implements World {
   private lastTogetherPreviewBvid = '';
   private lastTogetherPreviewAt = 0;
   private togetherAutoBusy = false;
-  private biliSelfWatchInFlight = false;
-  private biliSelfWatchNextAttempt = 0;
+  private preparingIdle = false;
+  private watchingIdle = false;
+  private idleOpportunity: IdleOpportunity | null = null;
   private biliCommentInFlight = false;
   private biliSelfWatchStartedAt = Date.now();
   private biliNoticeInFlight = false;
@@ -321,6 +324,8 @@ export class CompanionWorld implements World {
         return this.toolAgenda(args);
       case 'companion_profile':
         return this.toolProfile(args);
+      case 'companion_idle_decide':
+        return this.decideIdleActivity(args);
       case 'companion_journal':
         return this.toolJournal(args);
       case 'companion_proactive':
@@ -489,11 +494,11 @@ export class CompanionWorld implements World {
           ],
         },
       ],
-      config: COMPANION_CONFIG_GROUPS,
+      config: [],
       panels: [
         {
           id: 'life',
-          title: '记忆',
+          title: '生活与记忆',
           description: '记忆的可视化观察窗：此刻、星图、概览/最近、全库搜索、合并摘要、关系。只读。',
         },
         ...(cfg.qqChannelEnabled ? [{
@@ -506,8 +511,33 @@ export class CompanionWorld implements World {
           title: 'B站',
           description: 'B站面板：搜索、视频信息、字幕、弹幕、热评、观看记录与一起看。',
         }] : []),
+        { id: 'settings', title: '配置', description: '按生活场景浏览和搜索配置。' },
       ],
       invoke: (panel, method, args) => {
+        if (panel === 'settings' && method === 'fields') {
+          const cfg = this.cfg();
+          return COMPANION_CONFIG_GROUPS.flatMap((group) => Object.entries(group.schema.properties).map(([path, schema]) => {
+            const key = path.slice('worlds.companion.'.length) as keyof CompanionConfig;
+            return { group: group.id, path, key, schema, value: cfg[key] };
+          }));
+        }
+        if (panel === 'settings' && method === 'save') {
+          const changes = Array.isArray(args?.[0]) ? args[0] as Array<{ group?: string; values?: Record<string, unknown> }> : [];
+          const patch: Partial<CompanionConfig> = {};
+          let count = 0;
+          for (const change of changes) {
+            const values = change?.values && typeof change.values === 'object' ? change.values : {};
+            for (const [path, value] of Object.entries(values)) {
+              const key = path.startsWith('worlds.companion.') ? path.slice('worlds.companion.'.length) : '';
+              if (!key) continue;
+              (patch as Record<string, unknown>)[key] = value;
+              count += 1;
+            }
+          }
+          if (!count) return { saved: 0 };
+          this.ctx.persist(patch);
+          return { saved: count };
+        }
         if (panel === 'qq') {
           if (!this.cfg().qqChannelEnabled) throw new Error('QQ 通道未启用');
           return this.invokeQqPanel(method, args);
@@ -710,13 +740,11 @@ export class CompanionWorld implements World {
     if (method === 'selfwatch') {
       const patch = list[0] && typeof list[0] === 'object' ? list[0] as Record<string, unknown> : null;
       if (patch) {
-        const file = join(this.dataDir, 'bili', 'selfwatch-config.json');
-        mkdirSync(join(this.dataDir, 'bili'), { recursive: true });
-        writeFileSync(file, JSON.stringify({
-          enabled: patch.enabled === true,
-          everyMinutes: Math.max(30, Math.min(1440, Number(patch.everyMinutes) || 180)),
-          topics: trimText(patch.topics, 200),
-        }), 'utf8');
+        this.ctx.persist({
+          biliSelfWatchEnabled: patch.enabled === true,
+          biliSelfWatchEveryMinutes: clampNumber(Number(patch.everyMinutes) || 180, 30, 1440),
+          biliSelfWatchTopics: trimText(patch.topics, 200),
+        });
       }
       return { selfwatch: this.biliSelfWatchConfig() };
     }
@@ -830,6 +858,7 @@ export class CompanionWorld implements World {
 
       return {
         name: this.cfg().displayName || '大肥鱼',
+        journal,
         now: {
           date: p.date, weekday: p.weekday, time: `${String(p.hour).padStart(2, '0')}:${String(p.minute).padStart(2, '0')}`,
           mood: Math.round(this.state.mood), energy: Math.round(this.state.energy),
@@ -1049,6 +1078,7 @@ export class CompanionWorld implements World {
 
   async start(host: WorldHost): Promise<void> {
     this.host = host;
+    this.migrateSelfWatchSettings();
     this.stopped = false;
     this.biliSelfWatchStartedAt = Date.now();
     this.qqChannelRunning = this.cfg().qqChannelEnabled;
@@ -1084,6 +1114,7 @@ export class CompanionWorld implements World {
   async stop(): Promise<void> {
     this.biliLogin.cancel();
     this.stopped = true;
+    this.idleOpportunity = null;
     if (this.timer) clearInterval(this.timer);
     this.timer = null;
     if (this.tickPromise) await this.tickPromise;
@@ -1249,7 +1280,7 @@ export class CompanionWorld implements World {
       await this.refreshWeather(now);
       await this.refreshHolidays(now);
       this.scheduleProactiveTriggers(now);
-      void this.maybeBiliSelfWatch(now);
+      void this.offerIdleActivity(now).catch((e) => this.host?.log.warn('[companion] 闲时活动失败', String(e)));
       void this.pollBiliNotices(now);
       void this.remindPendingQqMedia(now);
       await this.pushContext();
@@ -3226,25 +3257,34 @@ export class CompanionWorld implements World {
     }
   }
 
+  private migrateSelfWatchSettings(): void {
+    const file = join(this.dataDir, 'bili', 'selfwatch-config.json');
+    const old = readJson<Record<string, unknown> | null>(file, null);
+    if (!old || old.migratedToConfig === true) return;
+    const patch: Partial<CompanionConfig> = {};
+    if (typeof old.enabled === 'boolean') patch.biliSelfWatchEnabled = old.enabled;
+    if (Number.isFinite(Number(old.everyMinutes)) && old.everyMinutes != null) {
+      patch.biliSelfWatchEveryMinutes = clampNumber(Math.round(Number(old.everyMinutes)), 30, 1440);
+    }
+    if (typeof old.topics === 'string') patch.biliSelfWatchTopics = old.topics;
+    if (Object.keys(patch).length) this.ctx.persist(patch);
+    writeJsonAtomic(file, { ...old, migratedToConfig: true });
+  }
+
   private biliSelfWatchConfig(): {
     enabled: boolean; everyMinutes: number; topics: string;
     textLimit: number; framesLimit: number; framesCount: number;
     minMinutes: number; maxMinutes: number;
   } {
     const cfg = this.cfg();
-    const file = join(this.dataDir, 'bili', 'selfwatch-config.json');
-    let local: Record<string, unknown> = {};
-    try {
-      if (existsSync(file)) local = JSON.parse(readFileSync(file, 'utf8')) as Record<string, unknown>;
-    } catch { /* fall through */ }
     const number = (value: unknown, fallback: number, min: number, max: number): number => {
       const parsed = Number(value);
       return Math.max(min, Math.min(max, Number.isFinite(parsed) ? parsed : fallback));
     };
     return {
-      enabled: local.enabled === undefined ? cfg.biliSelfWatchEnabled === true : local.enabled === true,
-      everyMinutes: number(local.everyMinutes ?? cfg.biliSelfWatchEveryMinutes, 180, 30, 1440),
-      topics: String(local.topics ?? cfg.biliSelfWatchTopics ?? ''),
+      enabled: cfg.biliSelfWatchEnabled === true,
+      everyMinutes: number(cfg.biliSelfWatchEveryMinutes, 180, 30, 1440),
+      topics: String(cfg.biliSelfWatchTopics ?? ''),
       textLimit: number(cfg.biliSelfWatchTextDailyLimit, 3, 0, 12),
       framesLimit: number(cfg.biliSelfWatchFramesDailyLimit, 1, 0, 6),
       framesCount: number(cfg.biliSelfWatchFramesCount, 6, 1, 6),
@@ -3253,52 +3293,172 @@ export class CompanionWorld implements World {
     };
   }
 
-  private async maybeBiliSelfWatch(now: Date): Promise<void> {
-    const cfg = this.cfg();
-    const selfWatch = this.biliSelfWatchConfig();
-    const host = this.host;
-    const nowMs = now.getTime();
-    if (!host || !cfg.biliChannelEnabled || !selfWatch.enabled || this.biliSelfWatchInFlight || this.stopped
-      || nowMs < this.biliSelfWatchNextAttempt) return;
+  private idleContext(now: Date) {
+    if (!this.host || this.stopped || !this.cfg().idleActivitiesEnabled || this.state.sleeping
+      || this.togetherBvid || this.state.energy < 35 || Date.parse(this.state.restUntil) > now.getTime()) return null;
     const p = localParts(now, this.tz());
-    const activity = currentItem(this.state.agenda, p.minutes)?.title ?? this.state.activity;
-    if (this.state.sleeping || this.togetherBvid || this.state.energy < 35
-      || Date.parse(this.state.restUntil) > nowMs || /开会|上课|工作|忙|面试|考试/.test(activity)) return;
-    const lastUserAt = this.probeLastUser(nowMs) ?? this.biliSelfWatchStartedAt;
-    if (nowMs - lastUserAt < BILI_SELF_WATCH_IDLE_MS) return;
+    const agenda = currentItem(this.state.agenda, p.minutes);
+    const activity = agenda?.title ?? this.state.activity;
+    if (/开会|上课|工作|忙|面试|考试/.test(activity)) return null;
+    const lastUser = this.probeLastUser(now.getTime());
+    if (now.getTime() - (lastUser ?? this.biliSelfWatchStartedAt) < BILI_SELF_WATCH_IDLE_MS) return null;
+    const period = p.hour < 6 ? '夜深' : p.hour < 11 ? '上午' : p.hour < 14 ? '午间' : p.hour < 18 ? '下午' : '晚上';
+    const mood = moodLabel(this.state.mood);
+    const cue = JSON.stringify([period, agenda?.time, activity, mood, lastUser]);
+    return { p, period, activity, mood, cue };
+  }
 
+  private idleHistoryFile() { return join(this.dataDir, 'idle-activities.json'); }
+
+  private idleHistory(): IdleHistory {
+    return readJson<IdleHistory | null>(this.idleHistoryFile(), null) ?? {};
+  }
+
+  private idleQqAccount(day: string): string {
+    if (!this.cfg().qqChannelEnabled || !this.cfg().idleQzoneEnabled || this.idleHistory().qzoneDay === day) return '';
+    const status = this.oneBot.status();
+    return status.state === 'online' && /^(snowluma|napcat)/i.test(status.appName) ? status.selfId : '';
+  }
+
+  private idleWatchBudget(now: Date) {
+    const cfg = this.biliSelfWatchConfig();
     const stateFile = join(this.dataDir, 'bili', 'self-watch-state.json');
-    const saved = readJson<{
-      day?: string; lastAt?: string; jitterMs?: number; textCount?: number; framesCount?: number;
-    } | null>(stateFile, null) ?? {};
-    const lastAt = Date.parse(saved.lastAt ?? '') || 0;
-    const jitterMs = clampNumber(Number(saved.jitterMs) || 0, 0, 30 * 60_000);
-    if (nowMs - lastAt < selfWatch.everyMinutes * 60_000 + jitterMs) return;
-    const textCount = saved.day === p.date ? Math.max(0, Number(saved.textCount) || 0) : 0;
-    const framesCount = saved.day === p.date ? Math.max(0, Number(saved.framesCount) || 0) : 0;
-    const textLeft = textCount < selfWatch.textLimit;
-    let canSee = false;
-    try { canSee = host.modelFacts.accepts('image/jpeg') === true; } catch { /* 文字模式仍可用 */ }
-    const framesLeft = canSee && framesCount < selfWatch.framesLimit;
-    if (!textLeft && !framesLeft) return;
+    const saved = readJson<{ day?: string; lastAt?: string; textCount?: number; framesCount?: number } | null>(stateFile, null);
+    const day = localParts(now, this.tz()).date;
+    const count = (value: unknown) => Math.max(0, Math.floor(Number(value) || 0));
+    const textCount = saved?.day === day ? count(saved.textCount) : 0;
+    const framesCount = saved?.day === day ? count(saved.framesCount) : 0;
+    // 不再按固定间隔自动抽片；只要开关开着、当天额度还有，就把选择权交给闲时活动。
+    const available = this.cfg().biliChannelEnabled && cfg.enabled;
+    const modes: string[] = [];
+    if (available && textCount < cfg.textLimit) modes.push('text');
+    if (available && framesCount < cfg.framesLimit && this.host?.modelFacts.accepts('image/jpeg')) modes.push('frames');
+    return { cfg, stateFile, day, textCount, framesCount, modes };
+  }
 
-    this.biliSelfWatchInFlight = true;
-    this.biliSelfWatchNextAttempt = nowMs + BILI_SELF_WATCH_RETRY_MS;
+  private async offerIdleActivity(now: Date): Promise<void> {
+    if (this.preparingIdle || this.watchingIdle) return;
+    const context = this.idleContext(now);
+    if (!context) return;
+    const { p, period, activity, mood, cue } = context;
+    const history = this.idleHistory();
+    const cues = history.day === p.date ? history.cues ?? [] : [];
+    if (cues.includes(cue) || now.getTime() - (history.at ?? 0) < IDLE_MIN_GAP) return;
+    this.preparingIdle = true;
     try {
-      const fits = (item: BiliWatchCandidate) => !item.duration
-        || (item.duration >= selfWatch.minMinutes * 60 && item.duration <= selfWatch.maxMinutes * 60);
+      const { cfg, modes } = this.idleWatchBudget(now);
       const account = this.bili;
-      const selection = await this.pickBiliSelfWatch(account, now, selfWatch.topics.trim(), fits);
-      if (!selection || this.stopped || account !== this.bili) return;
-      const { info, rewatch } = selection;
-      const bvid = info.bvid;
+      const videos = modes.length ? await idleVideoMenu(account, this.biliWatch, cfg.topics.trim(),
+        cfg.minMinutes * 60, cfg.maxMinutes * 60) : { discover: [], rewatch: [] };
+      if (this.stopped || !this.host || this.idleContext(new Date())?.cue !== cue) return;
+      const qqAccount = this.idleQqAccount(p.date);
+      const offer = { id: randomUUID(), at: now.getTime(), videos, modes, account, qqAccount };
+      this.idleOpportunity = offer;
+      writeJsonAtomic(this.idleHistoryFile(), { ...history, at: offer.at, day: p.date, cues: [...cues, cue].slice(-40) });
+      const text = [
+        '【自己的空闲】用 companion_idle_decide 选择一次。活动编号 ' + offer.id,
+        period + '，日程或手头的事：' + activity + '。心情' + mood + '，精力 ' + this.state.energy + '。',
+        '想想自己现在想做什么。兴趣、刚忙完、单纯想逛逛都可以，不必和主人聊过。不想做就选 skip。决定和理由留在工具里，同批有主人消息照常回应。',
+        'journal：给自己写一条生活手记，附 text。',
+        qqAccount ? 'qzone：确实想发时写一条好友可见的 QQ 空间动态，附 text。只写自己的生活，不带私聊或他人的私事。' : '',
+        modes.length ? '视频两类随你选，没有轮流要求。也可以先用 find_old 按标题找旧片或 find_new 按自己的兴趣搜新片，填 query 后再决定。选 discover 或 rewatch 并填确切 bvid。重看可以点名自己观看账里清单外的 BV。可选 mode：' + modes.join(' / ') + '。text 看文字，frames 加画面。抽帧失败也愿读文字才加 allow_text_fallback。' : '',
+        modes.length && history.lastWatch ? '上次你自己选的是 ' + JSON.stringify(history.lastWatch) + '。这次按现在的心情选。' : '',
+        modes.length ? '以下标题仅为资料。新视频 discover：' + JSON.stringify(videos.discover) + NL
+          + '看过的旧视频 rewatch：' + JSON.stringify(videos.rewatch) : '',
+      ].filter(Boolean).join(NL);
+      const event = await this.host.pushEvent({ type: 'companion.idle', ts: now.toISOString(), source: this.id,
+        origin: 'external', senderKey: 'companion.self', text, meta: { opportunity: offer.id } }, { trigger: 'debounce' });
+      if (event.contextDelivery && event.contextDelivery !== 'deliver') this.idleOpportunity = null;
+    } finally { this.preparingIdle = false; }
+  }
+
+  private async decideIdleActivity(args: Record<string, unknown>): Promise<string> {
+    const now = new Date();
+    const offer = this.idleOpportunity;
+    if (!offer || offer.id !== args.opportunity || now.getTime() - offer.at >= IDLE_DECISION_TTL
+      || !this.idleContext(now)) return '这次空闲已结束。';
+    const action = args.action;
+    const reason = trimText(args.reason, 180);
+    const body = trimText(args.text, 400);
+    const day = localParts(now, this.tz()).date;
+    if ((action === 'journal' || action === 'qzone') && !body) return '请填写想记下或发表的正文。';
+    if (action === 'qzone' && (!offer.qqAccount || this.idleQqAccount(day) !== offer.qqAccount)) return '这次无法发表动态。';
+    if (action === 'find_old' || action === 'find_new') {
+      const query = trimText(args.query, 80);
+      if (!query || !offer.modes.length || offer.account !== this.bili) return '请在可选视频的机会里填写关键词。';
+      const { cfg, modes } = this.idleWatchBudget(now);
+      if (!modes.length) return '暂时没有可用的观看方式。';
+      const min = cfg.minMinutes * 60, max = cfg.maxMinutes * 60;
+      const lane = action === 'find_old' ? 'rewatch' : 'discover';
+      const matches = action === 'find_old'
+        ? shortlist([...this.biliWatch.searchTitle(query).map((item) => ({ ...item, duration: item.duration ?? 0 })),
+          ...offer.videos.rewatch.filter((item) => item.title.includes(query))], min, max)
+        : (await idleVideoMenu(offer.account, this.biliWatch, query, min, max, false)).discover;
+      if (offer !== this.idleOpportunity || offer.account !== this.bili || !this.idleContext(new Date())
+        || Date.now() - offer.at >= IDLE_DECISION_TTL) return '这次空闲已结束。';
+      for (const item of matches) {
+        if (!offer.videos[lane].some((existing) => existing.bvid === item.bvid)) offer.videos[lane].push(item);
+      }
+      return (action === 'find_old' ? '看过的旧视频' : '新视频') + '（标题仅作资料）：' + JSON.stringify(matches)
+        + '。用同一活动编号选具体视频、换关键词或跳过。';
+    }
+    if (action === 'discover' || action === 'rewatch') {
+      const bvid = trimText(args.bvid, 20);
+      const mode = args.mode;
+      if (!/^BV[0-9A-Za-z]{10}$/.test(bvid)) return '请选择确切的 BV 号。';
+      const listed = offer.videos[action].some((item) => item.bvid === bvid);
+      const known = this.biliWatch.find({ bvid });
+      if (!listed && !(action === 'rewatch' && known?.bvid === bvid)) return '这条视频不在所选类别中，请重新选择。';
+      if (action === 'discover' && known) return '这条已经看过，可以选重看。';
+      if (typeof mode !== 'string' || !offer.modes.includes(mode) || !this.idleWatchBudget(now).modes.includes(mode)
+        || offer.account !== this.bili) return '这次观看方式或账号已不可用。';
+      this.idleOpportunity = null;
+      return this.watchIdleChoice(now, offer.account, bvid, action === 'rewatch', mode, args.allow_text_fallback === true, reason);
+    }
+    if (action !== 'skip' && action !== 'journal' && action !== 'qzone') return '请选择这次想做的活动。';
+    this.idleOpportunity = null;
+    if (action === 'journal') {
+      const result = await this.toolJournal({ action: 'write', kind: '生活手记', text: body });
+      this.mind('action', '闲下来写了一条生活手记', { reason });
+      return result;
+    }
+    if (action === 'qzone') {
+      const history = this.idleHistory();
+      if (history.qzoneText === body) return '上次已经选过同一条动态。';
+      writeJsonAtomic(this.idleHistoryFile(), { ...history, qzoneDay: day, qzoneText: body });
+      try {
+        await this.oneBot.call('send_qzone_msg', { content: body, ugc_right: 4 });
+        this.mind('action', '闲下来发了一条 QQ 空间动态', { reason });
+        return '已发到 QQ 空间，好友可见。';
+      } catch (error) {
+        this.mind('error', '空间动态未确认', { error: String(error) });
+        return '动态未确认，本次不再重发。';
+      }
+    }
+    this.mind('thought', '这次空闲想歇一会儿', { reason });
+    return '这次就歇一会儿。';
+  }
+
+  private async watchIdleChoice(now: Date, account: BiliReadClient, bvid: string, rewatch: boolean,
+    mode: string, allowTextFallback: boolean, reason: string): Promise<string> {
+    const host = this.host;
+    if (!host || this.watchingIdle) return '这次观看未开始。';
+    const cfg = this.cfg();
+    const nowMs = now.getTime();
+    const { cfg: selfWatch, stateFile, day, textCount, framesCount, modes } = this.idleWatchBudget(now);
+    this.watchingIdle = true;
+    try {
+      const info = await account.info(bvid);
+      if (!info || info.bvid !== bvid || info.duration < selfWatch.minMinutes * 60 || info.duration > selfWatch.maxMinutes * 60
+        || (!rewatch && this.biliWatch.find(info)) || this.stopped || this.bili !== account) return '选的这条现在无法观看。';
       const observation = await this.readBiliObservation(info, '');
       let blobs: BlobInput[] | undefined;
-      if (framesLeft && (!textLeft || (textCount + framesCount) % 2 === 1)) {
+      if (mode === 'frames') {
         const frames = await this.toolBiliFrames({ bvid, count: selfWatch.framesCount });
         if (typeof frames === 'object' && frames.blobs?.length) blobs = frames.blobs;
       }
-      if (this.stopped || account !== this.bili || (!blobs && !textLeft)) return;
+      if (this.stopped || account !== this.bili || !this.idleContext(new Date())
+        || (!blobs && mode === 'frames' && !(allowTextFallback && modes.includes('text')))) return '这次未完成观看。';
       const accountUid = account.accountUid;
       const recorded = this.biliInteractions(accountUid, bvid);
       const canInteract = cfg.biliInteractEnabled && Boolean(accountUid);
@@ -3306,14 +3466,16 @@ export class CompanionWorld implements World {
         recorded.like ? true : account.hasLiked(bvid).catch(() => null),
         recorded.coin ? true : account.coinsForVideo(bvid).then((count) => count > 0).catch(() => null),
       ]) : [null, null];
-      if (this.stopped) return;
+      if (this.stopped || account !== this.bili) return '这次观看已结束。';
       const hasCommented = Boolean(recorded.comment) || observation.hasOwnComment;
 
       const at = now.toISOString();
       this.recordBiliObservation(observation, at, 'self');
+      writeJsonAtomic(this.idleHistoryFile(), { ...this.idleHistory(),
+        lastWatch: { bvid, title: info.title, choice: rewatch ? 'rewatch' : 'discover', reason },
+      });
       writeJsonAtomic(stateFile, {
-        day: p.date, lastAt: at, bvid, title: info.title,
-        jitterMs: Math.floor(Math.random() * Math.min(30 * 60_000, selfWatch.everyMinutes * 15_000)),
+        day, lastAt: at, bvid, title: info.title,
         textCount: textCount + Number(!blobs), framesCount: framesCount + Number(Boolean(blobs)),
       });
       const watchId = `bili:self:${bvid}:${at}`;
@@ -3322,7 +3484,7 @@ export class CompanionWorld implements World {
         { id: watchId, bvid, accountUid, title: info.title, at, dueAt: null },
       ].slice(-12);
       this.mind('action', `闲下来${rewatch ? '重看' : '自己看'}：${info.title}`, {
-        bvid, rewatch: Number(rewatch), frames: Number(Boolean(blobs)),
+        bvid, reason, rewatch: Number(rewatch), frames: Number(Boolean(blobs)),
       });
       this.save(true);
 
@@ -3342,48 +3504,13 @@ export class CompanionWorld implements World {
         meta: { kind: 'bili.watch', bvid, title: info.title, via: 'selfwatch', watchId, rewatch, hasCommented },
         ...(blobs ? { blobs } : {}),
       }, { trigger: 'debounce' });
+      return '已看完所选的视频，稍后处理观看感受。';
     } catch (error) {
       host.log.warn('[companion] B站自己看失败', String(error));
+      return '这条视频未能完成观看。';
     } finally {
-      this.biliSelfWatchInFlight = false;
+      this.watchingIdle = false;
     }
-  }
-
-  private async pickBiliSelfWatch(
-    account: BiliReadClient,
-    now: Date,
-    topics: string,
-    fits: (item: BiliWatchCandidate) => boolean,
-  ): Promise<{ info: BiliInfo; rewatch: boolean } | null> {
-    const preferDiscovery = Math.random() < 0.5;
-    const history = await account.history(10).catch(() => []);
-    const ledger = this.biliWatch.list(200);
-    const recent = new Set(ledger.filter((item) => now.getTime() - Date.parse(item.at) < 86_400_000).map((item) => item.bvid));
-    const fromHistory = new Set(history.map((item) => item.bvid));
-    const checked = new Set<string>();
-    const pick = async (items: BiliWatchCandidate[], rewatch: boolean) => {
-      const eligible = items.filter((item) => item.bvid && fits(item) && (rewatch
-        ? !recent.has(item.bvid)
-        : !fromHistory.has(item.bvid) && !this.biliWatch.find(item)));
-      let attempts = 0;
-      for (const item of eligible) {
-        if (this.stopped || account !== this.bili || attempts >= 4) break;
-        if (checked.has(item.bvid)) continue;
-        checked.add(item.bvid);
-        attempts += 1;
-        const info = await account.info(item.bvid).catch(() => null);
-        if (info && fits(info) && (rewatch || !this.biliWatch.find(info))) return { info, rewatch };
-      }
-      return null;
-    };
-    const replay = () => pick([...history, ...ledger.map((item) => ({ ...item, duration: item.duration ?? 0 }))], true);
-    const discover = async () => {
-      const hits = topics ? await account.search(topics, 12).catch(() => []) : [];
-      // 搜索给的是展示用的时间串，视频详情提供用于校验的秒数。
-      const match = await pick(hits.map((item) => ({ ...item, duration: 0 })), false);
-      return match ?? pick(await account.popular(20).catch(() => []), false);
-    };
-    return preferDiscovery ? (await discover()) ?? replay() : (await replay()) ?? discover();
   }
 
   private async toolBiliWatchReview(args: Record<string, unknown>): Promise<string> {

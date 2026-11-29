@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test, type TestContext } from 'node:test';
@@ -32,7 +32,8 @@ function fixture(t: TestContext, overrides: Record<string, unknown> = {}, option
     host: unknown;
     tools(): Array<{name: string; handler(args: Record<string, unknown>): Promise<string>}>;
     probeLastUser(now: number): number | null;
-    maybeBiliSelfWatch(now: Date): Promise<void>;
+    offerIdleActivity(now: Date): Promise<void>;
+    oneBot: import('../src/channels/onebot.ts').OneBotChannel;
     maybeProactiveInner(now: Date): Promise<boolean>;
     toolBiliFrames(...args: unknown[]): Promise<unknown>;
   };
@@ -59,24 +60,47 @@ function fixture(t: TestContext, overrides: Record<string, unknown> = {}, option
   if ('hasLiked' in w.bili) t.mock.method(w.bili, 'hasLiked', async () => false);
   if ('coinsForVideo' in w.bili) t.mock.method(w.bili, 'coinsForVideo', async () => 0);
   w.biliWatch.record({ ...OLD, via: 'tool', at: '2026-11-10T00:00:00Z' });
-  return { w, events, host, makeWorld, dataDir };
+  const offers: Event[] = [];
+  const push = host.pushEvent;
+  host.pushEvent = async (e) => {
+    if (e.type !== 'companion.idle') return push(e);
+    offers.push(e);
+    return { cursor: offers.length, contextDelivery: 'deliver' };
+  };
+  async function invite(now: Date) {
+    t.mock.timers.setTime(now.getTime());
+    const n = offers.length;
+    await w.offerIdleActivity(now);
+    return offers.length > n ? offers.at(-1) : undefined;
+  }
+  async function decide(offer: Event, args: Record<string, unknown>) {
+    return w.tools().find((tool) => tool.name === 'companion_idle_decide')!.handler({
+      opportunity: offer.meta?.opportunity, ...args,
+    });
+  }
+  async function watch(now: Date, item = NEW, mode = 'text') {
+    const offer = await invite(now);
+    if (offer) await decide(offer, {
+      action: item.bvid === OLD.bvid ? 'rewatch' : 'discover', bvid: item.bvid, mode, allow_text_fallback: true,
+    });
+  }
+  return { w, events, host, makeWorld, dataDir, watch, invite, decide };
 }
 
 test('刚聊天或正在忙时不会自动挑片', async (t) => {
-  const { w } = fixture(t);
+  const { w, watch } = fixture(t);
   const probe = t.mock.method(w, 'probeLastUser', () => NOW.getTime() - 3 * 60_000);
-  await w.maybeBiliSelfWatch(NOW);
+  await watch(NOW);
   assert.equal(w.biliWatch.count(), 1);
   probe.mock.mockImplementation(() => NOW.getTime() - 45 * 60_000);
   w.state.agenda = [{ time: '13:00', title: '开会', place: '书桌' }];
-  await w.maybeBiliSelfWatch(NOW);
+  await watch(NOW);
   assert.equal(w.biliWatch.count(), 1);
 });
 
 test('闲下来能在主动联系关闭时仍独立发现新片', async (t) => {
-  const { w, events } = fixture(t);
-  t.mock.method(Math, 'random', () => 0.1);
-  await w.maybeBiliSelfWatch(NOW);
+  const { w, events, watch } = fixture(t);
+  await watch(NOW);
   assert.equal(w.biliWatch.list(1)[0].bvid, NEW.bvid);
   assert.equal(w.biliWatch.list(1)[0].via, 'self');
   assert.equal(w.state.pendingTrigger, null);
@@ -84,10 +108,9 @@ test('闲下来能在主动联系关闭时仍独立发现新片', async (t) => {
   assert.match(events[0].text, /一段可以交给鱼鱼的字幕/);
 });
 
-test('另一半的选片机会能重看历史并记录为自动观看', async (t) => {
-  const { w, events } = fixture(t);
-  t.mock.method(Math, 'random', () => 0.9);
-  await w.maybeBiliSelfWatch(NOW);
+test('鱼鱼明确点名重看历史并记录为自动观看', async (t) => {
+  const { w, events, watch } = fixture(t);
+  await watch(NOW, OLD);
   assert.equal(w.biliWatch.count(), 2);
   assert.equal(w.biliWatch.list(1)[0].bvid, OLD.bvid);
   assert.equal(w.biliWatch.list(1)[0].via, 'self');
@@ -96,30 +119,28 @@ test('另一半的选片机会能重看历史并记录为自动观看', async (t
 });
 
 test('画面和字幕进同一条观察，抽帧失败时保留有额度的文字观看', async (t) => {
-  const { w, events, dataDir } = fixture(t, { biliSelfWatchFramesDailyLimit: 5, biliSelfWatchTextDailyLimit: 2 }, { jpeg: true });
-  t.mock.method(Math, 'random', () => 0.1);
+  const { w, events, dataDir, watch } = fixture(t, { biliSelfWatchFramesDailyLimit: 5, biliSelfWatchTextDailyLimit: 2 }, { jpeg: true });
   const frame = { bytes: new Uint8Array([1]), mime: 'image/jpeg', name: 'frame.jpg' };
   const capture = t.mock.method(w, 'toolBiliFrames', async () => ({ text: '抽帧结果', blobs: [frame] }));
-  // 假设今天已用了一次文字额度，下一次轮到画面。
+  // 当天已有一条文字记录，这次明确选画面。
   const path = join(dataDir, 'private-companion', 'bili', 'self-watch-state.json');
   const state = { day: '2026-11-26', lastAt: '2026-11-26T00:00:00Z', textCount: 1, framesCount: 0 };
   writeFileSync(path, JSON.stringify(state));
-  await w.maybeBiliSelfWatch(NOW);
+  await watch(NOW, NEW, 'frames');
   assert.equal(events.length, 1);
   assert.deepEqual(events[0].blobs, [frame]);
   assert.match(events[0].text, /一段可以交给鱼鱼的字幕/);
   capture.mock.mockImplementation(async () => '没有抽到帧');
   writeFileSync(path, JSON.stringify(state));
-  await w.maybeBiliSelfWatch(new Date(NOW.getTime() + 4 * 3_600_000));
+  await watch(new Date(NOW.getTime() + 4 * 3_600_000), OLD, 'frames');
   assert.equal(events.length, 2);
   assert.equal(events[1].blobs, undefined);
   assert.match(events[1].text, /一段可以交给鱼鱼的字幕/);
 });
 
 test('模型选择延后才安排分享，跨重载保留时间并经主动联系入口唤醒', async (t) => {
-  const { w, events, host, makeWorld } = fixture(t, { proactiveEnabled: true });
-  t.mock.method(Math, 'random', () => 0.1);
-  await w.maybeBiliSelfWatch(NOW);
+  const { w, events, host, makeWorld, watch } = fixture(t, { proactiveEnabled: true });
+  await watch(NOW);
   assert.equal(w.state.pendingTrigger, null);
   const share = w.tools().find((tool) => tool.name === 'bili_watch_review');
   assert.ok(share);
@@ -138,16 +159,15 @@ test('模型选择延后才安排分享，跨重载保留时间并经主动联�
 });
 
 test('模型选留给自己时不唤醒，选现在才能尝试主动开口', async (t) => {
-  const { w, events } = fixture(t, { proactiveEnabled: true });
-  t.mock.method(Math, 'random', () => 0.1);
-  await w.maybeBiliSelfWatch(NOW);
+  const { w, events, watch } = fixture(t, { proactiveEnabled: true });
+  await watch(NOW);
   const share = w.tools().find((tool) => tool.name === 'bili_watch_review')!;
   const first = { watch_id: events[0].meta?.watchId };
   await share.handler({ ...first, decision: 'private' });
   assert.equal(await w.maybeProactiveInner(NOW), false);
   const later = new Date(NOW.getTime() + 4 * 3_600_000);
   t.mock.timers.setTime(later.getTime());
-  await w.maybeBiliSelfWatch(later);
+  await watch(later, OLD);
   const second = { watch_id: events[1].meta?.watchId };
   await share.handler({ ...second, decision: 'now', thought: '今天又想起潮汐' });
   assert.equal(await w.maybeProactiveInner(later), true);
@@ -155,35 +175,33 @@ test('模型选留给自己时不唤醒，选现在才能尝试主动开口', as
   assert.match(events[2].text, /今天又想起潮汐/);
 });
 
-test('旧自动观看状态仍保持跨日间隔和文字额度', async (t) => {
-  const { w, dataDir, events } = fixture(t, { biliSelfWatchTextDailyLimit: 1 });
-  t.mock.method(Math, 'random', () => 0.1);
+test('旧自动观看状态不再按固定间隔等待，但仍遵守当天额度', async (t) => {
+  const { w, dataDir, events, watch } = fixture(t, { biliSelfWatchTextDailyLimit: 1 });
   const path = join(dataDir, 'private-companion', 'bili', 'self-watch-state.json');
   writeFileSync(path, JSON.stringify({
     day: '2026-11-26', lastAt: '2026-11-26T15:30:00.000Z', textCount: 1, framesCount: 0,
   }));
-  await w.maybeBiliSelfWatch(new Date('2026-11-27T00:30:00+08:00'));
-  assert.equal(events.length, 0);
-  await w.maybeBiliSelfWatch(new Date('2026-11-27T02:30:00+08:00'));
+  // 旧状态属于前一天：新的一天文字额度归零，闲时活动可以直接选片，不需要等 180 分钟。
+  await watch(new Date('2026-11-27T00:30:00+08:00'));
+  assert.equal(events.length, 1);
+  await watch(new Date('2026-11-27T06:30:00+08:00'));
   assert.equal(events.length, 1);
 });
 
 test('破损的空观看状态可以忽略', async (t) => {
-  const { w, dataDir, events } = fixture(t);
-  t.mock.method(Math, 'random', () => 0.1);
+  const { w, dataDir, events, watch } = fixture(t);
   writeFileSync(join(dataDir, 'private-companion', 'bili', 'self-watch-state.json'), 'null');
-  await w.maybeBiliSelfWatch(NOW);
+  await watch(NOW);
   assert.equal(events.length, 1);
 });
 
 test('看后选择分别执行点赞、投一枚币和带 @ 评论，重载后拦住同片重复评论', async (t) => {
-  const { w, events, makeWorld } = fixture(t, { biliReplyEnabled: true, biliOwnerUid: '654321' });
-  t.mock.method(Math, 'random', () => 0.1);
+  const { w, events, makeWorld, watch } = fixture(t, { biliReplyEnabled: true, biliOwnerUid: '654321' });
   Object.defineProperty(w.bili, 'accountUid', { value: '123456' });
   const like = t.mock.method(w.bili, 'like', async () => ({ ok: true, message: '已点赞' }));
   const coin = t.mock.method(w.bili, 'coin', async () => ({ ok: true, message: '已投币' }));
   const comment = t.mock.method(w.bili, 'comment', async () => ({ ok: true, message: '已评论', rpid: 1 }));
-  await w.maybeBiliSelfWatch(NOW);
+  await watch(NOW);
   const tool = w.tools().find((item) => item.name === 'bili_watch_review');
   assert.ok(tool);
   const options = { watch_id: events[0].meta?.watchId, decision: 'private', like: true, coin: true,
@@ -214,14 +232,13 @@ test('看后选择分别执行点赞、投一枚币和带 @ 评论，重载后�
 });
 
 test('同账号在视频评论区已有评论时，观察会提示且发评入口挡住重复', async (t) => {
-  const { w, events } = fixture(t, { biliReplyEnabled: true });
-  t.mock.method(Math, 'random', () => 0.1);
+  const { w, events, watch } = fixture(t, { biliReplyEnabled: true });
   Object.defineProperty(w.bili, 'accountUid', { value: '123456' });
   t.mock.method(w.bili, 'comments', async () => [{
     mid: '123456', user: '鱼鱼', message: '之前的评论', like: 0, at: NOW.toISOString(), rpid: 1, root: 0,
   }]);
   const comment = t.mock.method(w.bili, 'comment', async () => ({ ok: true, message: '已评论' }));
-  await w.maybeBiliSelfWatch(NOW);
+  await watch(NOW);
   assert.equal(events[0].meta?.hasCommented, true);
   const tool = w.tools().find((item) => item.name === 'bili_watch_review')!;
   const result = await tool.handler({ watch_id: events[0].meta?.watchId, decision: 'private', comment: '多发一条' });
@@ -230,7 +247,7 @@ test('同账号在视频评论区已有评论时，观察会提示且发评入�
 });
 
 test('B 站已有点赞和投币会挡住重复，否则才执行动作', async (t) => {
-  const { w } = fixture(t);
+  const { w, watch } = fixture(t);
   Object.defineProperty(w.bili, 'accountUid', { value: '123456' });
   if ('hasLiked' in w.bili) t.mock.method(w.bili, 'hasLiked', async () => true);
   if ('coinsForVideo' in w.bili) t.mock.method(w.bili, 'coinsForVideo', async () => 1);
@@ -243,20 +260,19 @@ test('B 站已有点赞和投币会挡住重复，否则才执行动作', async 
   assert.equal(coin.mock.callCount(), 0);
 });
 
-test('首选片详情不符合时长限制时继续尝试后续候选', async (t) => {
-  const { w } = fixture(t);
-  t.mock.method(Math, 'random', () => 0.1);
+test('模型点名的视频时长不符合限制时不擅自换片', async (t) => {
+  const { w, watch } = fixture(t);
   const bad = { ...NEW, bvid: 'BV1xx411c7mE', title: '暂时没有时长的预览', duration: 0 };
   t.mock.method(w.bili, 'popular', async () => [bad, NEW]);
   const originalInfo = w.bili.info.bind(w.bili);
   t.mock.method(w.bili, 'info', async (bvid: string) => bvid === bad.bvid
     ? { ...await originalInfo(bvid), ...bad, duration: 3600 } : originalInfo(bvid));
-  await w.maybeBiliSelfWatch(NOW);
-  assert.equal(w.biliWatch.list(1)[0].bvid, NEW.bvid);
+  await watch(NOW, bad);
+  assert.equal(w.biliWatch.count(), 1);
 });
 
 test('互动提交的网关响应无法确认时仍然拦住重试', async (t) => {
-  const { w } = fixture(t);
+  const { w, watch } = fixture(t);
   Object.assign(w.bili, { csrf: 'test-csrf', selfUid: '123456' });
   const post = t.mock.method(globalThis, 'fetch', async () => new Response('bad gateway', { status: 502 }));
   const react = w.tools().find((item) => item.name === 'bili_act')!;
@@ -266,10 +282,9 @@ test('互动提交的网关响应无法确认时仍然拦住重试', async (t) =
 });
 
 test('观看决定执行途中换账号时，后续互动不会使用新账号', async (t) => {
-  const { w, events, makeWorld } = fixture(t, { biliReplyEnabled: true });
-  t.mock.method(Math, 'random', () => 0.1);
+  const { w, events, makeWorld, watch } = fixture(t, { biliReplyEnabled: true });
   Object.assign(w.bili, { csrf: 'test-csrf', selfUid: '123456' });
-  await w.maybeBiliSelfWatch(NOW);
+  await watch(NOW);
   const replacement = makeWorld();
   t.after(() => replacement.memoryStore.close());
   Object.assign(replacement.bili, { csrf: 'test-csrf', selfUid: '333333' });
@@ -282,7 +297,7 @@ test('观看决定执行途中换账号时，后续互动不会使用新账号',
 });
 
 test('同意 @ 才在B站评论表单里写入准确的昵称与 UID 映射', async (t) => {
-  const { w } = fixture(t);
+  const { w, watch } = fixture(t);
   Object.assign(w.bili, { csrf: 'test-csrf', selfUid: '123456' });
   t.mock.method(w.bili, 'ownerName', async () => '主人');
   const bodies: URLSearchParams[] = [];
@@ -299,15 +314,115 @@ test('同意 @ 才在B站评论表单里写入准确的昵称与 UID 映射', as
 });
 
 test('兴趣搜索的时长以时间串返回时，优先选择兴趣片源', async (t) => {
-  const { w } = fixture(t, { biliSelfWatchTopics: '烘焙' });
-  t.mock.method(Math, 'random', () => 0.1);
+  const { w, watch } = fixture(t, { biliSelfWatchTopics: '烘焙' });
   const topic = { ...NEW, bvid: 'BV1xx411c7mE', title: '兴趣片源', duration: '08:00' };
   t.mock.method(w.bili, 'search', async () => [topic]);
   const popular = t.mock.method(w.bili, 'popular', async () => [NEW]);
   const originalInfo = w.bili.info.bind(w.bili);
   t.mock.method(w.bili, 'info', async (bvid: string) => bvid === topic.bvid
     ? { ...await originalInfo(bvid), ...topic, duration: 480 } : originalInfo(bvid));
-  await w.maybeBiliSelfWatch(NOW);
+  await watch(NOW, { ...topic, owner: NEW.owner, duration: 480 });
   assert.equal(w.biliWatch.list(1)[0].bvid, topic.bvid);
   assert.equal(popular.mock.callCount(), 0);
+});
+
+test('只列新旧候选，等鱼鱼选；可跳过，同一空闲重启后也不再问', async (t) => {
+  const { w, events, invite, decide, makeWorld, host } = fixture(t);
+  const info = t.mock.method(w.bili, 'info');
+  const offer = (await invite(NOW))!;
+  assert.match(offer.text, /新视频 discover：.*怎样烤面包/);
+  assert.match(offer.text, /看过的旧视频 rewatch：.*潮汐和月亮/);
+  assert.equal(info.mock.callCount(), 0);
+  await decide(offer, { action: 'skip', reason: '想趴一会儿' });
+  assert.match(await decide(offer, { action: 'rewatch', bvid: OLD.bvid, mode: 'text' }), /已结束/);
+  assert.equal(events.length, 0);
+  assert.equal(w.biliWatch.count(), 1);
+  w.memoryStore.close();
+  const next = makeWorld();
+  t.after(() => next.memoryStore.close());
+  next.host = host;
+  Object.assign(next.state, { agenda: [], sleeping: false, energy: 70, activity: w.state.activity, mood: w.state.mood });
+  t.mock.method(next, 'probeLastUser', () => NOW.getTime() - 45 * 60_000);
+  const later = new Date(NOW.getTime() + 60 * 60_000);
+  t.mock.timers.setTime(later.getTime());
+  const push = t.mock.method(host, 'pushEvent');
+  await next.offerIdleActivity(later);
+  assert.equal(push.mock.callCount(), 0);
+});
+
+test('可点名反复重看同一个喜欢的旧片，也可拒绝画面失败后转文字', async (t) => {
+  const { w, invite, decide, events } = fixture(t, {}, { jpeg: true });
+  w.biliWatch.record({ ...OLD, via: 'self', at: new Date(NOW.getTime() - 4 * 3_600_000).toISOString() });
+  const first = (await invite(NOW))!;
+  assert.match(await decide(first, { action: 'discover', bvid: OLD.bvid, mode: 'text' }), /所选类别/);
+  await decide(first, { action: 'rewatch', bvid: OLD.bvid, mode: 'text', reason: '喜欢月亮的倒影' });
+  assert.equal(events[0].meta?.bvid, OLD.bvid);
+  const next = (await invite(new Date(NOW.getTime() + 4 * 3_600_000)))!;
+  assert.match(next.text, /喜欢月亮的倒影/);
+  t.mock.method(w, 'toolBiliFrames', async () => '没有画面');
+  await decide(next, { action: 'rewatch', bvid: OLD.bvid, mode: 'frames' });
+  assert.equal(events.length, 1);
+});
+
+test('不用 B站或主动联系也能写生活手记；同一次选择不能重复写', async (t) => {
+  const { w, invite, decide, dataDir, events } = fixture(t, { biliChannelEnabled: false });
+  const offer = (await invite(NOW))!;
+  assert.doesNotMatch(offer.text, /新视频 discover|qzone：/);
+  const args = { action: 'journal', text: '窗边刚飞来一只麻雀，待了一会儿。' };
+  await Promise.all([decide(offer, args), decide(offer, args)]);
+  const rows = readFileSync(join(dataDir, 'private-companion', 'journal.jsonl'), 'utf8').trim().split('\n');
+  assert.equal(rows.length, 1);
+  assert.deepEqual(JSON.parse(rows[0]), { ts: NOW.toISOString(), kind: '生活手记', text: args.text });
+  assert.equal(w.state.pendingTrigger, null);
+  assert.equal(events.length, 0);
+});
+
+test('空间动态仅在同账号在线时发，超时不会重复提交', async (t) => {
+  const { w, invite, decide } = fixture(t, { qqChannelEnabled: true, idleQzoneEnabled: true });
+  const status = { ...w.oneBot.status(), state: 'online' as const, selfId: '123', appName: 'SnowLuma' };
+  t.mock.method(w.oneBot, 'status', () => status);
+  const publish = t.mock.method(w.oneBot, 'call', async () => { throw new Error('超时'); });
+  const offer = (await invite(NOW))!;
+  assert.match(offer.text, /好友可见的 QQ 空间动态/);
+  status.selfId = '456';
+  const args = { action: 'qzone', text: '窗边的风很舒服' };
+  assert.match(await decide(offer, args), /无法发表/);
+  assert.equal(publish.mock.callCount(), 0);
+  status.selfId = '123';
+  await Promise.all([decide(offer, args), decide(offer, args)]);
+  assert.deepEqual(publish.mock.calls.map((c) => c.arguments), [['send_qzone_msg', { content: args.text, ugc_right: 4 }]]);
+  const later = (await invite(new Date(NOW.getTime() + 4 * 3_600_000)))!;
+  assert.doesNotMatch(later.text, /qzone：/);
+});
+
+test('考虑期间主人回来、机会到期均不会执行旧选择', async (t) => {
+  const { w, invite, decide, events } = fixture(t);
+  const offer = (await invite(NOW))!;
+  const probe = t.mock.method(w, 'probeLastUser', () => NOW.getTime());
+  const args = { action: 'discover', bvid: NEW.bvid, mode: 'text' };
+  assert.match(await decide(offer, args), /结束/);
+  probe.mock.restore();
+  t.mock.timers.setTime(NOW.getTime() + 11 * 60_000);
+  assert.match(await decide(offer, args), /结束/);
+  assert.equal(events.length, 0);
+});
+
+test('能从观看账找回清单外的老片，也能主动换关键词找新片，中途检索不算观看', async (t) => {
+  const { w, invite, decide, events } = fixture(t);
+  for (let i = 0; i < 12; i++) {
+    w.biliWatch.record({ bvid: 'BV' + String(i).padStart(10, '0'), title: '最近的片' + i, at: NOW.toISOString(), via: 'self' });
+  }
+  t.mock.method(w.bili, 'history', async () => []);
+  const offer = (await invite(NOW))!;
+  assert.doesNotMatch(offer.text, /潮汐/);
+  const results = await decide(offer, { action: 'find_old', query: '潮汐' });
+  assert.match(results, /看过的旧视频.*BV1Lr4e64E1G/);
+  t.mock.method(w.bili, 'search', async (q: string) => [{
+    ...NEW, bvid: 'BV0000009999', duration: '08:00', title: q, author: '作者', cover: '', play: 1,
+  }]);
+  assert.match(await decide(offer, { action: 'find_new', query: '水族造景' }), /新视频.*水族造景/);
+  assert.equal(events.length, 0);
+  assert.equal(w.biliWatch.count(), 13);
+  await decide(offer, { action: 'rewatch', bvid: OLD.bvid, mode: 'text' });
+  assert.equal(events[0].meta?.bvid, OLD.bvid);
 });

@@ -95,6 +95,14 @@ const EVENTS: EventDescribe[] = [
     trigger: 'debounce',
   },
   {
+    type: 'companion.idle',
+    description: {
+      zh: '鱼鱼因日程、心情或空闲有了做事的机会，自行选择看哪条视频、写手记、发动态或什么都不做。',
+      en: 'A private opportunity to choose a leisure activity or pass.',
+    },
+    trigger: 'debounce',
+  },
+  {
     type: 'companion.muse',
     description: {
       zh: '空闲胡思乱想：没人说话时基于旧记忆联想 1-2 条低权重 episode，不主动发消息。',

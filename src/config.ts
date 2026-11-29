@@ -9,6 +9,8 @@ export interface CompanionConfig {
   displayName: string;
   /** 可选 QQ（OneBot）通道；默认关闭。 */
   qqChannelEnabled: boolean;
+  idleActivitiesEnabled: boolean;
+  idleQzoneEnabled: boolean;
   /** 可选 B站只读通道；默认关闭。 */
   biliChannelEnabled: boolean;
   /** 兼容旧 onebot_* 工具名；默认关闭，避免和已装旧 OneBot 扩展撞名。 */
@@ -41,7 +43,7 @@ export interface CompanionConfig {
   screenProbeAfterMinutes: number;
   screenProbeSalience: number;
   screenProbeIdleLimitSeconds: number;
-  /** B站自己看：定时从观看记录/主题里挑一条看并记下。 */
+  /** B站自己看：允许角色在闲时决定里选择发现新片或重看。 */
   biliSelfWatchEnabled: boolean;
   biliSelfWatchEveryMinutes: number;
   biliSelfWatchTopics: string;
@@ -153,6 +155,8 @@ export const COMPANION_DEFAULTS: CompanionConfig = {
   enabled: false,
   displayName: '大肥鱼',
   qqChannelEnabled: false,
+  idleActivitiesEnabled: true,
+  idleQzoneEnabled: false,
   biliChannelEnabled: false,
   qqLegacyTools: false,
   biliCookieFile: '',
@@ -355,17 +359,25 @@ export const COMPANION_CONFIG_GROUP: CompanionConfigGroup = {
         maximum: 3600,
         step: 10,
       },
+      'worlds.companion.idleActivitiesEnabled': {
+        type: 'boolean', title: '鱼鱼闲时主动做事',
+        description: '闲下来或日程、心情变化时，让角色选择自己想做的事，也可以什么都不做。',
+      },
+      'worlds.companion.idleQzoneEnabled': {
+        type: 'boolean', title: '允许闲时发 QQ 空间说说',
+        description: 'QQ 在线且支持发表时，角色可自行发一条好友可见的文字动态，每天至多一次。',
+      },
       'worlds.companion.biliSelfWatchEnabled': {
         type: 'boolean',
         title: 'B站自己看',
-        description: '鱼鱼空闲时从新片和旧片中挑一条自己看，之后由她决定要不要分享。',
+        description: '允许鱼鱼在闲时自己决定看不看 B 站；不再定时自动抽片。之后由她决定要不要分享。',
       },
       'worlds.companion.biliSelfWatchEveryMinutes': {
         type: 'integer',
-        title: '自己看间隔（分钟）',
+        title: '自己看间隔（旧定时器，已停用）',
         minimum: 30,
         maximum: 1440,
-        description: '两次自己看之间的最短间隔。到时间后，鱼鱼会等自己有空再看。',
+        description: '旧版定时抽片的间隔，现在不会再自动触发；保留仅为兼容旧配置。',
       },
       'worlds.companion.biliSelfWatchTopics': {
         type: 'string',
@@ -767,7 +779,7 @@ const MEMORY_KEYS = [
   'displayName',
   'proactiveEnabled', 'proactiveDailyCap', 'proactiveDecision', 'proactiveClinginess',
   'idleGateMin', 'quietStart', 'quietEnd', 'sleepStart', 'sleepEnd',
-  'agendaEnabled', 'energyDecayPerHour', 'journalInPrompt',
+  'agendaEnabled', 'energyDecayPerHour', 'journalInPrompt', 'idleActivitiesEnabled',
   'memoryEnabled', 'memoryCapture', 'memoryRetentionDays', 'memoryNotesInPrompt',
   'userModelInPrompt', 'workingMemoryInPrompt', 'emotionEchoEnabled',
   'musingEnabled', 'musingIdleHours', 'musingDailyCap',
@@ -776,7 +788,7 @@ const MEMORY_KEYS = [
   'gitmemWorkspace', 'gitmemReadThrough', 'styleNote', 'screenEnabled', 'screenProbeAfterMinutes', 'screenProbeSalience', 'screenProbeIdleLimitSeconds',
   'webSearchEnabled', 'webSearchModel', 'webSearchMaxSearches', 'webSearchMaxTokens',
 ];
-const QQ_KEYS = ['qqChannelEnabled', 'qqTranscribeVoice'];
+const QQ_KEYS = ['qqChannelEnabled', 'qqTranscribeVoice', 'idleQzoneEnabled'];
 const BILI_KEYS = [
   'biliChannelEnabled', 'biliCookieFile', 'biliInboxPushEnabled', 'biliInboxPollMinutes',
   'biliBrowserPath', 'biliReplyEnabled', 'biliInteractEnabled', 'biliOwnerUid', 'biliDailyComments',
