@@ -44,6 +44,8 @@ export interface CompanionConfig {
   screenProbeSalience: number;
   screenProbeIdleLimitSeconds: number;
   /** B站自己看：允许角色在闲时决定里选择发现新片或重看。 */
+  biliSpeechTranscription: boolean;
+  biliBurnedSubtitleOcr: boolean;
   biliSelfWatchEnabled: boolean;
   biliSelfWatchEveryMinutes: number;
   biliSelfWatchTopics: string;
@@ -178,6 +180,8 @@ export const COMPANION_DEFAULTS: CompanionConfig = {
   screenProbeAfterMinutes: 10,
   screenProbeSalience: 0.7,
   screenProbeIdleLimitSeconds: 120,
+  biliSpeechTranscription: false,
+  biliBurnedSubtitleOcr: false,
   biliSelfWatchEnabled: false,
   biliSelfWatchEveryMinutes: 180,
   biliSelfWatchTopics: '',
@@ -316,7 +320,7 @@ export const COMPANION_CONFIG_GROUP: CompanionConfigGroup = {
       'worlds.companion.biliOwnerUid': {
         type: 'string',
         title: 'B站主人 UID',
-        description: '评论时 @ 的账号 UID。留空时尝试从旧陪看配置读取。',
+        description: '评论时 @ 的账号 UID。留空时不自动 @。',
       },
       'worlds.companion.biliDailyComments': {
         type: 'integer',
@@ -366,6 +370,14 @@ export const COMPANION_CONFIG_GROUP: CompanionConfigGroup = {
       'worlds.companion.idleQzoneEnabled': {
         type: 'boolean', title: '允许闲时发 QQ 空间说说',
         description: 'QQ 在线且支持发表时，角色可自行发一条好友可见的文字动态，每天至多一次。',
+      },
+      'worlds.companion.biliSpeechTranscription': {
+        type: 'boolean', title: '无字幕时看视频',
+        description: '没有可用字幕轨时，下载音轨并在本机转写人声。需要本地 faster-whisper 模型；默认关闭。',
+      },
+      'worlds.companion.biliBurnedSubtitleOcr': {
+        type: 'boolean', title: '用本地视觉读画面字幕',
+        description: '没有可用字幕轨时，逐帧检查画面下方变化，画面变化后逐张识字并合并重复字幕。长视频会花较长时间，关闭开关可中止识别。',
       },
       'worlds.companion.biliSelfWatchEnabled': {
         type: 'boolean',
@@ -792,7 +804,7 @@ const QQ_KEYS = ['qqChannelEnabled', 'qqTranscribeVoice', 'idleQzoneEnabled'];
 const BILI_KEYS = [
   'biliChannelEnabled', 'biliCookieFile', 'biliInboxPushEnabled', 'biliInboxPollMinutes',
   'biliBrowserPath', 'biliReplyEnabled', 'biliInteractEnabled', 'biliOwnerUid', 'biliDailyComments',
-  'biliSelfWatchEnabled', 'biliSelfWatchEveryMinutes', 'biliSelfWatchTopics',
+  'biliSpeechTranscription', 'biliBurnedSubtitleOcr', 'biliSelfWatchEnabled', 'biliSelfWatchEveryMinutes', 'biliSelfWatchTopics',
   'biliSelfWatchTextDailyLimit', 'biliSelfWatchFramesDailyLimit', 'biliSelfWatchFramesCount',
   'biliSelfWatchMinMinutes', 'biliMaxVideoMinutes',
   'biliCaptureIntervalSec', 'biliObserveIntervalSec', 'biliObserveCells',

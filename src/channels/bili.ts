@@ -258,17 +258,17 @@ export class BiliReadClient {
     return { loggedIn: data.isLogin === true, name: String(data.uname || ''), mid: String(data.mid || ''), face: String(data.face || '') };
   }
 
-  async playUrl(bvid: string): Promise<{ url: string; duration: number }> {
-    const info = await this.info(bvid);
-    const params = new URLSearchParams({ bvid, cid: String(info.cid), qn: '64', fnval: '16' });
+  async playUrl(bvid: string, track: 'audio' | 'video' = 'video', cid?: number): Promise<{ url: string; duration: number }> {
+    const info = cid ? null : await this.info(bvid);
+    const params = new URLSearchParams({ bvid, cid: String(cid ?? info?.cid), qn: '64', fnval: '16' });
     const payload = await this.json(`https://api.bilibili.com/x/player/playurl?${params.toString()}`);
     const data = payload.data && typeof payload.data === 'object' ? payload.data as Record<string, unknown> : {};
     const dash = data.dash && typeof data.dash === 'object' ? data.dash as Record<string, unknown> : {};
-    const videos = Array.isArray(dash.video) ? dash.video : [];
-    const first = videos[0] as Record<string, unknown> | undefined;
+    const tracks = Array.isArray(dash[track]) ? dash[track] as unknown[] : [];
+    const first = tracks[0] as Record<string, unknown> | undefined;
     const url = String(first?.baseUrl || first?.base_url || '');
-    if (!url) throw new Error('没有拿到视频流地址（可能需要登录或版权限制）');
-    return { url, duration: Number(data.timelength || info.duration * 1000) / 1000 };
+    if (!url) throw new Error(track === 'audio' ? '没有可用的独立音轨' : '没有拿到视频流地址（可能需要登录或版权限制）');
+    return { url, duration: Number(data.timelength || (info?.duration ?? 0) * 1000) / 1000 };
   }
 
 
@@ -622,11 +622,40 @@ export class BiliReadClient {
   async downloadVideo(bvid: string, maxBytes = 40 * 1024 * 1024): Promise<Uint8Array> {
     const play = await this.playUrl(bvid);
     const response = await this.get(play.url, 60_000);
+    return this.readMediaBytes(response, maxBytes);
+  }
+
+  async downloadAudio(bvid: string, cid: number, signal: AbortSignal): Promise<Uint8Array> {
+    const { url } = await this.playUrl(bvid, 'audio', cid);
+    const response = await fetch(url, { headers: { 'user-agent': UA, referer: 'https://www.bilibili.com/' },
+      signal: AbortSignal.any([signal, AbortSignal.timeout(120000)]) });
+    if (!response.ok) throw new Error('音轨下载失败 HTTP ' + response.status);
+    return this.readMediaBytes(response, 96 * 1024 * 1024);
+  }
+
+  private async readMediaBytes(response: Response, maxBytes: number): Promise<Uint8Array> {
     const length = Number(response.headers.get('content-length') || 0);
-    if (length > maxBytes) throw new Error(`视频太大：${length} > ${maxBytes}`);
-    const bytes = new Uint8Array(await response.arrayBuffer());
-    if (bytes.byteLength > maxBytes) throw new Error('视频超过大小限制');
-    return bytes;
+    if (!response.body) throw new Error('视频响应为空');
+    if (length > maxBytes) {
+      await response.body.cancel();
+      throw new Error('视频超过大小限制');
+    }
+    const reader = response.body.getReader();
+    const chunks: Uint8Array[] = [];
+    let total = 0;
+    try {
+      for (;;) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        total += value.byteLength;
+        if (total > maxBytes) {
+          await reader.cancel();
+          throw new Error('视频超过大小限制');
+        }
+        chunks.push(value);
+      }
+      return Buffer.concat(chunks, total);
+    } finally { reader.releaseLock(); }
   }
 
   async popular(limit = 8): Promise<Array<{ bvid: string; title: string; owner: string; duration: number }>> {
@@ -804,16 +833,24 @@ export class BiliReadClient {
     return list;
   }
 
-  /** 无登录态下字幕通常为空；保留接口给 M3 登录后使用。 */
-  async subtitles(bvid: string): Promise<Array<{ from: number; to: number; text: string }>> {
+  private async subtitleUrl(bvid: string): Promise<string> {
+    const key = 'subtitle-url:' + bvid;
+    const cached = this.cache.get(key);
+    if (cached && Date.now() - cached.at < 5 * 60_000) return String(cached.value);
     const details = await this.info(bvid);
     const payload = await this.json(`https://api.bilibili.com/x/player/v2?aid=${details.aid}&cid=${details.cid}`);
-    const data = payload.data && typeof payload.data === 'object' ? payload.data as Record<string, unknown> : {};
-    const subtitle = data.subtitle && typeof data.subtitle === 'object' ? data.subtitle as Record<string, unknown> : {};
-    const list = Array.isArray(subtitle.subtitles) ? subtitle.subtitles : [];
-    if (!list.length) return [];
-    const first = list[0] as Record<string, unknown>;
-    const url = String(first.subtitle_url || '');
+    const data = payload.data as { subtitle?: { subtitles?: Array<{ subtitle_url?: string }> } } | undefined;
+    const url = data?.subtitle?.subtitles?.find(row => row.subtitle_url)?.subtitle_url || '';
+    this.cache.set(key, { at: Date.now(), value: url });
+    return url;
+  }
+
+  async hasSubtitleTrack(bvid: string): Promise<boolean> {
+    return Boolean(await this.subtitleUrl(bvid));
+  }
+
+  async subtitles(bvid: string): Promise<Array<{ from: number; to: number; text: string }>> {
+    const url = await this.subtitleUrl(bvid);
     if (!url) return [];
     const response = await this.get(url.startsWith('//') ? `https:${url}` : url);
     const body = await response.json() as Record<string, unknown>;

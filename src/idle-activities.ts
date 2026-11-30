@@ -1,7 +1,7 @@
 import type { BiliReadClient } from './channels/bili.ts';
 import type { BiliWatchLedger } from './channels/bili-watch.ts';
 
-export type IdleVideo = { bvid: string; title: string; duration: number };
+export type IdleVideo = { bvid: string; title: string; duration: number; subtitles?: string };
 export type IdleVideoMenu = { discover: IdleVideo[]; rewatch: IdleVideo[] };
 
 export interface IdleOpportunity {
@@ -52,4 +52,22 @@ export async function idleVideoMenu(account: BiliReadClient, ledger: BiliWatchLe
   const discover = fromSearch.length || !popularFallback ? fromSearch : fresh(await account.popular(24).catch(() => []));
   const own = ledger.list(200).map((item) => ({ ...item, duration: item.duration ?? 0 }));
   return { discover, rewatch: shortlist([...own, ...history], min, max) };
+}
+
+
+export async function preferSubtitles(account: BiliReadClient, items: IdleVideo[], allowVisual: boolean): Promise<IdleVideo[]> {
+  const confirmed: IdleVideo[] = [], unknown: IdleVideo[] = [], visual: IdleVideo[] = [];
+  for (const [i, item] of items.entries()) {
+    try {
+      if (await account.hasSubtitleTrack(item.bvid)) {
+        confirmed.push({ ...item, subtitles: '有字幕轨' });
+        if (confirmed.length >= 3) break;
+      } else if (allowVisual && !visual.length) visual.push({ ...item, subtitles: '未发现字幕轨' });
+    } catch {
+      // A temporarily unavailable player endpoint is not evidence of missing captions.
+      unknown.push(...items.slice(i, i + 2).map(v => ({ ...v, subtitles: '字幕待确认' })));
+      break;
+    }
+  }
+  return confirmed.length ? confirmed : unknown.length ? unknown : visual;
 }

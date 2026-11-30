@@ -17,7 +17,7 @@ const sections = [
   { id: 'quick', name: '常用', color: '#52866d', keys: 'idleActivitiesEnabled proactiveEnabled biliSelfWatchEnabled idleQzoneEnabled qqChannelEnabled biliChannelEnabled' },
   { id: 'life', name: '生活与联系', color: '#b28245', keys: 'displayName idleActivitiesEnabled proactiveEnabled proactiveDailyCap quietStart quietEnd', more: 'styleNote agendaEnabled sleepStart sleepEnd energyDecayPerHour proactiveDecision proactiveClinginess idleGateMin weatherEnabled weatherCity holidayEnabled' },
   { id: 'memory', name: '记忆', color: '#8c789c', keys: 'memoryEnabled memoryCapture memoryRetentionDays journalInPrompt', more: 'memoryNotesInPrompt userModelInPrompt workingMemoryInPrompt emotionEchoEnabled musingEnabled musingIdleHours musingDailyCap mergeEnabled mergeSimilarity mindLogLevel gitmemWorkspace gitmemReadThrough' },
-  { id: 'bili', name: 'B 站', color: '#b57487', keys: 'biliChannelEnabled biliSelfWatchEnabled biliSelfWatchTopics biliSelfWatchEveryMinutes biliSelfWatchTextDailyLimit biliSelfWatchFramesDailyLimit', more: 'biliReplyEnabled biliInteractEnabled biliOwnerUid biliDailyComments biliSelfWatchFramesCount biliSelfWatchMinMinutes biliMaxVideoMinutes biliInboxPushEnabled biliInboxPollMinutes biliCaptureIntervalSec biliObserveIntervalSec biliObserveCells biliBrowserPath biliCookieFile' },
+  { id: 'bili', name: 'B 站', color: '#b57487', keys: 'biliChannelEnabled biliSpeechTranscription biliBurnedSubtitleOcr biliSelfWatchEnabled biliSelfWatchTopics biliSelfWatchEveryMinutes biliSelfWatchTextDailyLimit biliSelfWatchFramesDailyLimit', more: 'biliReplyEnabled biliInteractEnabled biliOwnerUid biliDailyComments biliSelfWatchFramesCount biliSelfWatchMinMinutes biliMaxVideoMinutes biliInboxPushEnabled biliInboxPollMinutes biliCaptureIntervalSec biliObserveIntervalSec biliObserveCells biliBrowserPath biliCookieFile' },
   { id: 'qq', name: 'QQ', color: '#6388aa', keys: 'qqChannelEnabled idleQzoneEnabled qqTranscribeVoice' },
   { id: 'media', name: '感知与联网', color: '#6d9389', keys: 'screenEnabled webSearchEnabled preferLocalMediaVision mediaAutoCaptionEnabled', more: 'screenProbeAfterMinutes screenProbeSalience screenProbeIdleLimitSeconds webSearchModel webSearchMaxSearches webSearchMaxTokens mediaCaptionBaseUrl mediaCaptionModel mediaCaptionCommand' },
   { id: 'lab', name: '实验功能', color: '#877d70', keys: 'cognitionMode heartbeatEnabled', more: 'cognitionIntervalMin cognitionContactMode heartbeatMinIdleMinutes heartbeatChancePercent' },
@@ -2268,10 +2268,11 @@ return {
           } catch (error) { searchMsg.textContent = `读取失败：${error instanceof Error ? error.message : String(error)}`; }
         };
         const showSubtitles = async (bvid) => {
+          detail.replaceChildren(el('p', '', '正在读取字幕；若开启了本地转写或画面识别，首次读取可能需要较长时间。'));
           try {
             const result = await ctx.invoke('subtitles', [bvid]); const rows = result.subtitles || [];
-            detail.replaceChildren(el('b', '', '字幕'));
-            if (!rows.length) detail.append(el('p', '', '没有读到字幕。'));
+            detail.replaceChildren(el('b', '', result.source === 'asr' ? '本地语音转写' : result.source === 'ocr' ? '画面字幕识别' : '字幕'));
+            if (!rows.length) detail.append(el('p', '', result.error || '没有读到字幕。'));
             for (const row of rows.slice(0, 200)) detail.append(el('p', '', `[${Math.floor(row.from)}s] ${row.text}`));
           } catch (error) { searchMsg.textContent = `读取失败：${error instanceof Error ? error.message : String(error)}`; }
         };

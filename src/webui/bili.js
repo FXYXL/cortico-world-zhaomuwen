@@ -130,10 +130,11 @@ export default {
           } catch (error) { searchMsg.textContent = `读取失败：${error instanceof Error ? error.message : String(error)}`; }
         };
         const showSubtitles = async (bvid) => {
+          detail.replaceChildren(el('p', '', '正在读取字幕；若开启了本地转写或画面识别，首次读取可能需要较长时间。'));
           try {
             const result = await ctx.invoke('subtitles', [bvid]); const rows = result.subtitles || [];
-            detail.replaceChildren(el('b', '', '字幕'));
-            if (!rows.length) detail.append(el('p', '', '没有读到字幕。'));
+            detail.replaceChildren(el('b', '', result.source === 'asr' ? '本地语音转写' : result.source === 'ocr' ? '画面字幕识别' : '字幕'));
+            if (!rows.length) detail.append(el('p', '', result.error || '没有读到字幕。'));
             for (const row of rows.slice(0, 200)) detail.append(el('p', '', `[${Math.floor(row.from)}s] ${row.text}`));
           } catch (error) { searchMsg.textContent = `读取失败：${error instanceof Error ? error.message : String(error)}`; }
         };

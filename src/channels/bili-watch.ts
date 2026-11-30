@@ -81,7 +81,7 @@ export class BiliWatchLedger {
   find(input: { bvid?: string; title?: string }): BiliWatchEntry | null {
     const bvid = input.bvid?.trim();
     if (bvid) {
-      if (this.legacyBvids.has(bvid)) return { at: '', bvid, title: '旧陪看看过', via: 'self' };
+      if (this.legacyBvids.has(bvid)) return { at: '', bvid, title: '历史观看', via: 'self' };
       const byBvid = this.entries.find((entry) => entry.bvid === bvid);
       if (byBvid) return byBvid;
     }

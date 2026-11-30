@@ -521,8 +521,8 @@ export const TOOL_SPECS: ToolSpec[] = [
 
   {
     name: 'bili_subtitles',
-    description: '读取 B 站视频字幕（需要登录 Cookie）；返回带时间轴的字幕行。',
-    parameters: obj({ bvid: { type: 'string', description: 'BV 号' } }, ['bvid']),
+    description: '读取 B 站字幕并返回时间轴。缺少可用字幕时，可按配置在本地转写人声或识别画面字幕，首次处理可能需要数分钟。',
+    parameters: obj({ bvid: { type: 'string', description: 'BV 号' }, offset: { type: 'integer', minimum: 0, description: '从第几条开始（0 起），每次最多 200 条' } }, ['bvid']),
     tags: ['read'],
     usage: '需要理解视频内容时用；字幕可能为空。',
   },

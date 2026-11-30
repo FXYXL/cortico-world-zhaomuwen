@@ -55,6 +55,7 @@ function fixture(t: TestContext, overrides: Record<string, unknown> = {}, option
   t.mock.method(w.bili, 'info', async (bvid: string) => ({
     ...(bvid === OLD.bvid ? OLD : NEW), aid: 1, cid: 1, desc: '', pubdate: 0, pic: '', pages: [], stat: {},
   }));
+  t.mock.method(w.bili, 'hasSubtitleTrack', async () => true);
   t.mock.method(w.bili, 'subtitles', async () => [{ from: 0, to: 2, text: '一段可以交给鱼鱼的字幕' }]);
   t.mock.method(w.bili, 'comments', async () => []);
   if ('hasLiked' in w.bili) t.mock.method(w.bili, 'hasLiked', async () => false);
@@ -425,4 +426,23 @@ test('能从观看账找回清单外的老片，也能主动换关键词找新�
   assert.equal(w.biliWatch.count(), 13);
   await decide(offer, { action: 'rewatch', bvid: OLD.bvid, mode: 'text' });
   assert.equal(events[0].meta?.bvid, OLD.bvid);
+});
+
+test('转写关闭时新片和重看分别优先带字幕', async (t) => {
+  const { w, invite } = fixture(t);
+  const silent = { ...NEW, bvid: 'BV1xx411c7mF', title: '无字幕口播' };
+  t.mock.method(w.bili, 'popular', async () => [silent, NEW]);
+  t.mock.method(w.bili, 'hasSubtitleTrack', async (id: string) => id !== silent.bvid);
+  const offer = (await invite(NOW))!;
+  assert.doesNotMatch(offer.text, /无字幕口播/);
+  assert.match(offer.text, /有字幕轨/);
+  assert.match(offer.text, /怎样烤面包/);
+  assert.match(offer.text, /潮汐和月亮/);
+});
+
+test('打开无字幕时看视频后，候选不因没有字幕而被筛掉', async (t) => {
+  const { w, invite } = fixture(t, { biliSpeechTranscription: true });
+  const check = t.mock.method(w.bili, 'hasSubtitleTrack', async () => false);
+  assert.match((await invite(NOW))!.text, /怎样烤面包/);
+  assert.equal(check.mock.callCount(), 0);
 });

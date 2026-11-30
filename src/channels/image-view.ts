@@ -19,7 +19,7 @@ export interface ImageBlob {
 
 const require = createRequire(import.meta.url);
 
-function resolveFfmpeg(): string | null {
+export function resolveFfmpeg(): string | null {
   const env = process.env.FFMPEG_PATH;
   if (env) return env;
   try {
