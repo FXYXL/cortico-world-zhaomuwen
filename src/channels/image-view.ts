@@ -106,9 +106,10 @@ export function montageImages(paths: string[], output: string, cols = 2, rows = 
   if (!rowLabels.length) return false;
   const map = rowLabels.length === 1 ? rowLabels[0] : '[out]';
   if (rowLabels.length > 1) filters.push(`${rowLabels.join('')}vstack=inputs=${rowLabels.length}[out]`);
+  filters.push(`${map}scale=w='min(iw,1280)':h='min(ih,720)':force_original_aspect_ratio=decrease[preview]`);
   const result = spawnSync(ffmpeg, [
     '-hide_banner', '-loglevel', 'error', '-y', ...inputs,
-    '-filter_complex', filters.join(';'), '-map', map, '-frames:v', '1', '-q:v', '3', output,
+    '-filter_complex', filters.join(';'), '-map', '[preview]', '-frames:v', '1', '-q:v', '3', output,
   ], { timeout: 30_000, windowsHide: true });
   return result.status === 0 && existsSync(output);
 }

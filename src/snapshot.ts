@@ -10,6 +10,7 @@ export interface SnapshotSink {
 
 export class SnapshotPusher {
   private lastSig: string | null = null;
+  private generation = 0;
   private pending: number | null = null;
   private inFlight = false;
   private closed = false;
@@ -28,19 +29,20 @@ export class SnapshotPusher {
     if (this.inFlight) return false;
     if (!force && signature === this.lastSig) return false;
     this.inFlight = true;
+    const generation = this.generation;
     try {
       if (this.pending !== null) {
         const cur = this.pending;
         this.pending = null;
         try {
-          await this.sink.withdraw(cur);
+          if (await this.sink.withdraw(cur)) this.lastSig = null;
         } catch {
           // 已投递或宿主不支持撤回：无需处理
         }
       }
       const cursor = await this.sink.push(text);
       if (cursor === null) return false;
-      this.lastSig = signature;
+      if (generation === this.generation) this.lastSig = signature;
       this.pending = cursor;
       return true;
     } finally {
@@ -49,6 +51,7 @@ export class SnapshotPusher {
   }
 
   invalidate(): void {
+    this.generation++;
     this.lastSig = null;
   }
 

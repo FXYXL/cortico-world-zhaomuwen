@@ -16,8 +16,8 @@ const EVENTS: EventDescribe[] = [
   {
     type: 'companion.context',
     description: {
-      zh: '陪伴上下文：此刻的状态、今日节目单、关系卡与最近一条日记，每轮随批次投递，唤醒后即见。',
-      en: 'Companion context: current state, today agenda, relationship card and the latest journal line, delivered with the next batch.',
+      zh: '状态、日程、关系或记忆发生有意义的变化时，更新陪伴上下文，随下一批事件投递。',
+      en: 'A companion snapshot delivered with the next batch when relevant state, agenda, relationship or memory changes.',
     },
     trigger: 'piggyback',
   },
@@ -73,8 +73,8 @@ const EVENTS: EventDescribe[] = [
   {
     type: 'bili.together.frame',
     description: {
-      zh: '一起看自动观察帧：播放中按配置的观察间隔（默认 5 秒）推送最近画面的图集，带标题和进度。',
-      en: 'Automatic together-watch frame: a screenshot with title and playback position, pushed while playing.',
+      zh: '一起看播放中按观察间隔（默认 5 秒）生成图集。轮到角色观察时只送最新一张，带标题和进度。',
+      en: 'While watching together, sample at the configured observation interval (default 5 seconds) and deliver only the latest montage with title and playback position.',
     },
     trigger: 'debounce',
   },

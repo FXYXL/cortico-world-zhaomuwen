@@ -12,6 +12,8 @@ import { createServer } from 'node:net';
 import { createRequire } from 'node:module';
 import { existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
+import { reactionWindow } from './together-lookahead.ts';
 
 export interface TogetherStatus {
   open: boolean;
@@ -20,6 +22,8 @@ export interface TogetherStatus {
   time: number;
   duration: number;
   paused: boolean;
+  scene?: string;
+  rate?: number;
 }
 
 const WINDOW_WIDTH = 1160;
@@ -202,6 +206,11 @@ export class TogetherBrowser {
   private async videoPage(): Promise<any | null> {
     const pages = await this.pages();
     const videos = pages.filter((p) => this.isVideo(p));
+    if (videos.length > 1) {
+      const visible = await Promise.all(videos.map(p => p.evaluate(() => document.visibilityState === 'visible').catch(() => false)));
+      const index = visible.lastIndexOf(true);
+      if (index >= 0) { this.page = videos[index]; return this.page; }
+    }
     const latest = videos[videos.length - 1] || null;
     if (this.page && !this.page.isClosed?.() && this.isVideo(this.page)) {
       if (latest && latest !== this.page) {
@@ -263,20 +272,32 @@ export class TogetherBrowser {
     return { url };
   }
 
-  async status(): Promise<TogetherStatus> {
+  async status(trackScene = false): Promise<TogetherStatus> {
     const page = await this.videoPage();
     if (!page) return { open: false, url: '', title: '', time: 0, duration: 0, paused: true };
     try {
-      const value = await page.evaluate(() => {
-        const video = document.querySelector('video');
+      const value = await page.mainFrame().isolatedRealm().evaluate((track: boolean) => {
+        const video = document.querySelector('video') as (HTMLVideoElement & { cooScene?: string; cooVideoKey?: string }) | null;
+        if (track && video && !video.cooScene) {
+          video.cooScene = crypto.randomUUID();
+          video.addEventListener('seeking', () => { video.cooScene = crypto.randomUUID(); });
+          video.addEventListener('emptied', () => { video.cooScene = crypto.randomUUID(); });
+          video.addEventListener('ratechange', () => { video.cooScene = crypto.randomUUID(); });
+        }
+        if (track && video) {
+          const key = location.pathname + ':' + (new URLSearchParams(location.search).get('p') || '1');
+          if (key !== video.cooVideoKey) { video.cooVideoKey = key; video.cooScene = crypto.randomUUID(); }
+        }
         return {
           url: location.href,
           title: document.title,
           time: video ? Number(video.currentTime) || 0 : 0,
           duration: video ? Number(video.duration) || 0 : 0,
           paused: video ? Boolean(video.paused) : true,
+          scene: track ? video?.cooScene : undefined,
+          rate: video?.playbackRate,
         };
-      });
+      }, trackScene);
       return {
         open: true,
         url: String(value.url || page.url()),
@@ -284,6 +305,7 @@ export class TogetherBrowser {
         time: Number(value.time || 0),
         duration: Number(value.duration || 0),
         paused: value.paused !== false,
+        scene: value.scene, rate: value.rate,
       };
     } catch {
       return { open: false, url: '', title: '', time: 0, duration: 0, paused: true };
@@ -302,6 +324,58 @@ export class TogetherBrowser {
       else if (method === 'seek') video.currentTime = Math.max(0, Math.min(Number(video.duration) || 0, Number(at) || 0));
     }, action, seconds).catch((error: Error) => { throw new Error(error.message || '播放控制失败'); });
     return this.status();
+  }
+
+  async showWhenDue(scene: string, target: number, label: string, text: string,
+    voice: () => string, signal: AbortSignal, enabled: () => boolean): Promise<boolean> {
+    while (!signal.aborted && enabled()) {
+      const status = await this.status(true);
+      if (!status.open || status.scene !== scene || signal.aborted) return false;
+      const rate = status.rate || 1;
+      const window = reactionWindow(target, status.time, rate);
+      if (window === 'drop' || (status.duration > 0 && status.time >= status.duration)) return false;
+      if (!status.paused && window === 'show' && enabled()) {
+        const page = this.page;
+        if (!page || page.isClosed()) return false;
+        return page.mainFrame().isolatedRealm().evaluate((cue) => {
+          const video = document.querySelector('video') as (HTMLVideoElement & { cooScene?: string; cooVideoKey?: string }) | null;
+          const key = location.pathname + ':' + (new URLSearchParams(location.search).get('p') || '1');
+          if (!video || video.cooScene !== cue.scene || video.cooVideoKey !== key || video.paused || video.seeking || video.ended ||
+            video.currentTime < cue.start || video.currentTime > cue.end) return false;
+          document.getElementById('coo-together-reaction')?.remove();
+          const bubble = document.createElement('div');
+          bubble.id = 'coo-together-reaction';
+          bubble.style.cssText = 'position:fixed;top:10%;right:4%;max-width:min(34em,70vw);padding:10px 16px;border-radius:14px;background:#25292fed;color:#fff;font:500 17px/1.55 system-ui,sans-serif;box-shadow:0 2px 10px #0005;pointer-events:none;z-index:2147483647;white-space:pre-wrap';
+          bubble.textContent = cue.label + '　' + cue.text;
+          (document.fullscreenElement || document.body).append(bubble);
+          const life = new AbortController();
+          let audio: AudioContext | undefined;
+          life.signal.addEventListener('abort', () => { bubble.remove(); void audio?.close().catch(() => {}); });
+          for (const event of ['seeking', 'emptied', 'pause', 'ended']) {
+            video.addEventListener(event, () => life.abort(), { once: true, signal: life.signal });
+          }
+          setTimeout(() => life.abort(), Math.max(5500, Math.min(16000, cue.text.length * 240)));
+          if (cue.wav) {
+            try {
+              audio = new AudioContext();
+              const ctx = audio;
+              const bytes = Uint8Array.from(atob(cue.wav), c => c.charCodeAt(0));
+              void ctx.decodeAudioData(bytes.buffer).then(async data => {
+                await ctx.resume();
+                if (life.signal.aborted) return;
+                const source = ctx.createBufferSource();
+                source.buffer = data;
+                source.connect(ctx.destination);
+                source.start();
+              }).catch(() => {});
+            } catch { /* text is already visible */ }
+          }
+          return true;
+        }, { scene, label, text, start: target + 0.8 * rate, end: target + 3 * rate, wav: voice() });
+      }
+      await delay(status.paused ? 400 : 150, undefined, { signal });
+    }
+    return false;
   }
 
   async frame(dest: string): Promise<{ path: string; bytes: Uint8Array }> {

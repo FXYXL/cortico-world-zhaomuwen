@@ -7,7 +7,7 @@ import type { CompanionConfig } from './config.ts';
 import type { JournalEntry, Profile } from './store.ts';
 import { MAIN_KEY, profileText } from './store.ts';
 import {
-  agendaText, currentItem, moodLabel, type CompanionState,
+  agendaText, moodLabel, type CompanionState,
 } from './state.ts';
 import { formatLocal, localParts } from './time.ts';
 
@@ -21,26 +21,27 @@ export interface ContextInput {
   now: Date;
   memory?: {
     rules: string[]; person?: string; model?: string; working?: string; echo?: string;
-    recent: string[]; followup?: string;
+    recent: string[]; followup?: string; conversationStats?: string;
   };
 }
 
 export function buildContextText(input: ContextInput): string {
-  const { state, profile, cfg, tz, now } = input;
+  const { state, profile, tz, now } = input;
   const p = localParts(now, tz);
   const lines: string[] = ['【陪伴上下文】'];
-  lines.push(`现在：${p.date} ${String(p.hour).padStart(2, '0')}:${String(p.minute).padStart(2, '0')} ${p.weekday}`);
+  lines.push(`记录时间：${p.date} ${String(p.hour).padStart(2, '0')}:${String(p.minute).padStart(2, '0')} ${p.weekday}`);
   lines.push(
     `状态：精力 ${Math.round(state.energy)}/100 · 心情 ${moodLabel(state.mood)} · 在${state.location} · 正在${state.activity}`,
   );
-  if (cfg.agendaEnabled && state.agenda.length) lines.push(`今日：${agendaText(state.agenda, p)}`);
+  if (state.agenda.length) lines.push(`今日：${agendaText(state.agenda, p)}`);
   const rel = profileText(profile, input.profileKey ?? MAIN_KEY);
   if (rel) lines.push(`关系：${rel}`);
   if (input.memory) {
     if (input.memory.rules.length) lines.push(`规则（必须遵守）：${input.memory.rules.join('；')}`);
     if (input.memory.model) lines.push(input.memory.model);
     else if (input.memory.person) lines.push(input.memory.person);
-    if (input.memory.working) lines.push(`今天：${input.memory.working}`);
+    const today = input.memory.working || input.memory.conversationStats;
+    if (today) lines.push(`今天：${today}`);
     if (input.memory.echo) lines.push(`情绪回声（只是提示，不一定说）：${input.memory.echo}`);
     if (input.memory.followup) lines.push(`待复核话头（判断完成/取消/更新，不要重复追问）：${input.memory.followup}`);
     if (input.memory.recent.length) lines.push(`最近（按时间，可能跨天）：${input.memory.recent.map((n) => n.slice(0, 80)).join('；')}`);
@@ -52,30 +53,25 @@ export function buildContextText(input: ContextInput): string {
 }
 
 export function contextSignature(input: ContextInput): string {
-  const { state, profile, cfg, tz, now } = input;
+  const { state, profile, memory, tz, now } = input;
   const p = localParts(now, tz);
-  const item = currentItem(state.agenda, p.minutes);
+  // 只在跨过低精力、可做闲时活动、精力充沛这些已有的行为阈值时更新。
+  const energyBand = state.energy < 25 ? 'low' : state.energy < 35 ? 'tired' : state.energy < 80 ? 'normal' : 'high';
   return JSON.stringify([
     p.date,
-    Math.floor(p.minutes / 5),
-    Math.floor(Math.round(state.energy) / 8),
+    energyBand,
     moodLabel(state.mood),
     state.sleeping,
-    state.activity,
-    state.location,
-    cfg.agendaEnabled ? state.agenda.map((i) => `${i.time}${i.title}`).join('|') : '',
-    item?.title ?? '',
-    profile?.name ?? '',
-    profile?.relation ?? '',
-    profile?.notes?.join(';') ?? '',
-    input.journal.length ? input.journal[input.journal.length - 1].text.slice(0, 60) : '',
-    input.memory?.rules.join('|') ?? '',
-    input.memory?.person ?? '',
-    input.memory?.model ?? '',
-    input.memory?.working ?? '',
-    input.memory?.echo ?? '',
-    input.memory?.recent.join('|') ?? '',
-    input.memory?.followup ?? '',
+    Date.parse(state.restUntil) > now.getTime(),
+    agendaText(state.agenda, p),
+    profileText(profile, input.profileKey),
+    input.journal.map(entry => [entry.ts, entry.kind, entry.text.slice(0, 80)]),
+    memory?.rules.slice().sort(),
+    memory?.model || memory?.person,
+    memory?.working,
+    memory?.echo,
+    memory?.recent.map(line => line.slice(0, 80)).sort(),
+    memory?.followup,
   ]);
 }
 

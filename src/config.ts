@@ -61,6 +61,8 @@ export interface CompanionConfig {
   biliMaxVideoMinutes: number;
   /** 一起看采样间隔（秒）。 */
   biliCaptureIntervalSec: number;
+  biliTogetherLookahead: boolean;
+  biliLookaheadSec: number;
   /** 一起看观察图集间隔（秒）。 */
   biliObserveIntervalSec: number;
   /** 单张观察图集最多几格。 */
@@ -191,6 +193,8 @@ export const COMPANION_DEFAULTS: CompanionConfig = {
   biliSelfWatchMinMinutes: 1,
   biliMaxVideoMinutes: 30,
   biliCaptureIntervalSec: 0.8,
+  biliTogetherLookahead: false,
+  biliLookaheadSec: 10,
   biliObserveIntervalSec: 5,
   biliObserveCells: 4,
   proactiveEnabled: true,
@@ -445,6 +449,14 @@ export const COMPANION_CONFIG_GROUP: CompanionConfigGroup = {
         'x-suffix': '秒',
         description: '播放中每隔多久抽一张画面。默认 0.8 秒；太小会增加 CPU 和截图开销。',
       },
+      'worlds.companion.biliTogetherLookahead': {
+        type: 'boolean', title: '一起看时提前看', 'x-hot': true,
+        description: '鱼鱼用当前模型提前看片段，想说话时等你看到画面再停约 0.8 秒，在播放器里回应。默认关闭。',
+      },
+      'worlds.companion.biliLookaheadSec': {
+        type: 'integer', title: '提前看多少秒', minimum: 1, maximum: 60, multipleOf: 1,
+        'x-suffix': '秒', 'x-hot': true, description: '按视频进度计算。默认提前 10 秒；模型较慢时可以调大。',
+      },
       'worlds.companion.biliObserveIntervalSec': {
         type: 'number',
         title: '观察图集间隔',
@@ -529,7 +541,7 @@ export const COMPANION_CONFIG_GROUP: CompanionConfigGroup = {
       'worlds.companion.agendaEnabled': {
         type: 'boolean',
         title: '每日节目单',
-        description: '每天为角色自动安排几件小事；日程会参与状态和主动开口的判断。关闭后会清空旧节目单，不再按前一天的表继续。',
+        description: '每天为角色自动安排几件小事。关闭后只移除自动生成的安排，手工日程当天仍然有效，次日清空。',
         'x-hot': true,
       },
       'worlds.companion.energyDecayPerHour': {
@@ -807,7 +819,7 @@ const BILI_KEYS = [
   'biliSpeechTranscription', 'biliBurnedSubtitleOcr', 'biliSelfWatchEnabled', 'biliSelfWatchEveryMinutes', 'biliSelfWatchTopics',
   'biliSelfWatchTextDailyLimit', 'biliSelfWatchFramesDailyLimit', 'biliSelfWatchFramesCount',
   'biliSelfWatchMinMinutes', 'biliMaxVideoMinutes',
-  'biliCaptureIntervalSec', 'biliObserveIntervalSec', 'biliObserveCells',
+  'biliTogetherLookahead', 'biliLookaheadSec', 'biliCaptureIntervalSec', 'biliObserveIntervalSec', 'biliObserveCells',
 ];
 const EXPERIMENTAL_KEYS = ['cognitionMode', 'cognitionIntervalMin', 'cognitionContactMode', 'mediaAutoCaptionEnabled', 'mediaCaptionCommand', 'mediaCaptionBaseUrl', 'mediaCaptionModel', 'preferLocalMediaVision', 'heartbeatEnabled', 'heartbeatMinIdleMinutes', 'heartbeatChancePercent'];
 

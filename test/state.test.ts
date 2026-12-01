@@ -64,6 +64,20 @@ test('关闭日程后不再自动生成，并清掉旧安排', () => {
   assert.equal(state.agenda.length, 0);
 });
 
+test('关闭自动日程，区分自动和手工项，重载后保留当天的手工安排', () => {
+  const off = { ...cfg, agendaEnabled: false };
+  const now = new Date('2026-10-29T12:00:00+08:00');
+  const state = createInitialState(now, TZ, cfg);
+  const manual = { time: '11:55', title: '一起画画', place: '书房' };
+  state.agenda.push(manual);
+  const loaded = JSON.parse(JSON.stringify(state));
+  advance(loaded, new Date(now.getTime() + 60_000), TZ, off);
+  assert.deepEqual(loaded.agenda, [manual]);
+  assert.equal(loaded.activity, manual.title);
+  advance(loaded, new Date('2026-10-30T00:01:00+08:00'), TZ, off);
+  assert.deepEqual(loaded.agenda, []);
+});
+
 test('nextDueAt 遵守间隔与抖动范围', () => {
   const from = new Date('2026-10-29T09:00:00+08:00');
   const noJitter = { ...cfg, proactiveMinGapMin: 30, proactiveJitterMin: 0 };

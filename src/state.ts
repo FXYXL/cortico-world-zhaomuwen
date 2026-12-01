@@ -48,6 +48,8 @@ export interface AgendaItem {
   time: string;
   title: string;
   place: string;
+  /** 旧版没有来源标记，按手工安排保留到当天结束。 */
+  automatic?: true;
 }
 
 export interface CompanionState {
@@ -234,7 +236,7 @@ export function generateAgenda(day: string): AgendaItem[] {
   const next = rng(seedOf(day));
   return SLOTS.map(({ time, pool }) => {
     const pick = pool[Math.floor(next() * pool.length) % pool.length];
-    return { time, title: pick.title, place: pick.place };
+    return { time, title: pick.title, place: pick.place, automatic: true };
   });
 }
 
@@ -350,7 +352,7 @@ export interface AdvanceResult {
 
 /**
  * 按真实时间推进状态。原地改 state 并返回它；调用方负责落盘。
- * `cfg.agendaEnabled` 关掉时清空节目单，并且不再自动生成。
+ * 自动节目单关闭后，同一天仍执行手工安排，跨天再清空。
  */
 export function advance(state: CompanionState, now: Date, tz: string, cfg: CompanionConfig): AdvanceResult {
   const p = localParts(now, tz);
@@ -365,9 +367,8 @@ export function advance(state: CompanionState, now: Date, tz: string, cfg: Compa
     state.agenda = cfg.agendaEnabled ? generateAgenda(p.date) : [];
     changed = true;
     dayChanged = true;
-  } else if (!cfg.agendaEnabled && state.agenda.length) {
-    // 关闭每日节目单后，旧的一天安排不能被带到第二天。
-    state.agenda = [];
+  } else if (!cfg.agendaEnabled && state.agenda.some(item => item.automatic)) {
+    state.agenda = state.agenda.filter(item => !item.automatic);
     changed = true;
   } else if (cfg.agendaEnabled && state.agenda.length === 0 && state.agendaClearedDay !== p.date) {
     state.agenda = generateAgenda(p.date);

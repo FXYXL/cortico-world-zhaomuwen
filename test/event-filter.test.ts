@@ -37,3 +37,18 @@ test('scope 统一 qq:<号>', () => {
   assert.equal(scopeOfEvent({ senderKey: 'desktop-pet.text', source: 'desktop-pet' }), 'desktop-pet.text');
   assert.equal(scopeOfEvent({ source: 'onebot' }), 'onebot');
 });
+
+test('第三方通知、模拟人物的发言回执和时间戳不会变成人类消息', () => {
+  const event = { origin: 'external', source: 'another-world', senderKey: 'operator', text: '[08:30] 有新的动态' };
+  assert.equal(isHumanEvent({ ...event, type: 'clock.tick' }), false);
+  assert.equal(isHumanEvent({ ...event, type: 'chat.message' }), false);
+  const incoming = { ...event, type: 'chat.message', meta: { role: 'user', direction: 'incoming' } };
+  assert.equal(isHumanEvent(incoming), true);
+  assert.equal(isHumanEvent({ ...incoming, tags: ['speak'] }), false);
+  assert.equal(isHumanEvent({ ...incoming, type: 'clock.tick' }), false);
+  assert.equal(isHumanEvent({ ...incoming, meta: { role: 'user', direction: 'outgoing' } }), false);
+  assert.equal(isHumanEvent({ ...base, type: 'onebot.notice', text: '[08:30] 上线' }), false);
+  assert.equal(isHumanEvent({ ...base, source: 'qq', type: 'qq.message' }), true);
+  assert.equal(isHumanEvent({ ...base, type: 'onebot.message', meta: { role: 'member' } }), true);
+  assert.equal(isHumanEvent({ ...base, type: 'onebot.message', meta: { role: 'assistant' } }), false);
+});

@@ -41,7 +41,8 @@ import { VisionRuntime, type VisionProfile } from './channels/vision-runtime.ts'
 import { collectLine, readBurnedSubtitles, type Subtitle } from './channels/bili-ocr.ts';
 import { BiliReadClient, type BiliInfo } from './channels/bili.ts';
 import { BiliWatchLedger } from './channels/bili-watch.ts';
-import { TogetherBrowser } from './channels/together.ts';
+import { TogetherBrowser, type TogetherStatus } from './channels/together.ts';
+import { Lookahead, PreviewModel, PreviewSource } from './channels/together-lookahead.ts';
 import { DeepSeekVoice } from './channels/deepseek-voice.ts';
 import { askWithWebSearch, formatWebAnswer } from './channels/web-search.ts';
 import { resolveDeepSeekKey } from './channels/web-key.ts';
@@ -153,6 +154,12 @@ export class CompanionWorld implements World {
   private lastTogetherMontageCells = 0;
   private togetherObserveTimer: ReturnType<typeof setInterval> | null = null;
   private togetherObserveInFlight = false;
+  private togetherScene = 0;
+  private readonly lookahead = new Lookahead();
+  private readonly previewSource = new PreviewSource();
+  private readonly previewModel = new PreviewModel();
+  private previewKey = '';
+  private togetherPosition: { video: string; seconds: number; at: number } | null = null;
   private qqChannelRunning = false;
   private lastTogetherObserveAt = 0;
   private togetherSamples: string[] = [];
@@ -170,7 +177,7 @@ export class CompanionWorld implements World {
   private timer: ReturnType<typeof setInterval> | null = null;
   private snapshot: SnapshotPusher | null = null;
   private lastSaveAt = 0;
-  private lastUserProbe = 0;
+  private lastUserCursor: number | null = null;
   private lastUserAt: number | null = null;
   private stopped = false;
   private proactiveInFlight = false;
@@ -579,7 +586,6 @@ export class CompanionWorld implements World {
               // 文件不存在就算了
             }
             this.save(true);
-            this.snapshot?.invalidate();
             return '已重置：状态、日程、关系卡与日记都清空了。';
           },
         },
@@ -1076,7 +1082,6 @@ export class CompanionWorld implements World {
       const found = store.entries().some((record) => record.id === id && record.details?.merged === true);
       const restored = store.unmerge(id);
       if (restored) {
-        this.snapshot?.invalidate();
         this.mind('memory', `撤销合并，恢复 ${restored} 条原文`, { memoryId: id });
       }
       return { found, restored, overview: await this.invokeMemoryPanel('memory', 'overview', []) };
@@ -1086,6 +1091,8 @@ export class CompanionWorld implements World {
 
   async start(host: WorldHost): Promise<void> {
     this.host = host;
+    this.lastUserCursor = null;
+    this.lastUserAt = null;
     if (this.visionAbort.signal.aborted) {
       this.visionAbort = new AbortController();
       this.visionRuntime = new VisionRuntime();
@@ -1124,6 +1131,7 @@ export class CompanionWorld implements World {
   }
 
   async stop(): Promise<void> {
+    this.stopTogetherObserver();
     this.biliLogin.cancel();
     this.stopped = true;
     this.visionAbort.abort();
@@ -1138,7 +1146,6 @@ export class CompanionWorld implements World {
     this.save(true);
     await this.oneBot.stop();
     this.qqChannelRunning = false;
-    this.stopTogetherObserver();
     await this.together.close().catch((error) => this.host?.log.warn('[companion] 一起看关闭失败', String(error)));
     this.memoryStore.close();
     this.host = null;
@@ -1204,16 +1211,21 @@ export class CompanionWorld implements World {
     this.wakeTools = [];
   }
 
+  onHandoffEnded(): void {
+    // 会话交接后的首个 tick 需要重新提供当前状态。
+    this.snapshot?.invalidate();
+  }
+
   /** 一轮对话结束：先结算 proactive 回执，再记“刚说过话”。 */
   onTurnEnded(): void {
     const now = new Date();
     const settledWake = this.finalizeWake(now);
     if (settledWake) this.save(true);
-    this.lastUserProbe = 0;
     const lastUser = this.probeLastUser(now.getTime());
     // musing/consolidate 这类内部 turn 不代表“刚聊完”，不能把主动开口一直往后推。
     if (!lastUser || now.getTime() - lastUser > 10 * 60_000) return;
-    this.state.lastTalkAt = now.toISOString();
+    if (Date.parse(this.state.lastTalkAt ?? '') >= lastUser) return;
+    this.state.lastTalkAt = new Date(lastUser).toISOString();
     this.state.proactiveDueAt = null;
     this.save(true);
   }
@@ -1711,7 +1723,6 @@ export class CompanionWorld implements World {
         this.state.activity = '打盹';
         this.state.location = '床';
         this.state.restUntil = new Date(now.getTime() + 30 * 60_000).toISOString();
-        this.snapshot?.invalidate();
         this.mind('action', '按意图去休息了', { intentionId: intention.id });
         intention.status = 'done';
         changed = true;
@@ -1830,7 +1841,7 @@ export class CompanionWorld implements World {
     if (!gate.ok) return { ok: false, reason: gate.blockedBy };
     const lastSent = Date.parse(this.state.lastProactiveAt ?? '');
     if (Number.isFinite(lastSent) && now.getTime() - lastSent < CONTACT_GAP_MS) {
-      return { ok: false, reason: '刚联系过，先隔一会儿' };
+      return { ok: false, reason: '距上次主动唤醒不足 30 分钟' };
     }
     if ((this.state.cognitionUnanswered ?? 0) >= 2) return { ok: false, reason: '连续未回应，先降速' };
     const cur = currentItem(this.state.agenda, p.minutes);
@@ -1874,7 +1885,6 @@ export class CompanionWorld implements World {
       this.state.pendingFollowupThreadId = String(intention.refs.threadId);
       this.state.pendingFollowupAt = now.toISOString();
     }
-    this.snapshot?.invalidate();
     this.save(true);
     return { ok: true, reason: '已放行' };
   }
@@ -1959,22 +1969,31 @@ export class CompanionWorld implements World {
     return this.state.proactiveDay === p.date ? this.state.proactiveCount : 0;
   }
 
-  /** 最近一次外部事件（有人说话）的时间；30s 缓存，避免每拍都扫事件库。 */
+  /** 冷启动从最近一页往回找，之后只检查新增游标。通知不能淹没上一条真实聊天。 */
   private probeLastUser(now: number): number | null {
-    if (now - this.lastUserProbe < 30_000) return this.lastUserAt;
-    this.lastUserProbe = now;
+    const store = this.host?.store;
+    if (!store) return this.lastUserAt;
     try {
-      const events = this.host?.store?.range({ origin: 'external', limit: 50 }) ?? [];
-      let best = 0;
-      for (const e of events) {
-        if (!isHumanEvent(e as never)) continue;
-        const t = Date.parse(e.ts);
-        if (Number.isFinite(t) && t > best) best = t;
+      const latest = store.latestCursor();
+      if (latest === this.lastUserCursor) return this.lastUserAt;
+      const previous = this.lastUserCursor;
+      const incremental = previous != null && previous <= latest;
+      let best = incremental ? this.lastUserAt : null;
+      let end = latest;
+      while (end > 0) {
+        const events = store.range({ origin: 'external', toCursor: end,
+          ...(incremental ? { fromCursor: previous! + 1 } : { limit: 256 }) });
+        for (const e of events) {
+          if (e.contextDelivery === 'archive-only' || !isHumanEvent(e)) continue;
+          const at = Date.parse(e.ts);
+          if (at <= now && at > (best ?? 0)) best = at;
+        }
+        if (incremental || best !== null || events.length < 256) break;
+        end = events[0].cursor - 1;
       }
-      this.lastUserAt = best ? best : null;
-    } catch {
-      this.lastUserAt = null;
-    }
+      this.lastUserAt = best;
+      this.lastUserCursor = latest;
+    } catch { /* 保留上次确认的时间，下次从同一个游标重试。 */ }
     return this.lastUserAt;
   }
 
@@ -2225,7 +2244,6 @@ export class CompanionWorld implements World {
       });
       if (result.added) added += 1;
     }
-    this.snapshot?.invalidate();
     if (added) this.mind('memory', `夜间整理写入 ${added} 条`);
     return `整理完成：提交 ${prepared.length} 条，新增 ${added} 条。`;
   }
@@ -2388,7 +2406,6 @@ export class CompanionWorld implements World {
       this.state.location = '床';
       this.state.restUntil = new Date(now.getTime() + 30 * 60_000).toISOString();
       this.mind('action', '精力太低，先去休息而不是找人', { action: 'rest', trigger: trigger.key });
-      this.snapshot?.invalidate();
       this.state.pendingTrigger = null;
       this.state.proactiveDueAt = null;
       this.save(true);
@@ -2653,19 +2670,25 @@ export class CompanionWorld implements World {
     files: string[]; voices: string[]; filePaths: string[]; voicePaths: string[]; quote: string; voiceText?: string;
   }): Promise<void> {
     if (!this.cfg().qqChannelEnabled) return;
+    const selfId = this.oneBot.status().selfId;
+    if (selfId && message.userId === selfId) return;
     if (message.voicePaths?.length && this.cfg().qqTranscribeVoice) {
       const heard = await this.voice.transcribe(message.voicePaths[0]!);
       message.voiceText = heard.text || '';
       if (heard.error) this.mind('error', `语音转写失败：${heard.error}`, { kind: 'stt' });
     }
-    const selfId = this.oneBot.status().selfId;
     const mentioned = Boolean(selfId && message.text.includes(`@${selfId}`));
     const wake = message.messageType === 'private' || mentioned;
     if (wake) {
-      this.lastUserAt = Date.now();
-      this.lastUserProbe = 0;
+      const at = Date.parse(message.at);
+      if (at <= Date.now() && at > 0) {
+        this.lastUserAt = Math.max(this.lastUserAt ?? 0, at);
+        if (at > (Date.parse(this.state.lastTalkAt ?? '') || 0)) {
+          this.state.lastTalkAt = message.at;
+          this.state.proactiveDueAt = null;
+        }
+      }
     }
-    this.state.lastTalkAt = message.at;
     const kind = message.messageType === 'group' ? '群' : '私聊';
     const peer = message.messageType === 'group' ? message.groupId : message.userId;
     const imageNotes: string[] = [];
@@ -2771,8 +2794,8 @@ export class CompanionWorld implements World {
     }
     const parsed = new URL(url);
     if (!/(^|\.)bilibili\.com$/i.test(parsed.hostname)) throw new Error('一起看只允许 B站链接');
-    this.togetherBvid = bvid;
     await this.together.open(url);
+    this.togetherBvid = bvid;
     this.startTogetherObserver();
     return { ...(await this.together.status()), bvid } as unknown as Record<string, unknown>;
   }
@@ -2811,10 +2834,11 @@ export class CompanionWorld implements World {
 
   private async togetherControl(action: string, seconds = 0): Promise<Record<string, unknown>> {
     const status = await this.together.control(action, seconds);
+    if (action === 'seek' || action === 'pause') this.resetTogetherScene(action === 'pause');
     if (action === 'play' && this.togetherBvid) {
       const seen = this.biliWatch.find({ bvid: this.togetherBvid, title: status.title });
       if (!seen) this.biliWatch.record({ at: new Date().toISOString(), bvid: this.togetherBvid, title: status.title || this.togetherBvid, via: 'browser' });
-      this.startTogetherObserver();
+      if (!this.togetherObserveTimer) this.startTogetherObserver();
     }
     return status as unknown as Record<string, unknown>;
   }
@@ -2828,12 +2852,21 @@ export class CompanionWorld implements World {
     this.togetherSamples = [];
   }
 
+  private resetTogetherScene(keepPreview = false): void {
+    if (!keepPreview) {
+      this.lookahead.reset();
+      this.previewKey = '';
+    }
+    this.togetherScene++;
+    this.togetherPosition = null;
+    this.lastTogetherObserveAt = 0;
+    this.clearTogetherSamples();
+  }
+
   private startTogetherObserver(): void {
     if (!this.cfg().biliChannelEnabled) return;
     if (this.togetherObserveTimer) clearInterval(this.togetherObserveTimer);
-    this.togetherObserveInFlight = false;
-    this.lastTogetherObserveAt = 0;
-    this.togetherSamples = [];
+    this.resetTogetherScene();
     const captureMs = Math.max(300, Math.round((Number(this.cfg().biliCaptureIntervalSec) || 0.8) * 1000));
     this.togetherObserveTimer = setInterval(() => { void this.captureTogetherObservation(); }, captureMs);
     this.togetherObserveTimer.unref?.();
@@ -2842,20 +2875,44 @@ export class CompanionWorld implements World {
   private stopTogetherObserver(): void {
     if (this.togetherObserveTimer) clearInterval(this.togetherObserveTimer);
     this.togetherObserveTimer = null;
-    this.togetherObserveInFlight = false;
-    this.clearTogetherSamples();
+    this.resetTogetherScene();
   }
 
   private async captureTogetherObservation(): Promise<void> {
     if (!this.host || this.togetherObserveInFlight) return;
     this.togetherObserveInFlight = true;
     try {
-      const status = await this.together.status();
+      let scene = this.togetherScene;
+      const config = this.cfg();
+      const ahead = config.biliChannelEnabled && config.biliTogetherLookahead === true;
+      const status = await this.together.status(ahead);
+      if (scene !== this.togetherScene) return;
+      const lead = Math.min(60, Math.max(1, Math.round(config.biliLookaheadSec || 10)));
+      const key = ahead && status.scene ? [status.scene, status.url.split('#')[0], lead].join('|') : '';
+      if (this.previewKey !== key) {
+        this.lookahead.reset();
+        this.previewKey = key;
+      }
       if (!status.open || status.paused) {
-        this.clearTogetherSamples();
+        if (this.togetherPosition) this.resetTogetherScene(Boolean(key));
         return;
       }
-      const frame = await this.togetherFrame();
+      const now = Date.now();
+      const previous = this.togetherPosition;
+      const video = status.url.split(/[?#]/)[0] + '|' + (new URLSearchParams(status.url.split('?')[1]).get('p') || '1');
+      if (previous && (video !== previous.video || status.time < previous.seconds - 1 ||
+        status.time - previous.seconds > (now - previous.at) / 1000 * 4 + 2)) {
+        this.resetTogetherScene(true);
+        scene = this.togetherScene;
+      }
+      this.togetherPosition = { video, seconds: status.time, at: now };
+      const previewing = Boolean(key) && this.observeAhead(status, lead, key);
+      const frame = await this.captureTogetherFrame();
+      if (scene !== this.togetherScene) {
+        try { unlinkSync(frame.path); } catch { /* ignore */ }
+        return;
+      }
+      this.lastTogetherFrame = frame.path;
       const every = Math.max(2_000, Math.round((Number(this.cfg().biliObserveIntervalSec) || 5) * 1000));
       this.togetherSamples.push(frame.path);
       if (this.togetherSamples.length > 9) {
@@ -2874,7 +2931,6 @@ export class CompanionWorld implements World {
       mkdirSync(dir, { recursive: true });
       const montage = join(dir, `observe-${Date.now()}.jpg`);
       if (!montageImages(chosen, montage, cols, rows)) { this.clearTogetherSamples(); return; }
-      const bytes = readFileSync(montage);
       this.lastTogetherMontage = montage;
       this.lastTogetherMontageAt = new Date().toISOString();
       this.lastTogetherMontageTitle = status.title || this.togetherBvid || 'B站视频';
@@ -2884,16 +2940,20 @@ export class CompanionWorld implements World {
         if (old !== this.lastTogetherFrame) { try { unlinkSync(old); } catch { /* ignore */ } }
       }
       this.togetherSamples = [];
-      let accepts = false;
-      try { accepts = this.host.modelFacts.accepts('image/jpeg') === true; } catch { accepts = false; }
-      void this.host.pushEvent({
-        type: 'bili.together.frame', ts: new Date().toISOString(), source: 'bilibili', origin: 'external', senderKey: 'bili.together',
-        text: `[一起看 · 观察] ${status.title || this.togetherBvid || 'B站视频'} ${Math.floor(status.time)}/${Math.floor(status.duration)} 秒；${Math.round(every / 1000)} 秒图集（每 ${Number(this.cfg().biliCaptureIntervalSec) || 0.8} 秒采样，${chosen.length} 格）。`,
-        meta: { kind: 'bili.together.frame', bvid: this.togetherBvid, title: status.title, time: status.time, path: montage, cells: chosen.length },
-        ...(accepts ? { blobs: [{ bytes, mime: 'image/jpeg', name: 'together-observation.jpg', fallbackText: '[一起看观察图集]' }] } : {}),
-      }, { trigger: 'debounce' }).catch((error) => {
-        this.host?.log.warn('[companion] 一起看观察帧投递失败', String(error));
-      });
+      if (previewing) return;
+      const title = this.lastTogetherMontageTitle;
+      const bvid = status.url.match(/\/video\/(BV[0-9A-Za-z]{10})/i)?.[1] || this.togetherBvid;
+      const expires = now + Math.max(15_000, every * 2);
+      this.host.pushDeferred({
+        type: 'bili.together.frame', origin: 'external', senderKey: 'bili.together',
+        meta: { kind: 'bili.together.frame', bvid, title, time: status.time, path: montage, cells: chosen.length },
+        render: () => {
+          if (scene !== this.togetherScene || montage !== this.lastTogetherMontage || Date.now() > expires) return null;
+          const text = `[一起看 · 观察] ${title} ${Math.floor(status.time)}/${Math.floor(status.duration)} 秒（最近 ${chosen.length} 格）。有想说的再自然接一句，也可以安静陪看。`;
+          if (!this.host?.modelFacts.accepts('image/jpeg')) return text;
+          return { text, blobs: [{ bytes: readFileSync(montage), mime: 'image/jpeg', name: 'together-observation.jpg', fallbackText: '[一起看观察图集]' }] };
+        },
+      }, { trigger: 'debounce' });
     } catch (error) {
       this.host?.log.warn('[companion] 一起看自动截图失败', String(error));
     } finally {
@@ -2901,10 +2961,64 @@ export class CompanionWorld implements World {
     }
   }
 
-  private async togetherFrame(): Promise<{ path: string; status: TogetherStatus; bytes: Uint8Array }> {
+  private observeAhead(status: TogetherStatus, lead: number, key: string): boolean {
+    const host = this.host;
+    const scene = status.scene;
+    const url = new URL(status.url);
+    const bvid = url.pathname.match(/\/video\/(BV[0-9A-Za-z]{10})/i)?.[1];
+    if (!host || !scene || !bvid || !host.modelFacts.accepts('image/jpeg')) return false;
+    const target = status.time + lead;
+    if (target + (status.rate || 1) >= status.duration) return this.lookahead.occupied;
+    const config = this.cfg();
+    return this.lookahead.observe(Math.max(2, Number(config.biliObserveIntervalSec) || 5), async signal => {
+      const frame = await this.previewSource.frame(this.bili, bvid, Number(url.searchParams.get('p')) || 1, target, signal);
+      signal.throwIfAborted();
+      const constitution = join(this.ctx.botDir, 'workspace', 'CONSTITUTION.md');
+      const persona = (existsSync(constitution) ? readFileSync(constitution, 'utf8').slice(0, 6000) : '') +
+        '\n你的名字是' + config.displayName + '。' + (config.styleNote || '');
+      return this.previewModel.draft(this.ctx.botDir, host, frame, persona, status.title, this.lookahead.lastLine,
+        AbortSignal.any([signal, AbortSignal.timeout(30_000)]));
+    }, async (line, signal) => {
+      let wav = '';
+      void this.previewVoice(line, signal).then(value => { wav = value; }).catch(() => {});
+      const enabled = () => this.previewKey === key && this.cfg().biliTogetherLookahead && this.cfg().biliChannelEnabled;
+      const shown = await this.together.showWhenDue(scene, target, config.displayName, line, () => wav, signal, enabled);
+      if (shown) {
+        await host.pushEvent({
+          type: 'bili.together.frame', source: 'bilibili', origin: 'external', senderKey: 'bili.together',
+          ts: new Date().toISOString(), text: `[一起看 · 已说过] ${Math.floor(target)} 秒，你对主人说了「${line}」。无需重复。`,
+          meta: { kind: 'bili.together.frame', bvid, time: target, spoken: true },
+        }, { trigger: 'piggyback' });
+      }
+      return shown;
+    }, message => host.log.warn('[companion] ' + message));
+  }
+
+  private async previewVoice(text: string, signal: AbortSignal): Promise<string> {
+    const settings = JSON.parse(readFileSync(join(this.ctx.botDir, 'config.json'), 'utf8'));
+    const speech = settings.worlds?.['gpt-sovits'];
+    if (!speech?.enabled || speech.playLocally === false) return '';
+    const port = Number(settings.web?.port) || 17788;
+    // The voice panel returns the current voice as WAV without playing it on the desktop.
+    const response = await fetch(`http://127.0.0.1:${port}/api/webui/providers/world:gpt-sovits/panels/voice/rvcTest`, {
+      method: 'POST', redirect: 'error', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ args: [text] }), signal: AbortSignal.any([signal, AbortSignal.timeout(15_000)]),
+    });
+    if (!response.ok || !response.headers.get('content-type')?.startsWith('audio/wav')) {
+      await response.body?.cancel();
+      return '';
+    }
+    return Buffer.from(await response.arrayBuffer()).toString('base64');
+  }
+
+  private captureTogetherFrame(): Promise<{ path: string; bytes: Uint8Array }> {
     const dir = join(this.dataDir, 'bili', 'together', 'frames');
     const path = join(dir, `frame-${Date.now()}.jpg`);
-    const shot = await this.together.frame(path);
+    return this.together.frame(path);
+  }
+
+  private async togetherFrame(): Promise<{ path: string; status: TogetherStatus; bytes: Uint8Array }> {
+    const shot = await this.captureTogetherFrame();
     this.lastTogetherFrame = shot.path;
     return { ...shot, status: await this.together.status() };
   }
@@ -4173,7 +4287,6 @@ public static class IdleCheck {
       if (location) this.state.location = location;
       this.state.updatedAt = new Date().toISOString();
       this.save(true);
-      this.snapshot?.invalidate();
       return `已更新。${this.stateSummary()}`;
     }
     return this.stateSummary();
@@ -4203,13 +4316,13 @@ public static class IdleCheck {
   }
 
   private async toolAgenda(args: Record<string, unknown>): Promise<string> {
+    this.refreshState();
     const action = String(args.action ?? 'get');
     if (action === 'set') {
       const items = this.parseItems(args.items);
       if (!items.length) return '没有可用的日程项：每项至少要 time（HH:MM）和 title。';
       this.state.agenda = items;
       this.save(true);
-      this.snapshot?.invalidate();
       return `今天改成这样了：\n${this.agendaReport()}`;
     }
     if (action === 'add') {
@@ -4219,14 +4332,12 @@ public static class IdleCheck {
         (a, b) => (hmToMinutes(a.time) ?? 0) - (hmToMinutes(b.time) ?? 0),
       );
       this.save(true);
-      this.snapshot?.invalidate();
       return `加好了：\n${this.agendaReport()}`;
     }
     if (action === 'clear') {
       this.state.agenda = [];
       this.state.agendaClearedDay = localParts(new Date(), this.tz()).date;
       this.save(true);
-      this.snapshot?.invalidate();
       return '日程清空了，今天剩下的时间自己安排。';
     }
     return this.agendaReport();
@@ -4259,7 +4370,6 @@ public static class IdleCheck {
       }
       this.profiles[key] = next;
       this.save(true);
-      this.snapshot?.invalidate();
       return `关系卡已更新：${[next.name && `称呼 ${next.name}`, next.relation && `关系 ${next.relation}`,
         next.birthday && `生日 ${next.birthday}`, next.notes.length && `备注 ${next.notes.length} 条`]
         .filter(Boolean).join('，') || '（还是空的）'}。`;
@@ -4277,7 +4387,6 @@ public static class IdleCheck {
       if (!text) return '写日记需要 text。';
       const kind = trimText(args.kind, 10) || '日记';
       appendJournal(this.dataDir, { ts: new Date().toISOString(), kind, text });
-      this.snapshot?.invalidate();
       return `记下了（${kind}，${text.length} 字）。`;
     }
     const limit = Math.min(20, Math.max(1, Number(args.limit) || 3));
@@ -4376,7 +4485,6 @@ public static class IdleCheck {
           ...(trimText(args.due, 40) ? { due: trimText(args.due, 40) } : {}),
         };
     if (!this.memoryStore.updateThread(id, patch)) return this.fail(`没找到话头 ${id.slice(0, 8)}。`);
-    this.snapshot?.invalidate();
     if (this.state.pendingFollowupThreadId === id) {
       this.state.pendingFollowupThreadId = '';
       this.state.pendingFollowupAt = '';
@@ -4422,11 +4530,9 @@ public static class IdleCheck {
     });
     if (!result.added) return `这条已经记过了（${kind}，id ${result.id.slice(0, 8)}），没有重复写入。`;
     if (result.updated) {
-      this.snapshot?.invalidate();
       this.mind('memory', `更新 ${kind}（同主语）：${text.slice(0, 40)}`, { memoryId: result.id, kind });
       return `这条已有同主语的旧版本，已更新为当前版本（${kind}，id ${result.id.slice(0, 8)}）；旧版本保留。`;
     }
-    this.snapshot?.invalidate();
     this.mind('memory', `${musing ? '胡思乱想' : '记住'} ${kind}：${text.slice(0, 40)}`, {
       memoryId: result.id,
       kind,
@@ -4550,7 +4656,7 @@ public static class IdleCheck {
   private memoryDigest(): {
     rules: string[]; person?: string; model?: string; working?: string; echo?: string;
     echoId?: string; echoEventId?: string; recent: string[];
-    followup?: string;
+    followup?: string; conversationStats?: string;
   } {
     if (!this.cfg().memoryEnabled) return { rules: [], recent: [] };
     const cfg = this.cfg();
@@ -4564,11 +4670,9 @@ public static class IdleCheck {
     const workingRecords = cfg.workingMemoryInPrompt !== false
       ? this.memoryStore.todayEpisodes(3, scope, todayStart) : [];
     const workingIds = new Set(workingRecords.map((record) => record.id));
-    const working = cfg.workingMemoryInPrompt !== false
-      ? (workingRecords.length
-        ? workingRecords.map((record) => record.text.slice(0, 60)).join('；')
-        : this.memoryStore.todayDigest(3, scope, todayStart, this.tz()))
-      : '';
+    const working = workingRecords.map(record => record.text.slice(0, 60)).join('；');
+    const conversationStats = cfg.workingMemoryInPrompt !== false && !workingRecords.length
+      ? this.memoryStore.todayDigest(3, scope, todayStart, this.tz()) : '';
     const recent = this.memoryStore.recent(6, scope)
       .filter((record) => !workingIds.has(record.id))
       .slice(0, 3);
@@ -4588,6 +4692,7 @@ public static class IdleCheck {
       person: model ? undefined : (person ? `他：${person.text.slice(0, 180)}` : undefined),
       model: model || undefined,
       working: working || undefined,
+      conversationStats: conversationStats || undefined,
       echo: echo?.text,
       echoId: echo?.id,
       echoEventId: echo?.eventId,
@@ -4734,7 +4839,6 @@ public static class IdleCheck {
     }
     this.memoryStore.appendEvents(batch);
     this.memoryStore.eventCursor = upTo;
-    if (batch.length) this.lastUserProbe = 0;
   }
 
 
@@ -4768,20 +4872,24 @@ public static class IdleCheck {
       this.save(true);
       return `已按当前状态唤醒一次（由头：${reason}）。`;
     }
+    const lastUserAt = this.probeLastUser(now.getTime());
     const gate = evaluate({
       cfg: this.cfg(),
       state: { ...this.state, proactiveDueAt: null },
       now,
       tz: this.tz(),
-      lastUserAt: this.probeLastUser(now.getTime()),
+      lastUserAt,
       countToday: this.countToday(),
     });
+    const sinceWake = now.getTime() - Date.parse(this.state.lastProactiveAt ?? '');
+    const blocked = gate.blockedBy ?? (sinceWake < CONTACT_GAP_MS ? '距上次主动唤醒不足 30 分钟' : '');
     return [
       `主动联系：${this.cfg().proactiveEnabled ? '开' : '关'}`,
       '下一次：等待生活/状态触发',
       `今天已主动：${this.countToday()} 次（上限 ${this.cfg().proactiveDailyCap || '不限'}）`,
       `上一次由头：${this.state.lastProactiveReason ?? '无'}`,
-      gate.ok ? '现在可以开口。' : `现在不会开口：${gate.blockedBy}。`,
+      `最近一次直接聊天：${lastUserAt ? formatLocal(new Date(lastUserAt).toISOString(), this.tz()) : '未找到'}`,
+      blocked ? `现在不会开口：${blocked}。` : '现在可以开口。',
     ].join('\n');
   }
 

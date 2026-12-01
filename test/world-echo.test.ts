@@ -149,8 +149,8 @@ test('世界层：空闲超过阈值会触发一次 musing（白天）', async (
     pushDeferred: () => {},
     store: {
       range: () => [event],
-      latestCursor: () => 0,
-      get: () => undefined,
+      latestCursor: () => 1,
+      get: (index: number) => index === 1 ? event : undefined,
       around: () => [],
       grep: () => [],
     },

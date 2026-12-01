@@ -5,7 +5,7 @@
 > 把 AstrBot 插件 [`astrbot_plugin_private_companion`](https://github.com/menglimi/astrbot_plugin_private_companion)（中文名同样是「我会永远陪着你」）里
 > **“有自己的生活、会在合适的时候主动开口”** 这套机制，独立实现成 Coopanion 的 World 扩展。
 
-npm：`cortico-world-private-companion` · 当前 `0.9.0`（已发布）。首次升级请先备份 `records.json`/`.bak`/`state.json`。
+npm：`cortico-world-private-companion` · 当前 `0.10.0`。首次升级请先备份 `records.json`/`.bak`/`state.json`。
 
 ## 致谢与来源
 
@@ -25,6 +25,12 @@ npm：`cortico-world-private-companion` · 当前 `0.9.0`（已发布）。首�
 - **QQ**：在 OneBot 实现中开启正向 WebSocket 服务端，将其地址和 Token 填入 QQ 页签的「连接设置」，点击「保存设置」再点「连接」。
 
 在「试验性功能 → 本地视觉模型」下方可以开启「QQ 表情包和图片优先使用本地视觉模型」。默认关闭。开启后优先发送本地生成的文字描述，减少主模型的图片 token 消耗。识别速度和效果取决于本机硬件及模型，识别失败时回退到原有看图方式。
+
+## 一起看时提前看
+
+在「配置 → B 站」开启「一起看时提前看」，可将提前量设为 1–60 秒。开关默认关闭，提前量默认 10 秒。播放进度到达目标后，鱼鱼留约 0.8 秒再显示播放器气泡。启用了 GPT-SoVITS 本机外放且声音已备好时，气泡会带语音。
+
+鱼鱼用当前支持图片的模型单独看目标画面，可以选择安静陪看。开启后会产生该模型的调用用量。暂停会等，跳走或反应太晚会略过；视频流或模型暂时不可用时恢复普通陪看。
 
 ## 记忆 × QQ × B站多功能联动
 
@@ -99,7 +105,7 @@ QQ 和 B站都可以单独关闭；只开记忆也完整可用，打开通道后
 ```powershell
 cd "D:\Coopanion\data\extensions"
 # package.json → dependencies 加：
-#   "cortico-world-private-companion": "^0.9.0"
+#   "cortico-world-private-companion": "^0.10.0"
 node "D:\Coopanion\resources\app\node_modules\pnpm\bin\pnpm.cjs" install --no-frozen-lockfile
 ```
 
@@ -132,7 +138,7 @@ node "D:\Coopanion\resources\app\node_modules\pnpm\bin\pnpm.cjs" install --no-fr
 | `idleGateMin` | 15 | 对方刚说完话的静默窗口 |
 | `quietStart` / `quietEnd` | 23:00 / 08:30 | 免打扰时段（支持跨零点） |
 | `sleepStart` / `sleepEnd` | 00:30 / 07:30 | 睡觉时段：精力回升，不主动 |
-| `agendaEnabled` | true | 自动生成每日节目单 |
+| `agendaEnabled` | true | 自动生成每日节目单；关闭时仍可手工排当天的日程，次日换日清空 |
 | `energyDecayPerHour` | 2.5 | 醒着时每小时掉的精力 |
 | `journalInPrompt` | 1 | 上下文里带几条最近日记 |
 | `memoryEnabled` | true | 内置记忆总开关 |
@@ -176,6 +182,8 @@ node "D:\Coopanion\resources\app\node_modules\pnpm\bin\pnpm.cjs" install --no-fr
 
 ## 主动策略（直接启用）
 
+最近一次直接聊天包括桌宠打字或语音、QQ 私聊和群里 @ 鱼鱼。其他聊天插件可将真人输入标为 `origin: "external"`、`type: "<插件名>.message"`（语音用 `.speech`）和 `meta.role: "user"`。普通群聊只归档，插件报时和状态通知也不会刷新静默窗口。用 `companion_proactive` 查看状态时可以核对上次直接聊天时间。
+
 除了实验性的「念头 → 意图」，日常 proactive 本身已经带 P0/P1 策略：
 
 - **候选评分**：由头/记忆证据先打分，低于阈值只记 `candidate/review`，不开口；
@@ -202,7 +210,7 @@ World 页提供「生活与记忆」面板（`src/webui/client.js`）：
 
 ## 事件
 
-- `companion.context`（piggyback）：每轮随批次投递的“此刻”，内容没变就不重复推。
+- `companion.context`（piggyback）在状态、日程、关系或记忆发生有意义的变化时更新，随下一批事件投递。
 - `companion.proactive`（flush）：现在想开口，带一段由头，立即唤醒一轮由角色决定说不说。
 - `companion.consolidate`（flush）：03:30 夜间整理；未投递/archive-only 会 30 分钟退避重试，最多 4 次/天。
 - `companion.reflect`（flush）：周日 04:00 周反思；错过则在之后每天 08:00 补跑。

@@ -3,32 +3,46 @@
  * 单独成文件便于单测（不依赖 World / host）。
  */
 export interface CapturableEvent {
+  type?: string;
   origin?: string;
   source?: string;
   senderKey?: string;
   text?: string;
   meta?: Record<string, unknown>;
+  tags?: readonly string[];
+  contextDelivery?: 'deliver' | 'archive-only';
 }
 
 /** 各世界自己的动作/通知/元事件，不算入站。 */
 const SELF_KEYS = /\.(self|touch|answer)$/;
 
 export function isHumanEvent(event: CapturableEvent): boolean {
-  if (event.origin !== 'external') return false;
+  if (event.origin !== 'external' || event.tags?.some(tag => tag === 'snapshot' || tag === 'speak')) return false;
   const who = event.senderKey ?? '';
   const source = event.source ?? '';
-  if (SELF_KEYS.test(who)) return false;
+  if (SELF_KEYS.test(who) || who === 'bili.together') return false;
   if (source === 'persona' || source === 'console') return false;
-  // 桌宠世界自己也有多种 senderKey，只有打字/语音/聊天是人的输入。
-  if (source === 'desktop-pet' && !/^desktop-pet\.(text|voice|chat)$/.test(who)) return false;
   if (/^(civ6-assistant|terrarium|bilibili)$/.test(source)) return false;
   const text = (event.text ?? '').trim();
   if (!text) return false;
   if (text.startsWith('[system]') || text.startsWith('[系统]')) return false;
   if (/^\[(notice|request|meta_event)\//.test(text)) return false;
-  const kind = event.meta?.['kind'];
-  if (kind === 'activity' || kind === 'delivered') return false;
-  return true;
+  const meta = event.meta ?? {};
+  if (meta.kind === 'activity' || meta.kind === 'delivered' || meta.direction === 'outgoing' ||
+    meta.direction === 'outbound' || meta.isBot === true || meta.fromSelf === true ||
+    ['assistant', 'bot', 'system', 'tool'].includes(String(meta.role))) return false;
+  const type = event.type || '';
+  if (source === 'desktop-pet') {
+    if (who === 'desktop-pet.voice') return !type || type === 'desktop-pet.speech';
+    return (who === 'desktop-pet.text' || who === 'desktop-pet.chat') && (!type || type === 'desktop-pet.message');
+  }
+  if (source === 'qq' || source === 'onebot') {
+    if (!/^\d+$/.test(who)) return false;
+    // 早期 OneBot 记录缺 type，但保留了入站私聊/群聊前缀。
+    return type ? /^(?:message|qq\.message|onebot\.message)$/.test(type) : /^\[(私聊|群聊|群)\]/.test(text);
+  }
+  // 跨插件只认可结构化的用户消息；通知正文、时间戳和 senderKey 本身都不是聊天凭据。
+  return Boolean(source && /(?:^|\.)(message|speech)$/.test(type) && meta.role === 'user');
 }
 
 /** QQ 号统一成 qq:<号>，其余沿用 senderKey/source。 */
