@@ -1,5 +1,10 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { create } from '../src/index.ts';
+import type { MemoryStore } from '../src/memory-store.ts';
 import { companionDefaults } from '../src/config.ts';
 import { buildContextText, contextSignature, type ContextInput } from '../src/context.ts';
 import { SnapshotPusher } from '../src/snapshot.ts';
@@ -38,7 +43,47 @@ test('时间跨五分钟、精力小幅波动、措辞和最近记忆顺序变�
   assert.match(messages[1], /今天有 3 条对话/);
   input.memory!.recent[0] = '修正后的记忆';
   await push();
+  assert.equal(messages.length, 2);
+  input.memory!.rules.push('新的约定');
+  await push();
   assert.equal(messages.length, 3);
+  assert.match(messages[2], /修正后的记忆/);
+});
+
+test('世界实测：连续记事和切换 QQ、桌宠随下次状态刷新，规则立即同步', async t => {
+  const now = Date.parse('2026-12-01T12:00:00+08:00');
+  t.mock.timers.enable({ apis: ['Date'], now });
+  const dir = mkdtempSync(join(tmpdir(), 'companion-context-replay-'));
+  const cfg = { ...companionDefaults(), enabled: true, agendaEnabled: false, proactiveEnabled: false };
+  const world = create({ id: 'companion', cfg, timezone: 'Asia/Shanghai', dataDir: dir, botDir: dir } as never);
+  const internal = world as unknown as { memoryStore: MemoryStore; pushContext(): Promise<void> };
+  const messages: string[] = [];
+  t.after(async () => { await world.stop(); rmSync(dir, { recursive: true, force: true }); });
+  await world.start({
+    log: { info() {}, warn() {}, error() {} },
+    store: { latestCursor: () => 0, range: () => [] },
+    pushEvent: async (e: { type: string; text: string }) => {
+      if (e.type === 'companion.context') messages.push(e.text);
+      return { cursor: messages.length, contextDelivery: 'deliver' };
+    },
+    withdrawPending: async () => false,
+  } as never);
+  assert.equal(messages.length, 1);
+  for (let i = 1; i <= 18; i++) {
+    t.mock.timers.tick(60_000);
+    const scope = i % 2 ? 'qq:12345' : 'desktop-pet.text';
+    internal.memoryStore.appendEvent({ scope, text: '聊天' + i, source: scope });
+    internal.memoryStore.add({ kind: 'fact', scope, text: '新记下的事' + i });
+    internal.memoryStore.add({ kind: 'episode', scope, text: '今天的经历' + i, importance: 0.85 });
+    await internal.pushContext();
+  }
+  assert.equal(messages.length, 1, '18 次混合记忆更新后的累计推送数');
+  internal.memoryStore.add({ kind: 'rule', text: '晚上记得戴耳机' });
+  await internal.pushContext();
+  await internal.pushContext();
+  assert.equal(messages.length, 2);
+  assert.match(messages[1], /晚上记得戴耳机/);
+  assert.match(messages[1], /新记下的事18/);
 });
 
 test('交接期间正在推送的旧签名不会吞掉新会话的第一份快照', async () => {

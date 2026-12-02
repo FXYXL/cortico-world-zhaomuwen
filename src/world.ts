@@ -194,7 +194,7 @@ export class CompanionWorld implements World {
   private wakeReason = '';
   private pendingReviewIds: string[] = [];
   /** 用户模型渲染缓存：10 分钟或记录数变化时重算。 */
-  private userModelCache: { at: number; records: number; text: string } | null = null;
+  private userModelCache: { at: number; records: number; text: string; stableText: string } | null = null;
 
   constructor(ctx: WorldContext<CompanionConfig>) {
     this.ctx = ctx;
@@ -1349,6 +1349,7 @@ export class CompanionWorld implements World {
       memory,
     };
     const pushed = await this.snapshot.maybePush(contextSignature(input), buildContextText(input), force);
+    if (pushed && this.lastContextDelivered) this.memoryStore.markUsed(memory.recentIds);
     if (pushed && this.lastContextDelivered && memory.echoId && memory.echoEventId) {
       const at = new Date().toISOString();
       const kept = Object.entries({ ...(this.state.surfacedMemories ?? {}), [memory.echoId]: at })
@@ -4654,11 +4655,11 @@ public static class IdleCheck {
 
   /** 进上下文的记忆摘要：规则 + 人物 + 今天 + 情绪回声 + 最近几条。 */
   private memoryDigest(): {
-    rules: string[]; person?: string; model?: string; working?: string; echo?: string;
-    echoId?: string; echoEventId?: string; recent: string[];
+    rules: string[]; person?: string; model?: string; stableModel?: string; working?: string; echo?: string;
+    echoId?: string; echoEventId?: string; recent: string[]; recentIds: string[];
     followup?: string; conversationStats?: string;
   } {
-    if (!this.cfg().memoryEnabled) return { rules: [], recent: [] };
+    if (!this.cfg().memoryEnabled) return { rules: [], recent: [], recentIds: [] };
     const cfg = this.cfg();
     const scope = this.activeScope();
     const now = new Date();
@@ -4666,7 +4667,7 @@ public static class IdleCheck {
     const rules = this.memoryStore.rules(cfg.memoryNotesInPrompt);
     const person = this.memoryStore.people()[0];
     // 用户模型：有内容时替代 person 摘要（避免两份画像打架），没有就回退。
-    const model = cfg.userModelInPrompt !== false ? this.userModelText() : '';
+    const model = cfg.userModelInPrompt !== false ? this.userModelSummary() : null;
     const workingRecords = cfg.workingMemoryInPrompt !== false
       ? this.memoryStore.todayEpisodes(3, scope, todayStart) : [];
     const workingIds = new Set(workingRecords.map((record) => record.id));
@@ -4676,7 +4677,6 @@ public static class IdleCheck {
     const recent = this.memoryStore.recent(6, scope)
       .filter((record) => !workingIds.has(record.id))
       .slice(0, 3);
-    this.memoryStore.markUsed(recent.map((record) => record.id));
     const echo = cfg.emotionEchoEnabled !== false ? this.emotionEcho(scope) : null;
     let followup: string | undefined;
     const reviewAt = Date.parse(this.state.followupReviewAt ?? '');
@@ -4689,8 +4689,9 @@ public static class IdleCheck {
     return {
       // 规则是硬约束，不截断；单条超过 400 字才做保护性截断。
       rules: rules.map((record) => (record.text.length > 400 ? `${record.text.slice(0, 400)}…` : record.text)),
-      person: model ? undefined : (person ? `他：${person.text.slice(0, 180)}` : undefined),
-      model: model || undefined,
+      person: !model?.text && person ? `他：${person.text.slice(0, 180)}` : undefined,
+      model: model?.text || undefined,
+      stableModel: model?.stableText || undefined,
       working: working || undefined,
       conversationStats: conversationStats || undefined,
       echo: echo?.text,
@@ -4698,29 +4699,34 @@ public static class IdleCheck {
       echoEventId: echo?.eventId,
       ...(followup ? { followup } : {}),
       recent: recent.map((record) => `${formatLocal(record.ts, this.tz()).slice(0, 10)} ${record.text.slice(0, 120)}`),
+      recentIds: recent.map(record => record.id),
     };
   }
 
   /** 「我对他的理解」：10 分钟或记录数变化时重算；推导失败不阻塞上下文。 */
-  private userModelText(): string {
+  private userModelSummary() {
     const now = Date.now();
     const count = this.memoryStore.stats().records;
     if (this.userModelCache && now - this.userModelCache.at < 10 * 60_000
       && this.userModelCache.records === count) {
-      return this.userModelCache.text;
+      return this.userModelCache;
     }
     let text = '';
+    let stableText = '';
     try {
-      text = renderUserModel(deriveUserModel({
+      const model = deriveUserModel({
         records: this.memoryStore.entries(),
         now: new Date(now),
         tz: this.tz(),
-      }));
+      });
+      text = renderUserModel(model);
+      stableText = renderUserModel({ ...model, items: model.items.filter(item =>
+        ['identity', 'preference', 'boundary'].includes(item.key)) });
     } catch {
       text = '';
     }
-    this.userModelCache = { at: now, records: count, text };
-    return text;
+    this.userModelCache = { at: now, records: count, text, stableText };
+    return this.userModelCache;
   }
 
   /** 情绪回声：只看最近 30 分钟最后一条人话，同一事件只算一次；标记在推送成功后做。 */

@@ -21,7 +21,7 @@ export interface ContextInput {
   now: Date;
   memory?: {
     rules: string[]; person?: string; model?: string; working?: string; echo?: string;
-    recent: string[]; followup?: string; conversationStats?: string;
+    recent: string[]; stableModel?: string; followup?: string; conversationStats?: string;
   };
 }
 
@@ -67,10 +67,9 @@ export function contextSignature(input: ContextInput): string {
     profileText(profile, input.profileKey),
     input.journal.map(entry => [entry.ts, entry.kind, entry.text.slice(0, 80)]),
     memory?.rules.slice().sort(),
-    memory?.model || memory?.person,
-    memory?.working,
+    // 滚动摘要、派生近况与渠道切换只影响下一份正文，不单独投递。
+    memory?.stableModel || memory?.person,
     memory?.echo,
-    memory?.recent.map(line => line.slice(0, 80)).sort(),
     memory?.followup,
   ]);
 }
