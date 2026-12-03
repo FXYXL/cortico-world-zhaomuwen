@@ -7,3 +7,5 @@ backups/
 preview/
 .env
 .venv/
+
+*.bak-*
