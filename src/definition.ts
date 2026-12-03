@@ -1,10 +1,10 @@
 import type { EventDescribe, ToolDescribe } from 'cortico/core/types.ts';
 import type { WorldDefinition } from 'cortico/world.ts';
 import { companionDefaults, type CompanionConfig } from './config.ts';
-import { TOOL_SPECS, TOOL_SUMMARIES } from './tools.ts';
+import { COMPANION_TOOL_SPECS, TOOL_SUMMARIES } from './tools.ts';
 import { CompanionWorld } from './world.ts';
 
-const TOOLS: ToolDescribe[] = TOOL_SPECS.map((spec) => ({
+const TOOLS: ToolDescribe[] = COMPANION_TOOL_SPECS.map((spec) => ({
   name: spec.name,
   description: spec.description,
   parameters: spec.parameters as Record<string, unknown>,
@@ -46,54 +46,6 @@ const EVENTS: EventDescribe[] = [
     trigger: 'flush',
   },
 
-  {
-    type: 'qq.message',
-    description: {
-      zh: 'QQ 私聊或群聊入站消息；私聊/被@直接唤醒，普通群聊进 utility。',
-      en: 'Incoming QQ message; direct chats/mentions wake immediately.',
-    },
-    trigger: 'flush',
-  },
-  {
-    type: 'bili.inbox',
-    description: {
-      zh: 'B站 @我的/回复我的通知，后台轮询后直接推给模型。',
-      en: 'Bilibili @/reply notifications pushed after background polling.',
-    },
-    trigger: 'debounce',
-  },
-  {
-    type: 'bili.dm',
-    description: {
-      zh: 'B站私信（含分享视频卡片），后台轮询后直接推给模型。',
-      en: 'Bilibili direct messages including shared-video cards.',
-    },
-    trigger: 'debounce',
-  },
-  {
-    type: 'bili.together.frame',
-    description: {
-      zh: '一起看播放中按观察间隔（默认 5 秒）生成图集。轮到角色观察时只送最新一张，带标题和进度。',
-      en: 'While watching together, sample at the configured observation interval (default 5 seconds) and deliver only the latest montage with title and playback position.',
-    },
-    trigger: 'debounce',
-  },
-  {
-    type: 'bili.watch',
-    description: {
-      zh: 'B站观看观察：字幕、热评和可用画面。自己看之后，角色决定聊天时机并选择是否点赞、投币或评论。',
-      en: 'Bilibili watch observation with available subtitles, comments and frames. After solo watching, the character decides whether to share, like, give a coin or comment.',
-    },
-    trigger: 'debounce',
-  },
-  {
-    type: 'companion.media',
-    description: {
-      zh: '图片补记提醒：之前随 QQ 看过但还没写含义的图片，隔一段时间再给一次画面，让角色补记。',
-      en: 'A reminder with previously seen QQ images that still lack a meaning, so the character can caption them.',
-    },
-    trigger: 'debounce',
-  },
   {
     type: 'companion.idle',
     description: {

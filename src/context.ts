@@ -31,7 +31,7 @@ export function buildContextText(input: ContextInput): string {
   const lines: string[] = ['【陪伴上下文】'];
   lines.push(`记录时间：${p.date} ${String(p.hour).padStart(2, '0')}:${String(p.minute).padStart(2, '0')} ${p.weekday}`);
   lines.push(
-    `状态：精力 ${Math.round(state.energy)}/100 · 心情 ${moodLabel(state.mood)} · 在${state.location} · 正在${state.activity}`,
+    `状态：精力 ${Math.round(state.energy)}/100 · 心情 ${moodLabel(state.mood)}`,
   );
   if (state.agenda.length) lines.push(`今日：${agendaText(state.agenda, p)}`);
   const rel = profileText(profile, input.profileKey ?? MAIN_KEY);
@@ -87,7 +87,7 @@ export function buildProactiveText(input: {
   const lines = [
     '【想开口】',
     `现在：${p.date} ${String(p.hour).padStart(2, '0')}:${String(p.minute).padStart(2, '0')} ${p.weekday}`,
-    `你的状态：精力 ${Math.round(input.state.energy)}/100 · 心情 ${moodLabel(input.state.mood)} · 正在${input.state.activity}`,
+    `你的状态：精力 ${Math.round(input.state.energy)}/100 · 心情 ${moodLabel(input.state.mood)}`,
     `离上一次说话：${input.sinceTalk}`,
     `想开口的由头：${input.reason}`,
     '这是你自己的念头，不是对方的请求。想说什么、要不要说，都由你决定；不想说就保持安静。',

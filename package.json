@@ -1,8 +1,8 @@
 {
-  "name": "cortico-world-private-companion",
-  "version": "0.10.1",
+  "name": "cortico-world-private-companion-custom",
+  "version": "0.10.1-custom.0",
   "type": "module",
-  "description": "「我会永远陪着你」Coopanion 版：把原作的生活感、主动联系、关系卡与说话分寸独立实现为 World 扩展。内置可迁移记忆，支持本地图库导入与可选视觉自动描述，并打通记忆 × QQ × B站的多功能联动。",
+  "description": "「我会永远陪着你」的本地定制版：保留兼容记忆库、生活感、主动联系、关系卡与观察页，通道功能由独立插件负责。",
   "keywords": [
     "cortico-world",
     "cortico",
@@ -13,11 +13,9 @@
     "memory",
     "portable-memory",
     "memory-import",
-    "qq",
     "im",
     "internet",
     "browser",
-    "video",
     "external-setup",
     "high-cost",
     "unofficial-api"
@@ -44,11 +42,9 @@
       "memory",
       "import-export",
       "migration",
-      "qq",
       "im",
       "internet",
       "browser",
-      "video",
       "external-setup",
       "high-cost",
       "unofficial-api"

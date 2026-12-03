@@ -162,6 +162,10 @@ export const TOOL_SPECS: ToolSpec[] = [
         importance: { type: 'number', minimum: 0, maximum: 1, description: '有多重要，缺省 0.55' },
         tags: { type: 'array', items: { type: 'string' }, description: '可选标签；musing 表示这是自己胡思乱想的' },
         subjectKey: { type: 'string', description: '同一件事实/话头的稳定主语，例如 video-plugin；同主语会更新版本而不是新增一条' },
+        howIFelt: {
+          type: 'string',
+          description: '你自己当时的感受（可选，第一人称，一句话）：写 episode 时尽量填——「她的感受」界面只看这个字段',
+        },
         userEmotion: {
           type: 'object',
           description: '对方当时的情绪（可选）：{ label, cause, intensity }',
@@ -206,19 +210,20 @@ export const TOOL_SPECS: ToolSpec[] = [
   {
     name: 'companion_thread',
     description:
-      '收尾或更新一条未完成的话头。action=done 标记完成；cancel 标记取消；update 改 what/due。'
-      + '用户回复了上次主动追问时，用它判断并收尾，避免反复追问。',
+      '话头的查看与收尾。action=list 列出所有还挂着的话头（序号 + 摘要 + 原定时间 + id）；'
+      + 'done 标记完成；cancel 标记取消；update 改 what/due。',
     parameters: obj(
       {
-        action: { type: 'string', enum: ['done', 'cancel', 'update'] },
-        id: { type: 'string', description: 'thread 记录 id' },
+        action: { type: 'string', enum: ['list', 'done', 'cancel', 'update'] },
+        id: { type: 'string', description: 'thread 记录 id（action=list 时不用填；其余动作填 8 位前缀即可）' },
         what: { type: 'string', description: 'update 时新的内容摘要' },
         due: { type: 'string', description: 'update 时的新的约定时间' },
       },
-      ['action', 'id'],
+      ['action'],
     ),
-    tags: ['write', 'flow'],
-    usage: '只在用户已经回应、或话头明确结束/取消时用；不要凭空关闭未确认的话头。',
+    tags: ['read', 'write', 'flow'],
+    usage: '想盘点还有哪些约定没做、或想知道某条话头写了什么时，先用 action=list 看一眼；'
+      + '收尾只在用户明确回应或话头确实结束时做，不要凭空关闭。',
   },
   {
     name: 'companion_consolidate',
@@ -237,6 +242,10 @@ export const TOOL_SPECS: ToolSpec[] = [
             properties: {
               kind: { type: 'string', enum: ['episode', 'fact', 'person', 'thread', 'self', 'rule'] },
               text: { type: 'string' },
+              howIFelt: {
+                type: 'string',
+                description: '你自己当时的感受（episode 必填）：一句心里实际泛起的滋味，不是评价也不是总结；写不具体就写「说不上来，就是有点……」',
+              },
               details: { type: 'object' },
               importance: { type: 'number', minimum: 0, maximum: 1 },
             },
@@ -732,6 +741,10 @@ export const TOOL_SPECS: ToolSpec[] = [
   },
 
 ];
+
+/** This fork leaves QQ/Bilibili channel tools out of the active model surface. */
+export const COMPANION_TOOL_SPECS = TOOL_SPECS.filter((spec) =>
+  !/^(?:qq|onebot|bili)_/.test(spec.name));
 
 /** 给人看的一句话（设置页与市场）。 */
 export const TOOL_SUMMARIES: Record<string, string> = {

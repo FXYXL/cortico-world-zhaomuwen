@@ -12,27 +12,32 @@ const CSS = `.fish-settings{--ink:#2c2a25;--muted:#8a8478;--accent:#427f77;--pap
 @container(max-width:490px){.fs-head{flex-wrap:wrap}.fs-search{margin:0;width:100%}.fs-quick{grid-template-columns:1fr}.fs-quick .fs-row{min-height:0}.fs-row{flex-wrap:wrap;padding:10px}.fs-row:has(input[type=checkbox]){flex-wrap:nowrap}.fs-control:has(:not(input[type=checkbox])){max-width:100%}.fs-foot{padding:10px}.fs-body h3{font-size:17px}}`;
 
 const sections = [
-  { id: 'quick', name: '常用', color: '#52866d', keys: 'idleActivitiesEnabled proactiveEnabled biliSelfWatchEnabled idleQzoneEnabled qqChannelEnabled biliChannelEnabled' },
+  { id: 'quick', name: '常用', color: '#52866d', keys: 'idleActivitiesEnabled proactiveEnabled' },
   { id: 'life', name: '生活与联系', color: '#b28245', keys: 'displayName idleActivitiesEnabled proactiveEnabled proactiveDailyCap quietStart quietEnd', more: 'styleNote agendaEnabled sleepStart sleepEnd energyDecayPerHour proactiveDecision proactiveClinginess idleGateMin weatherEnabled weatherCity holidayEnabled' },
   { id: 'memory', name: '记忆', color: '#8c789c', keys: 'memoryEnabled memoryCapture memoryRetentionDays journalInPrompt', more: 'memoryNotesInPrompt userModelInPrompt workingMemoryInPrompt emotionEchoEnabled musingEnabled musingIdleHours musingDailyCap mergeEnabled mergeSimilarity mindLogLevel gitmemWorkspace gitmemReadThrough' },
-  { id: 'bili', name: 'B 站', color: '#b57487', keys: 'biliChannelEnabled biliSpeechTranscription biliBurnedSubtitleOcr biliSelfWatchEnabled biliSelfWatchTopics biliSelfWatchEveryMinutes biliSelfWatchTextDailyLimit biliSelfWatchFramesDailyLimit', more: 'biliReplyEnabled biliInteractEnabled biliOwnerUid biliDailyComments biliSelfWatchFramesCount biliSelfWatchMinMinutes biliMaxVideoMinutes biliInboxPushEnabled biliInboxPollMinutes biliTogetherLookahead biliLookaheadSec biliCaptureIntervalSec biliObserveIntervalSec biliObserveCells biliBrowserPath biliCookieFile' },
-  { id: 'qq', name: 'QQ', color: '#6388aa', keys: 'qqChannelEnabled idleQzoneEnabled qqTranscribeVoice' },
   { id: 'media', name: '感知与联网', color: '#6d9389', keys: 'screenEnabled webSearchEnabled preferLocalMediaVision mediaAutoCaptionEnabled', more: 'screenProbeAfterMinutes screenProbeSalience screenProbeIdleLimitSeconds webSearchModel webSearchMaxSearches webSearchMaxTokens mediaCaptionBaseUrl mediaCaptionModel mediaCaptionCommand' },
   { id: 'lab', name: '实验功能', color: '#877d70', keys: 'cognitionMode heartbeatEnabled', more: 'cognitionIntervalMin cognitionContactMode heartbeatMinIdleMinutes heartbeatChancePercent' },
 ];
 const quickCopy = {
   idleActivitiesEnabled: ['闲时主动做事', '看视频、写手记，或歇一会儿'],
   proactiveEnabled: ['主动联系', '有想分享的事时来找你'],
-  biliSelfWatchEnabled: ['自己看 B 站', '从新片和旧片里自己选'],
-  idleQzoneEnabled: ['发 QQ 动态', '允许发好友可见的说说'],
-  qqChannelEnabled: ['QQ 通道', '接入 QQ 消息和空间功能'],
-  biliChannelEnabled: ['B 站通道', '接入视频、账号和互动功能'],
 };
 const labels = { off: '关闭', summary: '摘要', shadow: '只记录', act: '允许行动', hold: '只保留意图', send: '允许联系' };
 const words = (s = '') => s.split(' ').filter(Boolean);
 const timeKeys = new Set(['quietStart', 'quietEnd', 'sleepStart', 'sleepEnd']);
 // 旧定时抽片参数仍保留在 config 里做兼容，但不再出现在设置页，避免误以为还在定时。
-const hiddenKeys = new Set(['biliSelfWatchEveryMinutes']);
+// The fork keeps old channel fields in the config type so existing config.json files remain readable,
+// but they are intentionally absent from the custom UI.
+const hiddenKeys = new Set([
+  'biliSelfWatchEveryMinutes',
+  'qqChannelEnabled', 'qqTranscribeVoice', 'idleQzoneEnabled',
+  'biliChannelEnabled', 'biliCookieFile', 'biliInboxPushEnabled', 'biliInboxPollMinutes',
+  'biliBrowserPath', 'biliReplyEnabled', 'biliInteractEnabled', 'biliOwnerUid', 'biliDailyComments',
+  'biliSpeechTranscription', 'biliBurnedSubtitleOcr', 'biliSelfWatchEnabled', 'biliSelfWatchTopics',
+  'biliSelfWatchTextDailyLimit', 'biliSelfWatchFramesDailyLimit', 'biliSelfWatchFramesCount',
+  'biliSelfWatchMinMinutes', 'biliMaxVideoMinutes', 'biliTogetherLookahead', 'biliLookaheadSec',
+  'biliCaptureIntervalSec', 'biliObserveIntervalSec', 'biliObserveCells',
+]);
 
 export default { panels: { settings: { async mount(ctx) {
   const doc = ctx.root.ownerDocument;

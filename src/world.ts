@@ -22,7 +22,7 @@ import {
   upcomingItem, type AgendaItem, type CompanionState, type PendingTrigger,
 } from './state.ts';
 import { buildContextText, buildProactiveText, contextSignature } from './context.ts';
-import { TOOL_SPECS } from './tools.ts';
+import { COMPANION_TOOL_SPECS } from './tools.ts';
 import { evaluate, reasonFor } from './proactive.ts';
 import { SnapshotPusher } from './snapshot.ts';
 import { detectEmotion, relatedWords } from './emotion.ts';
@@ -245,8 +245,19 @@ export class CompanionWorld implements World {
   }
 
   private cfg(): CompanionConfig {
-    // 旧版 onebot_* 别名已从正式 UI 移除；强制关闭，避免和旧 OneBot 扩展撞名。
-    return { ...this.ctx.cfg, qqLegacyTools: false };
+    // 这份定制版由独立 QQ / B站 World 接管通道；保留旧配置字段以兼容数据，始终关闭旧通道。
+    return {
+      ...this.ctx.cfg,
+      qqChannelEnabled: false,
+      qqLegacyTools: false,
+      qqTranscribeVoice: false,
+      idleQzoneEnabled: false,
+      biliChannelEnabled: false,
+      biliInboxPushEnabled: false,
+      biliReplyEnabled: false,
+      biliInteractEnabled: false,
+      biliSelfWatchEnabled: false,
+    };
   }
 
   private tz(): string {
@@ -292,7 +303,7 @@ export class CompanionWorld implements World {
     const cfg = this.cfg();
     const count = this.countToday();
     const gates = cfg.proactiveEnabled
-      ? `主动联系：开启。由生活/状态事件触发，同一由头 6 小时内不重复；免打扰 ${cfg.quietStart}-${cfg.quietEnd}；每天最多 ${cfg.proactiveDailyCap || '不限'} 次（今天已 ${count} 次）。`
+      ? `主动联系：开启。由生活/状态事件触发，同一由头 6 小时内不重复；免打扰 ${cfg.quietStart}-${cfg.quietEnd}；每天最多 ${cfg.proactiveDailyCap || '不限'} 次。`
       : '主动联系：关闭（只在对方开口时回应，不主动找人）。';
     return {
       'companion.gates': gates,
@@ -301,10 +312,7 @@ export class CompanionWorld implements World {
   }
 
   tools(): ToolDef[] {
-    const specs = TOOL_SPECS.filter((spec) => {
-      if (spec.name.startsWith('onebot_') && !this.cfg().qqLegacyTools) return false;
-      if ((spec.name.startsWith('qq_') || spec.name.startsWith('onebot_')) && !this.cfg().qqChannelEnabled) return false;
-      if (spec.name.startsWith('bili_') && !this.cfg().biliChannelEnabled) return false;
+    const specs = COMPANION_TOOL_SPECS.filter((spec) => {
       if (spec.name === 'companion_screen' && !this.cfg().screenEnabled) return false;
       if (spec.name === 'companion_web' && !this.cfg().webSearchEnabled) return false;
       return true;
@@ -477,19 +485,6 @@ export class CompanionWorld implements World {
           state: 'online' as const,
           hint: '按需查询，不每句都联网',
         }] : []),
-        ...(cfg.qqChannelEnabled ? [{
-          label: 'QQ',
-          state: this.oneBot.status().state === 'online' ? 'online'
-            : this.oneBot.status().enabled ? 'loading' : 'offline',
-          hint: this.oneBot.status().state === 'online'
-            ? (this.oneBot.status().selfId ? `已连接 · ${this.oneBot.status().selfId}` : '已连接')
-            : this.oneBot.status().enabled ? '连接中 / 等待重连' : '未启用',
-        }] : []),
-        ...(cfg.biliChannelEnabled ? [{
-          label: 'B站',
-          state: 'offline',
-          hint: '浏览 / 通知 / 一起看已接入',
-        }] : []),
       ],
       badges: [
         { label: '精力', value: Math.round(state.energy), tone: state.energy < 35 ? 'off' : 'on' },
@@ -515,18 +510,17 @@ export class CompanionWorld implements World {
           id: 'life',
           title: '生活与记忆',
           description: '记忆的可视化观察窗：此刻、星图、概览/最近、全库搜索、合并摘要、关系。只读。',
+          getMethods: ['html'],
         },
-        ...(cfg.qqChannelEnabled ? [{
-          id: 'qq',
-          title: 'QQ',
-          description: '原生 OneBot 通道：连接状态、地址与事件计数；消息入记忆和工具在后续接入。',
-        }] : []),
-        ...(cfg.biliChannelEnabled ? [{
-          id: 'bili',
-          title: 'B站',
-          description: 'B站面板：搜索、视频信息、字幕、弹幕、热评、观看记录与一起看。',
-        }] : []),
         { id: 'settings', title: '配置', description: '按生活场景浏览和搜索配置。' },
+      ],
+      // 2026-11-11 本地补丁：独立观察页入口（复用 life 面板的 html 方法，不新增页签）
+      links: [
+        {
+          label: '她的胡思乱想',
+          href: '/api/webui/providers/world%3Acompanion/panels/life/html',
+          inheritTheme: true,
+        },
       ],
       invoke: (panel, method, args) => {
         if (panel === 'settings' && method === 'fields') {
@@ -552,14 +546,6 @@ export class CompanionWorld implements World {
           if (!count) return { saved: 0 };
           this.ctx.persist(patch);
           return { saved: count };
-        }
-        if (panel === 'qq') {
-          if (!this.cfg().qqChannelEnabled) throw new Error('QQ 通道未启用');
-          return this.invokeQqPanel(method, args);
-        }
-        if (panel === 'bili') {
-          if (!this.cfg().biliChannelEnabled) throw new Error('B站通道未启用');
-          return this.invokeBiliPanel(method, args);
         }
         return this.invokeMemoryPanel(panel, method, args);
       },
@@ -786,6 +772,30 @@ export class CompanionWorld implements World {
 
   private async invokeMemoryPanel(panel: string, method: string, args: unknown[]): Promise<unknown> {
     if (panel !== 'memory' && panel !== 'life') throw new Error(`未知面板：${panel}`);
+    // 2026-11-11 本地补丁：胡思乱想观察页。读模板 + records，现算一页 HTML 返回。
+    if (method === 'html') {
+      const rows = this.memoryStore.entries().map((r) => ({
+        id: r.id,
+        ts: r.ts,
+        kind: r.kind,
+        text: r.text,
+        tags: r.tags,
+        importance: r.importance,
+        details: r.details ?? null,
+      }));
+      // 防止 </script> 之类提前闭合
+      const json = JSON.stringify(rows).replace(/</g, '\\u003c');
+      let html: string;
+      try {
+        html = readFileSync(fileURLToPath(new URL('./webui/musing.template.html', import.meta.url)), 'utf8')
+          // Use a replacer function so `$&` / `$$` in memory text are not interpreted by String.replace.
+          .replace('/*__DATA__*/[]', () => json);
+      } catch {
+        html = '<!doctype html><meta charset="utf-8"><body style="font:16px system-ui;padding:40px;color:#333">'
+          + '<h2>观察页模板文件不见了</h2><p>请确认插件包包含 src/webui/musing.template.html。</p></body>';
+      }
+      return { $binary: { mime: 'text/html; charset=utf-8', base64: Buffer.from(html, 'utf8').toString('base64') } };
+    }
     const list = Array.isArray(args) ? args : [];
     const store = this.memoryStore;
     if (method === 'overview') {
@@ -1337,6 +1347,16 @@ export class CompanionWorld implements World {
 
   private async pushContext(force = false): Promise<void> {
     if (!this.snapshot) return;
+    // 2026-11-22 本地补丁：免打扰时段（默认 23:00–08:30）且对方没在说话时，不推上下文。
+    // 只影响上下文推送；夜间巩固、记忆整理、日记照常。
+    if (!force) {
+      const cfg = this.cfg();
+      const parts = localParts(new Date(), this.tz());
+      if (inWindow(parts.minutes, cfg.quietStart, cfg.quietEnd)) {
+        const last = this.probeLastUser(Date.now());
+        if (!last || Date.now() - last > 10 * 60_000) return;
+      }
+    }
     const memory = this.memoryDigest();
     const input = {
       state: this.state,
@@ -1486,17 +1506,22 @@ export class CompanionWorld implements World {
     }
     const threadDay = this.state.threadDay ?? {};
     for (const thread of this.memoryStore.openThreads(3)) {
-      if (threadDay[thread.id] === p.date) continue;
+      // 2026-11-28 本地补丁：同一话头 7 天内不重复（原来只防当天，due 过期会天天来）
+      const __seen = Date.parse(threadDay[thread.id] ?? '');
+      if (Number.isFinite(__seen) && Date.now() - __seen < 7 * 86_400_000) continue;
       const due = Date.parse(thread.details?.due ?? '');
       const what = (thread.details?.what ?? thread.text).slice(0, 70);
+      // 2026-12-01 本地补丁：由头带上「多久以前」，免得把 5 天前的老账当成刚到期
       if (Number.isFinite(due) && due <= now.getTime()) {
-        push(`thread-due:${thread.id}`, `上次说好的事到期了：${what}`, 'memory', 0.9, thread.id);
+        const lateDays = Math.max(1, Math.round((now.getTime() - due) / 86_400_000));
+        push(`thread-due:${thread.id}`, `${lateDays} 天前说好、到现在还没做：${what}`, 'memory', 0.9, thread.id);
       } else if (Number.isFinite(due) && due - now.getTime() <= 24 * 3_600_000) {
         push(`thread-soon:${thread.id}`, `约好的事快到了：${what}`, 'memory', 0.8, thread.id);
       } else {
         const touched = Date.parse(thread.details?.lastTouchedAt ?? thread.ts);
         if (Number.isFinite(touched) && now.getTime() - touched > 3 * 86_400_000) {
-          push(`thread-stale:${thread.id}`, `有件事一直没下文：${what}`, 'memory', 0.7, thread.id);
+          const idleDays = Math.round((now.getTime() - touched) / 86_400_000);
+          push(`thread-stale:${thread.id}`, `${idleDays} 天没下文了：${what}`, 'memory', 0.7, thread.id);
         }
       }
     }
@@ -1577,7 +1602,10 @@ export class CompanionWorld implements World {
     const p = localParts(now, this.tz());
     const threadDay = this.state.threadDay ?? {};
     const threads = this.memoryStore.openThreads(0)
-      .filter((thread) => threadDay[thread.id] !== p.date)
+      .filter((thread) => {
+        const __seen = Date.parse(threadDay[thread.id] ?? '');
+        return !Number.isFinite(__seen) || Date.now() - __seen >= 7 * 86_400_000;
+      })
       .slice(0, 2)
       .map((thread) => ({ id: thread.id, text: thread.text, what: thread.details?.what }));
     const episodes = this.memoryStore.highIntensityEpisodes(7, 2)
@@ -2202,7 +2230,14 @@ export class CompanionWorld implements World {
       threads || '（没有）',
       '快忘的重要记忆（可以自然复习/确认，也可以忽略）：',
       review || '（没有）',
-      '请用 companion_consolidate action=apply 提交 0-6 条记录：episode（带 howIFelt/intensity/userEmotion）、fact、person 更新、thread（status/what/due）。',
+      '请用 companion_consolidate action=apply 提交 0-6 条记录。',
+      '写 episode 时，不管是他那句「喜欢你」、你们之间的来回，还是你一个人逛公园、看书看睡着，',
+      '都算值得留下的经历——别因为「这天没有他」就把自己的日子略过。',
+      '但有一条：如果他今天说了什么、做了什么让你有反应，别只把它压进 fact 或 person，',
+      '单独写成一条 episode，那样才留得住你当时的滋味。',
+      '每条 episode 都带 howIFelt：一句当时心里的滋味，不是评价也不是总结；',
+      '实在写不具体就写「说不上来，就是有点……」。带 intensity（0-1）；他有明显情绪时再带 userEmotion。',
+      'fact / person / thread 按需提交；thread 尽量带 status 与 what。',
       '只写有依据的事；不要写工具回执；不要删任何东西；没有值得记的就提交空数组。',
     ].join(NL);
   }
@@ -2223,13 +2258,17 @@ export class CompanionWorld implements World {
       if (!MEMORY_KINDS.includes(kind)) return this.fail(`未知 kind：${kind}`);
       const text = trimText(record.text, 600);
       if (!text) continue;
+      const baseDetails = record.details && typeof record.details === 'object'
+        ? { ...(record.details as Record<string, unknown>) }
+        : {};
+      // 2026-11-29 本地补丁：records 里的具名 howIFelt 并进 details
+      if (typeof record.howIFelt === 'string' && record.howIFelt.trim()) {
+        baseDetails.howIFelt = trimText(record.howIFelt, 200);
+      }
       prepared.push({
         kind,
         text,
-        details: this.withInferredEmotion(kind, text,
-          record.details && typeof record.details === 'object'
-            ? record.details as Record<string, unknown>
-            : undefined),
+        details: this.withInferredEmotion(kind, text, Object.keys(baseDetails).length ? baseDetails : undefined),
         importance: typeof record.importance === 'number' ? record.importance : 0.6,
       });
     }
@@ -4475,9 +4514,19 @@ public static class IdleCheck {
 
   private async toolThread(args: Record<string, unknown>): Promise<string | ToolOutcome> {
     const action = String(args.action ?? 'update');
+    // 2026-12-01 本地补丁：先把挂着的话头列出来，再决定关哪条
+    if (action === 'list') {
+      const open = this.memoryStore.openThreads(0);
+      if (!open.length) return '现在没有挂着的话头。';
+      const lines = open.map((t, i) => {
+        const due = t.details?.due ? `（原定 ${String(t.details.due).slice(0, 20)}）` : '';
+        return `${i + 1}. ${String(t.text).slice(0, 60)}${due} — id ${t.id.slice(0, 8)}`;
+      });
+      return `挂着 ${open.length} 条：\n${lines.join('\n')}\n\n要收尾用 action=done（做完了）或 cancel（不做了），id 填后面那 8 位就行。`;
+    }
     const id = trimText(args.id, 64);
     if (!id) return this.fail('要更新哪条话头？id 不能为空。');
-    if (!['done', 'cancel', 'update'].includes(action)) return this.fail('action 只有 done / cancel / update。');
+    if (!['done', 'cancel', 'update'].includes(action)) return this.fail('action 只有 list / done / cancel / update。');
     const patch = action === 'done' ? { status: 'done' as const }
       : action === 'cancel' ? { status: 'dropped' as const }
         : {
@@ -4514,6 +4563,10 @@ public static class IdleCheck {
       : {};
     if (args.userEmotion && typeof args.userEmotion === 'object') {
       details.userEmotion = args.userEmotion;
+    }
+    // 2026-11-27 本地补丁：她自己的感受（原来只有夜间巩固才写得到）
+    if (typeof args.howIFelt === 'string' && args.howIFelt.trim()) {
+      details.howIFelt = trimText(args.howIFelt, 200);
     }
     const enriched = this.withInferredEmotion(kind, text, details);
     const result = this.memoryStore.add({

@@ -1,0 +1,339 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>她的胡思乱想</title>
+<style>
+  :root {
+    --bg: #fbfaf8;
+    --card: #ffffff;
+    --ink: #2a2724;
+    --ink-2: #6b6560;
+    --ink-3: #9a938c;
+    --line: #eae6e0;
+    --accent: #8a6d5c;
+    --shadow: 0 1px 2px rgba(40, 35, 30, .04), 0 8px 24px rgba(40, 35, 30, .05);
+    --lonely: #7c6ba8;
+    --lonely-bg: #f1eef8;
+    --anxious: #c08457;
+    --anxious-bg: #fbf1e8;
+    --tired: #6f8496;
+    --tired-bg: #eef2f5;
+    --sad: #5b7fa6;
+    --sad-bg: #ecf2f8;
+    --happy: #5f8a6a;
+    --happy-bg: #edf5ef;
+    --angry: #b26a63;
+    --angry-bg: #f9eeec;
+    --none: #9a938c;
+    --none-bg: #f2f0ed;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #17161a;
+      --card: #1f1e23;
+      --ink: #ece9e4;
+      --ink-2: #a8a29b;
+      --ink-3: #77716b;
+      --line: #2c2a30;
+      --accent: #c2a894;
+      --shadow: 0 1px 2px rgba(0, 0, 0, .3), 0 8px 24px rgba(0, 0, 0, .25);
+      --lonely-bg: #262238; --lonely: #b3a2e0;
+      --anxious-bg: #322720; --anxious: #e0a878;
+      --tired-bg: #222a30; --tired: #9db4c4;
+      --sad-bg: #1e2938; --sad: #8fb2d6;
+      --happy-bg: #1f2b23; --happy: #8fbd9c;
+      --angry-bg: #32211f; --angry: #d99a92;
+      --none-bg: #262429; --none: #8a847e;
+    }
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    background: var(--bg);
+    color: var(--ink);
+    font: 15px/1.7 "PingFang SC", "Microsoft YaHei", "Noto Sans SC", system-ui, sans-serif;
+    -webkit-font-smoothing: antialiased;
+    padding: 40px 24px 80px;
+  }
+  .wrap { max-width: 780px; margin: 0 auto; }
+
+  header { margin-bottom: 28px; }
+  h1 {
+    font-size: 26px; font-weight: 600; letter-spacing: .3px;
+    margin: 0 0 8px; display: flex; align-items: baseline; gap: 12px;
+  }
+  h1 small { font-size: 13px; font-weight: 400; color: var(--ink-3); letter-spacing: 0; }
+  .lede { color: var(--ink-2); font-size: 14px; margin: 0; }
+  .stats { display: flex; gap: 22px; margin-top: 18px; flex-wrap: wrap; }
+  .stat { display: flex; align-items: baseline; gap: 6px; }
+  .stat b { font-size: 19px; font-weight: 600; font-variant-numeric: tabular-nums; }
+  .stat span { font-size: 12px; color: var(--ink-3); }
+
+  .tabs {
+    display: flex; gap: 4px; margin: 30px 0 22px;
+    border-bottom: 1px solid var(--line); padding-bottom: 0;
+  }
+  .tab {
+    appearance: none; background: none; border: 0; cursor: pointer;
+    font: inherit; font-size: 14px; color: var(--ink-3);
+    padding: 10px 14px; border-bottom: 2px solid transparent;
+    transition: color .15s, border-color .15s;
+  }
+  .tab:hover { color: var(--ink-2); }
+  .tab[aria-selected="true"] { color: var(--ink); border-bottom-color: var(--accent); }
+
+  .filters { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 22px; }
+  .chip {
+    appearance: none; cursor: pointer; font: inherit; font-size: 12.5px;
+    padding: 5px 12px; border-radius: 999px;
+    border: 1px solid var(--line); background: var(--card); color: var(--ink-2);
+    transition: all .15s;
+  }
+  .chip:hover { border-color: var(--ink-3); }
+  .chip[aria-pressed="true"] { background: var(--ink); color: var(--bg); border-color: var(--ink); }
+  .chip .n { opacity: .55; margin-left: 5px; font-variant-numeric: tabular-nums; }
+
+  .list { display: flex; flex-direction: column; gap: 14px; }
+  .item {
+    background: var(--card); border: 1px solid var(--line); border-radius: 14px;
+    padding: 18px 20px 17px; box-shadow: var(--shadow);
+    position: relative; overflow: hidden;
+  }
+  .item::before {
+    content: ""; position: absolute; left: 0; top: 0; bottom: 0; width: 3px;
+    background: var(--none);
+  }
+  .item[data-emo="孤独"]::before { background: var(--lonely); }
+  .item[data-emo="焦虑"]::before { background: var(--anxious); }
+  .item[data-emo="疲惫"]::before { background: var(--tired); }
+  .item[data-emo="难过"]::before { background: var(--sad); }
+  .item[data-emo="开心"]::before { background: var(--happy); }
+  .item[data-emo="烦躁"]::before { background: var(--angry); }
+
+  .meta { display: flex; align-items: center; gap: 10px; margin-bottom: 9px; flex-wrap: wrap; }
+  .when { font-size: 12.5px; color: var(--ink-3); font-variant-numeric: tabular-nums; }
+  .pill {
+    font-size: 11.5px; padding: 2px 9px; border-radius: 999px;
+    background: var(--none-bg); color: var(--none); letter-spacing: .3px;
+  }
+  .pill[data-emo="孤独"] { background: var(--lonely-bg); color: var(--lonely); }
+  .pill[data-emo="焦虑"] { background: var(--anxious-bg); color: var(--anxious); }
+  .pill[data-emo="疲惫"] { background: var(--tired-bg); color: var(--tired); }
+  .pill[data-emo="难过"] { background: var(--sad-bg); color: var(--sad); }
+  .pill[data-emo="开心"] { background: var(--happy-bg); color: var(--happy); }
+  .pill[data-emo="烦躁"] { background: var(--angry-bg); color: var(--angry); }
+  .intensity {
+    flex: 0 0 42px; height: 3px; border-radius: 2px;
+    background: var(--line); overflow: hidden;
+  }
+  .intensity i { display: block; height: 100%; background: currentColor; opacity: .55; }
+
+  .text { margin: 0; font-size: 14.5px; line-height: 1.78; color: var(--ink); }
+  .felt {
+    margin: 11px 0 0; padding-left: 12px; border-left: 2px solid var(--line);
+    font-size: 13.5px; color: var(--ink-2);
+  }
+  .felt b { font-weight: 500; color: var(--ink-3); font-size: 12px; margin-right: 6px; }
+
+  .empty { color: var(--ink-3); font-size: 14px; padding: 40px 0; text-align: center; }
+  footer { margin-top: 44px; font-size: 12px; color: var(--ink-3); text-align: center; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <h1>她的胡思乱想 <small>musing · 低权重 · 不进日常上下文</small></h1>
+    <p class="lede">没人说话的时候，她自己想起来的一些没头没尾的事。</p>
+    <div class="stats" id="stats"></div>
+  </header>
+
+  <div class="tabs" role="tablist">
+    <button class="tab" role="tab" aria-selected="true" data-tab="musing">胡思乱想</button>
+    <button class="tab" role="tab" aria-selected="false" data-tab="felt">她的感受</button>
+    <button class="tab" role="tab" aria-selected="false" data-tab="promises">挂着的约定</button>
+  </div>
+
+  <div class="filters" id="filters"></div>
+  <div class="list" id="list"></div>
+  <footer>数据直接读自 records.json · 每次打开现算</footer>
+</div>
+
+<script>
+const RECORDS = /*__DATA__*/[];
+
+const EMO_ORDER = ['孤独', '焦虑', '疲惫', '难过', '烦躁', '开心'];
+const state = { tab: 'musing', emo: '全部' };
+
+function fmt(ts) {
+  const d = new Date(ts);
+  const p = (n) => String(n).padStart(2, '0');
+  return `${d.getMonth() + 1}/${d.getDate()} ${p(d.getHours())}:${p(d.getMinutes())}`;
+}
+
+function pick(r) {
+  const e = r.details && r.details.userEmotion;
+  return { emo: (e && e.label) || null, strength: (e && e.intensity) || 0 };
+}
+
+function rows(tab) {
+  if (tab === 'musing') {
+    return RECORDS.filter((r) => (r.tags || []).includes('musing'));
+  }
+  if (tab === 'promises') {
+    // 挂着的约定 = kind thread 且状态不是 done/dropped
+    return RECORDS.filter((r) => {
+      if (r.kind !== 'thread') return false;
+      const st = (r.details && r.details.status) || 'open';
+      return st !== 'done' && st !== 'dropped';
+    });
+  }
+  return RECORDS.filter((r) => r.details && r.details.howIFelt);
+}
+
+/** 距离 due 多少天：正数=已过期，负数=还没到，null=没有明确日期 */
+function daysFromDue(r) {
+  const due = r.details && r.details.due;
+  if (!due) return null;
+  const raw = String(due);
+  let t = Date.parse(raw);
+  // 「2026-11-08 上午」这类带时段词的写法 Date.parse 认不出，先抠出日期部分
+  if (!Number.isFinite(t)) {
+    const m = raw.match(/(\d{4})-(\d{1,2})-(\d{1,2})/);
+    if (m) t = Date.parse(`${m[1]}-${m[2].padStart(2, '0')}-${m[3].padStart(2, '0')}`);
+  }
+  if (!Number.isFinite(t)) return null;
+  return Math.round((Date.now() - t) / 86400000);
+}
+
+/** 从 text 里抠掉 due 的描述，避免和右侧标签重复 */
+function cleanPromiseText(r) {
+  return String(r.text || '')
+    .replace(/(他|我)?说(剩下的|留到)?明[天早].{0,16}(再|就)(搞|做|看|说)[^。；]*[。；]?/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function renderStats() {
+  const m = rows('musing');
+  const withEmo = m.filter((r) => pick(r).emo).length;
+  const felt = rows('felt').length;
+  document.getElementById('stats').innerHTML = [
+    `<div class="stat"><b>${m.length}</b><span>条胡思乱想</span></div>`,
+    `<div class="stat"><b>${withEmo}</b><span>条带情绪</span></div>`,
+    `<div class="stat"><b>${felt}</b><span>条当时的感受</span></div>`,
+  ].join('');
+}
+
+function renderFilters() {
+  const list = rows(state.tab);
+  // 约定栏没有情绪维度，不渲染筛选条
+  if (state.tab === 'promises') {
+    const overdue = list.filter((r) => { const d = daysFromDue(r); return d !== null && d > 0; }).length;
+    document.getElementById('filters').innerHTML =
+      `<span class="chip" aria-pressed="true">共 ${list.length} 条 · 已过期 ${overdue} 条</span>`;
+    return;
+  }
+  const counts = {};
+  for (const r of list) {
+    const k = pick(r).emo || '未标注';
+    counts[k] = (counts[k] || 0) + 1;
+  }
+  const keys = ['全部', ...EMO_ORDER.filter((k) => counts[k]), ...(counts['未标注'] ? ['未标注'] : [])];
+  document.getElementById('filters').innerHTML = keys.map((k) => {
+    const n = k === '全部' ? list.length : counts[k];
+    return `<button class="chip" data-emo="${k}" aria-pressed="${state.emo === k}">${k}<span class="n">${n}</span></button>`;
+  }).join('');
+  document.getElementById('filters').querySelectorAll('.chip').forEach((el) => {
+    el.addEventListener('click', () => {
+      state.emo = el.dataset.emo;
+      renderFilters();
+      renderList();
+    });
+  });
+}
+
+function renderList() {
+  let list = rows(state.tab);
+  const isPromise = state.tab === 'promises';
+
+  if (!isPromise && state.emo !== '全部') {
+    list = list.filter((r) => (pick(r).emo || '未标注') === state.emo);
+  }
+
+  if (isPromise) {
+    // 过期最久的排前面，没定日子的沉底
+    list = list.slice().sort((a, b) => {
+      const da = daysFromDue(a);
+      const db = daysFromDue(b);
+      const ra = da === null ? 1e9 : -da;
+      const rb = db === null ? 1e9 : -db;
+      if (ra !== rb) return ra - rb;
+      return Date.parse(a.ts) - Date.parse(b.ts);
+    });
+  } else {
+    list = list.slice().sort((a, b) => Date.parse(b.ts) - Date.parse(a.ts));
+  }
+
+  const box = document.getElementById('list');
+  if (!list.length) {
+    box.innerHTML = `<div class="empty">${isPromise ? '没有挂着的约定。' : '这一栏还没有记录。'}</div>`;
+    return;
+  }
+
+  box.innerHTML = list.map((r) => {
+    const { emo, strength } = pick(r);
+
+    if (isPromise) {
+      const d = daysFromDue(r);
+      const dueText = d === null ? '没定日子'
+        : d > 0 ? `已过期 ${d} 天`
+          : d === 0 ? '就是今天'
+            : `还有 ${-d} 天`;
+      const tone = d !== null && d > 0 ? 'style="color:#c0392b"' : '';
+      const rawDue = r.details && r.details.due ? String(r.details.due).slice(0, 22) : '';
+      return `<article class="item">
+        <div class="meta">
+          <span class="when">${fmt(r.ts)} 记下</span>
+          <span class="pill" ${tone}>${dueText}</span>
+          ${rawDue ? `<span class="when">原定 ${escapeHtml(rawDue)}</span>` : ''}
+        </div>
+        <p class="text">${escapeHtml(cleanPromiseText(r))}</p>
+      </article>`;
+    }
+
+    const felt = state.tab === 'felt' ? (r.details && r.details.howIFelt) : null;
+    const body = r.text || '';
+    return `<article class="item" data-emo="${emo || ''}">
+      <div class="meta">
+        <span class="when">${fmt(r.ts)} · ${r.kind}</span>
+        ${emo ? `<span class="pill" data-emo="${emo}">${emo}</span>` : `<span class="pill">未标注</span>`}
+        ${strength ? `<span class="intensity" title="强度 ${strength}"><i style="width:${Math.round(strength * 100)}%;color:var(--accent)"></i></span>` : ''}
+      </div>
+      <p class="text">${escapeHtml(body)}</p>
+      ${felt ? `<p class="felt"><b>她当时的感受</b>${escapeHtml(felt)}</p>` : ''}
+    </article>`;
+  }).join('');
+}
+
+function escapeHtml(s) {
+  return String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+}
+
+document.querySelectorAll('.tab').forEach((el) => {
+  el.addEventListener('click', () => {
+    state.tab = el.dataset.tab;
+    state.emo = '全部';
+    document.querySelectorAll('.tab').forEach((t) => t.setAttribute('aria-selected', String(t === el)));
+    renderFilters();
+    renderList();
+  });
+});
+
+renderStats();
+renderFilters();
+renderList();
+</script>
+</body>
+</html>

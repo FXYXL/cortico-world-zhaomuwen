@@ -58,7 +58,13 @@ function round2(value: number): number {
 }
 
 function oneLine(text: string, max: number): string {
-  return String(text ?? '').replace(/\s+/g, ' ').trim().slice(0, max);
+  // 2026-11-21 本地补丁：超长时在最后一个句读处收束并补省略号，别切在半句话中间
+  const s = String(text ?? '').replace(/\s+/g, ' ').trim();
+  if (s.length <= max) return s;
+  const cut = s.slice(0, max);
+  const hit = /^[\s\S]*[，。；、！？]/.exec(cut);
+  const head = (hit ? hit[0] : cut).replace(/[，。；、！？]$/, '') || cut.slice(0, Math.max(1, max - 1));
+  return `${head}…`;
 }
 
 function isApproved(record: MemoryRecord): boolean {
@@ -263,7 +269,7 @@ function focusItem(records: readonly MemoryRecord[], now: Date): UserModelItem |
   return {
     key: 'focus',
     kind: 'pattern',
-    text: `${oneLine(recent.text, 40)}。`,
+    text: `${oneLine(recent.text, 60)}。`,
     confidence: 0.5,
     evidenceRefs: [recent.id],
     source: 'induced',

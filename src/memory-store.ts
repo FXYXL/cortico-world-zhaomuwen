@@ -1377,7 +1377,9 @@ export class MemoryStore {
 
   /** 按 id 收尾/更新一个 thread；供 companion_thread 工具使用。 */
   updateThread(id: string, patch: { status?: 'open' | 'done' | 'dropped'; what?: string; due?: string }): boolean {
-    const record = this.records.find((item) => item.id === id && item.kind === 'thread');
+    // 2026-12-01 本地补丁：允许用 id 前缀（≥6 位），方便模型照 list 结果填写
+    const record = this.records.find((item) => item.kind === 'thread'
+      && (item.id === id || (id.length >= 6 && item.id.startsWith(id))));
     if (!record) return false;
     const oldStatus = record.details?.status;
     record.details = cleanDetails('thread', {
