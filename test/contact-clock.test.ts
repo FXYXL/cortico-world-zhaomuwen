@@ -8,7 +8,8 @@ import { createInitialState } from '../src/state.ts';
 test('冷启动和增量扫描都能从密集插件通知中认出最后一次直接聊天', () => {
   const now = new Date('2026-12-01T12:00:00+08:00');
   const chatAt = +now - 5 * 60_000;
-  const msg = { source: 'qq', senderKey: '12345', type: 'qq.message', origin: 'external', text: '你好', ts: new Date(chatAt).toISOString() };
+  const msg = { source: 'another-world', senderKey: 'owner', type: 'chat.message', origin: 'external', text: '你好',
+    meta: { role: 'user' }, ts: new Date(chatAt).toISOString() };
   const events = [msg, ...Array.from({ length: 600 }, () => ({
     ...msg, source: 'clock', type: 'clock.tick', text: '[12:00] 定时更新', ts: now.toISOString(),
   }))].map((e, i) => ({ ...e, cursor: i + 1, contextDelivery: 'deliver' }));
@@ -21,7 +22,7 @@ test('冷启动和增量扫描都能从密集插件通知中认出最后一次�
   assert.equal(world.probeLastUser(+now), chatAt);
   const later = +now + 11 * 60_000;
   events.push({ ...msg, cursor: events.length + 1, ts: new Date(later).toISOString(),
-    contextDelivery: 'archive-only', meta: { kind: 'qq.message', messageType: 'group' } } as typeof events[number]);
+    contextDelivery: 'archive-only', meta: { role: 'user', kind: 'notification' } } as typeof events[number]);
   const cfg = { ...companionDefaults(), proactiveEnabled: true, idleGateMin: 15 };
   const state = createInitialState(now, 'Asia/Shanghai', cfg);
   const gate = (at: number) => evaluate({ cfg, state: { ...state, proactiveDueAt: null }, now: new Date(at),

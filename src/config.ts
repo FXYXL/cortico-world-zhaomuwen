@@ -1,38 +1,48 @@
 /**
- * World 配置段 worlds.companion 的形状、默认值与设置页表单声明。
+ * World 配置段 worlds.chaomuwen-xishuwen 的形状、默认值与设置页表单声明。
  * 默认 enabled=false：没在部署配置里打开时不会运行。
  */
 
 export interface CompanionConfig {
   enabled: boolean;
-  /** 面板里显示的自定义称呼；空 = 默认大肥鱼。 */
+  /** 面板里显示的自定义称呼；留空则自动跟随桌宠当前设置的名称。 */
   displayName: string;
-  /** 可选 QQ（OneBot）通道；默认关闭。 */
-  qqChannelEnabled: boolean;
+  /** 启用 24 小时连续分段日程、动态日型与自由时间引擎。 */
+  lifeEngineEnabled: boolean;
+  /** 启用内置衣柜与素材库模块（开启后工作台「工坊」显示对应面板并开放 companion_wardrobe 工具）。 */
+  builtinWardrobeEnabled: boolean;
+  /** 启用内置生图工坊模块（开启后工作台「工坊」显示生图工坊面板并开放 companion_draw 工具）。 */
+  builtinImggenEnabled: boolean;
+  /** 模型调用 companion_wardrobe(list) 时附带自定义标签（用于简要说明服装大体样子与风格）。 */
+  wardrobeListIncludeTags: boolean;
+  /** 模型调用 companion_wardrobe(list) 时附带季节与场合标签。 */
+  wardrobeListIncludeSeasonsOccasions: boolean;
+  /** 模型调用 companion_wardrobe(list) 时附带外观描述预览（默认关闭以节省上下文，需要时可单独 get）。 */
+  wardrobeListIncludeDesc: boolean;
+  /** 模型调用 companion_wardrobe(list) 单次最多返回的条目数（5–50）。 */
+  wardrobeListLimit: number;
+  /** 每晚邀请角色规划明天日程的时刻（HH:MM）。 */
+  lifePlanTime: string;
+  /** 生活节奏提醒预设：quiet 安静 / daily 日常 / lively 活跃。 */
+  lifeReminderPreset: 'quiet' | 'daily' | 'lively';
+  /** 白天自由时间轻唤档位（逗号分隔 HH:MM，留空表示关闭）。 */
+  lifeFreeSlots: string;
+  /** 忙碌时段到达自由档位时是否发送轻报备。 */
+  lifeFreeBusyCall: boolean;
+  /** 日程时段自然切换提醒模式：flush 到点立刻唤醒 / debounce 搭车轻推 / off 关闭。 */
+  lifeSegmentNotifyMode: 'flush' | 'debounce' | 'off';
+  /** 是否开启每日定时提醒写生活手记。 */
+  lifeJournalReminderEnabled: boolean;
+  /** 每日定时提醒写生活手记时刻（HH:MM）。 */
+  lifeJournalReminderTime: string;
+  /** 定时提醒写手记的可选风格或主题提示词。 */
+  lifeJournalReminderPrompt: string;
+  /** 单篇生活手记写入时的最大字数上限（80–2000）。 */
+  lifeJournalMaxChars: number;
+  /** 注入陪伴上下文「最近日记」时单篇保留的预览字数（40–800）。 */
+  lifeJournalContextChars: number;
+  /** 闲下来时是否允许角色选择写手记或休息。 */
   idleActivitiesEnabled: boolean;
-  idleQzoneEnabled: boolean;
-  /** 可选 B站只读通道；默认关闭。 */
-  biliChannelEnabled: boolean;
-  /** 兼容旧 onebot_* 工具名；默认关闭，避免和已装旧 OneBot 扩展撞名。 */
-  qqLegacyTools: boolean;
-  /** B站 Cookie 文件；空 = 尝试读旧陪看扩展的 cookies.json。 */
-  biliCookieFile: string;
-  /** B站通知：把 @我 / 回复 / 私信直接推给主 session，不让模型自己轮询工具。 */
-  biliInboxPushEnabled: boolean;
-  biliInboxPollMinutes: number;
-  /** 一起看使用的 Edge 路径；空用默认 Edge。 */
-  biliBrowserPath: string;
-  /** 可选：允许角色发 B站评论/私信（默认关闭）。 */
-  biliReplyEnabled: boolean;
-  /** 可选：允许角色点赞/投币/收藏/关注等账号动作。 */
-  biliInteractEnabled: boolean;
-  /** 评论时 @ 的主人 UID。 */
-  biliOwnerUid: string;
-  biliDailyComments: number;
-  /** 原生 QQ：自动转写收到的语音。 */
-  qqTranscribeVoice: boolean;
-  deepseekBaseUrl: string;
-  deepseekKeyFile: string;
   /** 按需联网问答；默认开启，模型只在需要最新信息时调用。 */
   webSearchEnabled: boolean;
   webSearchModel: string;
@@ -43,30 +53,6 @@ export interface CompanionConfig {
   screenProbeAfterMinutes: number;
   screenProbeSalience: number;
   screenProbeIdleLimitSeconds: number;
-  /** B站自己看：允许角色在闲时决定里选择发现新片或重看。 */
-  biliSpeechTranscription: boolean;
-  biliBurnedSubtitleOcr: boolean;
-  biliSelfWatchEnabled: boolean;
-  biliSelfWatchEveryMinutes: number;
-  biliSelfWatchTopics: string;
-  /** 自己看每天最多看几条文字视频（0=关闭）。 */
-  biliSelfWatchTextDailyLimit: number;
-  /** 自己看每天最多看几条带画面视频（0=关闭）。 */
-  biliSelfWatchFramesDailyLimit: number;
-  /** 自己看带画面时每次抽几帧；0 = 按片长自动。 */
-  biliSelfWatchFramesCount: number;
-  /** 自己看/自动找视频的最短时长（分钟）。 */
-  biliSelfWatchMinMinutes: number;
-  /** 自己看/自动找视频的最长时长（分钟）。 */
-  biliMaxVideoMinutes: number;
-  /** 一起看采样间隔（秒）。 */
-  biliCaptureIntervalSec: number;
-  biliTogetherLookahead: boolean;
-  biliLookaheadSec: number;
-  /** 一起看观察图集间隔（秒）。 */
-  biliObserveIntervalSec: number;
-  /** 单张观察图集最多几格。 */
-  biliObserveCells: number;
   /** 主动联系总开关。 */
   proactiveEnabled: boolean;
   /** @deprecated 旧计时器参数，保留兼容，不再使用。 */
@@ -101,8 +87,12 @@ export interface CompanionConfig {
   memoryCapture: boolean;
   /** 原始事件保留天数。 */
   memoryRetentionDays: number;
-  /** 常驻笔记进提示词的条数。 */
+  /** 常驻规矩/规则进上下文的条数（保留旧键名以兼容历史配置）。 */
   memoryNotesInPrompt: number;
+  /** 心底默契（self 自我感悟）进上下文的条数（0 = 不带）。 */
+  selfBeliefsInPrompt: number;
+  /** 最近跨天记忆进上下文的条数（0 = 不带）。 */
+  recentMemoryInPrompt: number;
   /** 是否把「我对他的理解」注入上下文（有内容时替代 person 摘要）。 */
   userModelInPrompt: boolean;
   /** 是否把“今天聊过什么”放进上下文。 */
@@ -117,6 +107,12 @@ export interface CompanionConfig {
   musingDailyCap: number;
   /** 夜间是否把相似 episode 合并成摘要。 */
   mergeEnabled: boolean;
+  /** 是否根据最近对话话题自动联想相关旧记忆进上下文。 */
+  memoryAutoRecallEnabled: boolean;
+  /** 上下文中单条记忆摘要保留的最大字符数（60–400）。 */
+  memorySnippetChars: number;
+  /** 合并式遗忘模式：model=夜间由模型提炼人话摘要；rule=离线规则拼接。 */
+  mergeMode: 'model' | 'rule';
   /** 合并的相似度阈值（0.3-0.9，越高越保守）。 */
   mergeSimilarity: number;
   /** 是否启用天气触发（Open-Meteo，免费，无需 key）。 */
@@ -137,16 +133,6 @@ export interface CompanionConfig {
   cognitionIntervalMin: number;
   /** 实验性：contact 意图到期后 hold（默认，不发消息）或 send（过复核后发送）。 */
   cognitionContactMode: 'hold' | 'send';
-  /** 实验性：导入图片时调用本地描述程序生成初始含义。 */
-  mediaAutoCaptionEnabled: boolean;
-  /** 本地图片描述程序；图片路径作为最后一个参数，stdout 作为含义。 */
-  mediaCaptionCommand: string;
-  /** 兼容 OpenAI 的本地视觉接口地址；留空则只用命令。 */
-  mediaCaptionBaseUrl: string;
-  /** 视觉模型 ID；留空自动找支持图片输入的模型。 */
-  mediaCaptionModel: string;
-  /** 优先用本地视觉识别 QQ 图片和表情包。 */
-  preferLocalMediaVision: boolean;
   /** 实验性低优先心跳；默认关闭，只作为现有由头的补充。 */
   heartbeatEnabled: boolean;
   heartbeatMinIdleMinutes: number;
@@ -157,23 +143,25 @@ export interface CompanionConfig {
 
 export const COMPANION_DEFAULTS: CompanionConfig = {
   enabled: false,
-  displayName: '大肥鱼',
-  qqChannelEnabled: false,
+  displayName: '',
+  lifeEngineEnabled: true,
+  builtinWardrobeEnabled: false,
+  builtinImggenEnabled: false,
+  wardrobeListIncludeTags: true,
+  wardrobeListIncludeSeasonsOccasions: true,
+  wardrobeListIncludeDesc: false,
+  wardrobeListLimit: 20,
+  lifePlanTime: '21:30',
+  lifeReminderPreset: 'daily',
+  lifeFreeSlots: '10:30,15:30,20:30',
+  lifeFreeBusyCall: false,
+  lifeSegmentNotifyMode: 'flush',
+  lifeJournalReminderEnabled: false,
+  lifeJournalReminderTime: '22:00',
+  lifeJournalReminderPrompt: '',
+  lifeJournalMaxChars: 600,
+  lifeJournalContextChars: 160,
   idleActivitiesEnabled: true,
-  idleQzoneEnabled: false,
-  biliChannelEnabled: false,
-  qqLegacyTools: false,
-  biliCookieFile: '',
-  biliInboxPushEnabled: true,
-  biliInboxPollMinutes: 3,
-  biliBrowserPath: '',
-  biliReplyEnabled: false,
-  biliInteractEnabled: true,
-  biliOwnerUid: '',
-  biliDailyComments: 3,
-  qqTranscribeVoice: true,
-  deepseekBaseUrl: 'https://api.deepseek.com',
-  deepseekKeyFile: '',
   webSearchEnabled: true,
   webSearchModel: 'deepseek-flash',
   webSearchMaxSearches: 3,
@@ -182,21 +170,6 @@ export const COMPANION_DEFAULTS: CompanionConfig = {
   screenProbeAfterMinutes: 10,
   screenProbeSalience: 0.7,
   screenProbeIdleLimitSeconds: 120,
-  biliSpeechTranscription: false,
-  biliBurnedSubtitleOcr: false,
-  biliSelfWatchEnabled: false,
-  biliSelfWatchEveryMinutes: 180,
-  biliSelfWatchTopics: '',
-  biliSelfWatchTextDailyLimit: 3,
-  biliSelfWatchFramesDailyLimit: 1,
-  biliSelfWatchFramesCount: 6,
-  biliSelfWatchMinMinutes: 1,
-  biliMaxVideoMinutes: 30,
-  biliCaptureIntervalSec: 0.8,
-  biliTogetherLookahead: false,
-  biliLookaheadSec: 10,
-  biliObserveIntervalSec: 5,
-  biliObserveCells: 4,
   proactiveEnabled: true,
   proactiveMinGapMin: 90,
   proactiveJitterMin: 12,
@@ -215,6 +188,8 @@ export const COMPANION_DEFAULTS: CompanionConfig = {
   memoryCapture: true,
   memoryRetentionDays: 45,
   memoryNotesInPrompt: 6,
+  selfBeliefsInPrompt: 2,
+  recentMemoryInPrompt: 3,
   userModelInPrompt: true,
   workingMemoryInPrompt: true,
   emotionEchoEnabled: true,
@@ -222,6 +197,9 @@ export const COMPANION_DEFAULTS: CompanionConfig = {
   musingIdleHours: 4,
   musingDailyCap: 2,
   mergeEnabled: true,
+  memoryAutoRecallEnabled: true,
+  memorySnippetChars: 160,
+  mergeMode: 'model',
   mergeSimilarity: 0.5,
   weatherEnabled: false,
   weatherCity: '',
@@ -232,11 +210,6 @@ export const COMPANION_DEFAULTS: CompanionConfig = {
   cognitionMode: 'off',
   cognitionIntervalMin: 10,
   cognitionContactMode: 'hold',
-  mediaAutoCaptionEnabled: false,
-  mediaCaptionCommand: '',
-  mediaCaptionBaseUrl: 'http://127.0.0.1:8081/v1',
-  mediaCaptionModel: '',
-  preferLocalMediaVision: false,
   heartbeatEnabled: false,
   heartbeatMinIdleMinutes: 120,
   heartbeatChancePercent: 8,
@@ -262,88 +235,144 @@ export interface CompanionConfigGroup {
 
 /** 设置页表单：键是 cfg 里的点分路径。 */
 export const COMPANION_CONFIG_GROUP: CompanionConfigGroup = {
-  id: 'world:companion',
-  owner: 'world:companion',
+  id: 'world:chaomuwen-xishuwen',
+  owner: 'world:chaomuwen-xishuwen',
   schema: {
     type: 'object',
-    title: '我会永远陪着你',
+    title: '朝暮温-夕拾温',
     description: '为角色提供生活节奏、长期记忆与主动联系。配置大多即时生效；世界启停需要重启应用。',
     properties: {
-      'worlds.companion.displayName': {
+      'worlds.chaomuwen-xishuwen.displayName': {
         type: 'string',
         title: '角色称呼',
-        description: '角色在面板标题和互动中的显示称呼。默认「大肥鱼」，可按自己的设定修改。',
+        description: '面板标题里显示的自定义称呼；留空则自动读取桌宠当前设置的名称。',
         'x-hot': true,
       },
-      'worlds.companion.qqChannelEnabled': {
+      'worlds.chaomuwen-xishuwen.lifeEngineEnabled': {
         type: 'boolean',
-        title: 'QQ 通道（可选）',
-        description: '开启后进入「QQ」页签，在「连接设置」填写 OneBot 正向 WebSocket 地址和 Token。若尚未看到页签，请刷新管理页面。',
+        title: '连续日程与动态日型引擎',
+        description: '开启后支持 00:00–24:00 连续分段日程、记忆驱动规划明天、动态日型权重与能力工具口子。',
         'x-hot': true,
       },
-      'worlds.companion.biliChannelEnabled': {
+      'worlds.chaomuwen-xishuwen.builtinWardrobeEnabled': {
         type: 'boolean',
-        title: 'B站通道（可选）',
-        description: '开启后进入「B站」页签，点击「扫码登录」绑定账号。若尚未看到页签，请刷新管理页面。',
+        title: '内置衣柜与素材库',
+        description: '开启后在工作台「工坊」显示衣柜与角色素材库面板，并向角色开放 companion_wardrobe 工具；开启后即可在日程能力槽位选择「使用内置能力」。',
         'x-hot': true,
       },
-      'worlds.companion.biliCookieFile': {
-        type: 'string',
-        title: 'B站 Cookie 文件',
-        description: '可选。首次使用可留空，在 B站面板扫码登录。指定文件时优先使用该文件，重启后读取。',
-        'x-path': { kind: 'file', extensions: ['json'] },
-      },
-      'worlds.companion.biliInboxPushEnabled': {
+      'worlds.chaomuwen-xishuwen.builtinImggenEnabled': {
         type: 'boolean',
-        title: 'B站 @/私信直接推送',
-        description: '后台定时读取 B站 @、回复和私信，新消息直接交给角色；角色可直接回复评论楼中楼或私信。',
+        title: '内置生图工坊',
+        description: '开启后在工作台「工坊」显示生图工坊面板（云端多协议档案、关键词词表、试画、相册与可选 QQ 通道），并向角色开放 companion_draw 工具。',
+        'x-hot': true,
       },
-      'worlds.companion.biliBrowserPath': {
-        type: 'string',
-        title: '一起看浏览器路径',
-        description: '一起看使用的浏览器程序。留空使用系统 Edge；使用普通窗口，不另起 app 窗口。',
-        'x-path': { kind: 'file', extensions: ['exe'] },
+      'worlds.chaomuwen-xishuwen.wardrobeListIncludeTags': {
+        type: 'boolean',
+        title: '衣柜列表附带自定义标签',
+        description: '角色调用 companion_wardrobe(list) 查列表时，带上自定义标签（推荐开启，用来简要说明服饰大体样子与风格）。',
+        'x-hot': true,
       },
-      'worlds.companion.biliInboxPollMinutes': {
+      'worlds.chaomuwen-xishuwen.wardrobeListIncludeSeasonsOccasions': {
+        type: 'boolean',
+        title: '衣柜列表附带季节与场合',
+        description: '角色查衣柜列表时带上适用季节与场合，方便结合天气与日程挑选。',
+        'x-hot': true,
+      },
+      'worlds.chaomuwen-xishuwen.wardrobeListIncludeDesc': {
+        type: 'boolean',
+        title: '衣柜列表附带外观描述预览',
+        description: '默认关闭以防衣柜条目较多时占用过多上下文；关闭时角色仍可用 action="get" 单独查看某套衣服详情。',
+        'x-hot': true,
+      },
+      'worlds.chaomuwen-xishuwen.wardrobeListLimit': {
         type: 'integer',
-        title: 'B站通知轮询间隔（分钟）',
-        minimum: 1,
-        maximum: 60,
-        description: '后台检查 B站通知的频率。默认 3 分钟；过短会增加请求次数。',
+        title: '衣柜列表单次返回上限',
+        description: '单次调用 list 最多返回多少条（5–50，默认 20）。',
+        minimum: 5,
+        maximum: 50,
+        step: 1,
+        'x-hot': true,
       },
-      'worlds.companion.biliReplyEnabled': {
-        type: 'boolean',
-        title: '允许 B站评论/私信回复',
-        description: '允许角色发 B站评论和私信。默认关闭；每次发送仍需要明确确认。',
-      },
-      'worlds.companion.biliInteractEnabled': {
-        type: 'boolean',
-        title: '允许 B站账号动作',
-        description: '允许角色执行点赞、投币、收藏、关注等账号动作。默认开启。',
-      },
-      'worlds.companion.biliOwnerUid': {
+      'worlds.chaomuwen-xishuwen.lifePlanTime': {
         type: 'string',
-        title: 'B站主人 UID',
-        description: '评论时 @ 的账号 UID。留空时不自动 @。',
+        title: '每晚规划明天时刻',
+        description: '每晚几点轻推一条内部事件邀请角色规划明天日程（HH:MM），默认 21:30。',
+        'x-hot': true,
       },
-      'worlds.companion.biliDailyComments': {
-        type: 'integer',
-        title: 'B站每天评论上限',
-        minimum: 1,
-        maximum: 20,
-        description: '每天最多发几条 B站评论，成功发送才计数。',
+      'worlds.chaomuwen-xishuwen.lifeReminderPreset': {
+        type: 'string',
+        title: '生活节奏预设',
+        description: 'quiet 安静 / daily 日常 / lively 活跃；可在日程面板一键切换。',
+        enum: ['quiet', 'daily', 'lively'],
+        'x-hot': true,
       },
-      'worlds.companion.qqTranscribeVoice': {
+      'worlds.chaomuwen-xishuwen.lifeFreeSlots': {
+        type: 'string',
+        title: '白天自由时间档位',
+        description: '逗号分隔的 HH:MM 时刻（如 10:30,15:30,20:30），仅在空闲时段轻唤一次；留空则关闭。',
+        'x-hot': true,
+      },
+      'worlds.chaomuwen-xishuwen.lifeFreeBusyCall': {
         type: 'boolean',
-        title: '自动转写 QQ 语音',
-        description: '收到 QQ 语音时自动转成文字再交给角色。使用 DeepSeek ASR；关闭后只保留音频文件。',
+        title: '忙碌时段也发送轻报备',
+        description: '关闭时，若自由档位撞上工作或忙碌时段则静默跳过并在面板留痕；开启时发一条不催促的轻报备。',
+        'x-hot': true,
       },
-      'worlds.companion.screenEnabled': {
+      'worlds.chaomuwen-xishuwen.lifeSegmentNotifyMode': {
+        type: 'string',
+        title: '日程时段切换提醒模式',
+        description: 'flush 到点立刻唤醒（默认，可顺手记上一件实录与触发场景口子）/ debounce 搭车轻推 / off 关闭。',
+        enum: ['flush', 'debounce', 'off'],
+        'x-hot': true,
+      },
+      'worlds.chaomuwen-xishuwen.lifeJournalReminderEnabled': {
+        type: 'boolean',
+        title: '每日定时提醒写生活手记',
+        description: '开启后，到设定时间若今天还没写过生活手记，会轻唤一次请角色自由决定是否记录今天。',
+        'x-hot': true,
+      },
+      'worlds.chaomuwen-xishuwen.lifeJournalReminderTime': {
+        type: 'string',
+        title: '定时提醒写手记时刻',
+        description: '每天几点轻唤一次写生活手记（HH:MM），默认 22:00。',
+        'x-hot': true,
+      },
+      'worlds.chaomuwen-xishuwen.lifeJournalReminderPrompt': {
+        type: 'string',
+        title: '定时写手记的可选提示词',
+        description: '可选：给每晚写手记的一点方向或风格提醒；留空则由角色自由发挥。',
+        'x-hot': true,
+      },
+      'worlds.chaomuwen-xishuwen.lifeJournalMaxChars': {
+        type: 'number',
+        title: '生活手记单篇字数上限',
+        description: '单篇生活手记写入时允许保留的最大字符数（80–2000），默认 600。',
+        minimum: 80,
+        maximum: 2000,
+        step: 20,
+        'x-hot': true,
+      },
+      'worlds.chaomuwen-xishuwen.lifeJournalContextChars': {
+        type: 'number',
+        title: '上下文最近日记预览字数',
+        description: '注入到陪伴上下文「最近日记」中时单篇截取的最大字符数（40–800），默认 160。',
+        minimum: 40,
+        maximum: 800,
+        step: 20,
+        'x-hot': true,
+      },
+      'worlds.chaomuwen-xishuwen.idleActivitiesEnabled': {
+        type: 'boolean',
+        title: '闲时写手记或休息',
+        description: '主人一段时间没有聊天时，角色可以选择写一条生活手记，或安静休息。',
+        'x-hot': true,
+      },
+      'worlds.chaomuwen-xishuwen.screenEnabled': {
         type: 'boolean',
         title: '看屏幕',
         description: '允许角色在需要时截取当前桌面。用户超过设定时间未回复时，角色会自动看一次屏幕，判断你是否在电脑前；不需要先有别的主动开口，同一段沉默只尝试一次，不会循环截图。屏幕上有隐私内容时可以关闭。',
       },
-      'worlds.companion.screenProbeAfterMinutes': {
+      'worlds.chaomuwen-xishuwen.screenProbeAfterMinutes': {
         type: 'number',
         title: '多久没回复后看屏幕（分钟）',
         description: '用户持续沉默超过这个时间后，角色最多自动看一次桌面。默认 10 分钟。',
@@ -351,7 +380,7 @@ export const COMPANION_CONFIG_GROUP: CompanionConfigGroup = {
         maximum: 240,
         step: 1,
       },
-      'worlds.companion.screenProbeSalience': {
+      'worlds.chaomuwen-xishuwen.screenProbeSalience': {
         type: 'number',
         title: '看屏幕由头重要度',
         description: '这次自动查看桌面的内心由头强度，0–1；越高越容易主动开口。默认 0.7。',
@@ -359,7 +388,7 @@ export const COMPANION_CONFIG_GROUP: CompanionConfigGroup = {
         maximum: 1,
         step: 0.05,
       },
-      'worlds.companion.screenProbeIdleLimitSeconds': {
+      'worlds.chaomuwen-xishuwen.screenProbeIdleLimitSeconds': {
         type: 'number',
         title: '键鼠空闲多久算不在（秒）',
         description: '截图前检查 Windows 键鼠空闲时间；超过这个秒数就认为你不在电脑前，不截屏。默认 120 秒。',
@@ -367,120 +396,13 @@ export const COMPANION_CONFIG_GROUP: CompanionConfigGroup = {
         maximum: 3600,
         step: 10,
       },
-      'worlds.companion.idleActivitiesEnabled': {
-        type: 'boolean', title: '鱼鱼闲时主动做事',
-        description: '闲下来或日程、心情变化时，让角色选择自己想做的事，也可以什么都不做。',
-      },
-      'worlds.companion.idleQzoneEnabled': {
-        type: 'boolean', title: '允许闲时发 QQ 空间说说',
-        description: 'QQ 在线且支持发表时，角色可自行发一条好友可见的文字动态，每天至多一次。',
-      },
-      'worlds.companion.biliSpeechTranscription': {
-        type: 'boolean', title: '无字幕时看视频',
-        description: '没有可用字幕轨时，下载音轨并在本机转写人声。需要本地 faster-whisper 模型；默认关闭。',
-      },
-      'worlds.companion.biliBurnedSubtitleOcr': {
-        type: 'boolean', title: '用本地视觉读画面字幕',
-        description: '没有可用字幕轨时，逐帧检查画面下方变化，画面变化后逐张识字并合并重复字幕。长视频会花较长时间，关闭开关可中止识别。',
-      },
-      'worlds.companion.biliSelfWatchEnabled': {
-        type: 'boolean',
-        title: 'B站自己看',
-        description: '允许鱼鱼在闲时自己决定看不看 B 站；不再定时自动抽片。之后由她决定要不要分享。',
-      },
-      'worlds.companion.biliSelfWatchEveryMinutes': {
-        type: 'integer',
-        title: '自己看间隔（旧定时器，已停用）',
-        minimum: 30,
-        maximum: 1440,
-        description: '旧版定时抽片的间隔，现在不会再自动触发；保留仅为兼容旧配置。',
-      },
-      'worlds.companion.biliSelfWatchTopics': {
-        type: 'string',
-        title: '自己看主题',
-        description: '找新视频时优先搜索这些兴趣关键词，找不到合适的视频或留空时从热门里挑。',
-      },
-      'worlds.companion.biliSelfWatchTextDailyLimit': {
-        type: 'integer',
-        title: '自己看文字视频每天上限',
-        minimum: 0,
-        maximum: 12,
-        'x-suffix': '条',
-        description: '每天最多看几条只看文字/字幕/评论的视频；0 表示不自动看文字视频。默认 3 条。',
-      },
-      'worlds.companion.biliSelfWatchFramesDailyLimit': {
-        type: 'integer',
-        title: '自己看带画面每天上限',
-        minimum: 0,
-        maximum: 6,
-        'x-suffix': '条',
-        description: '每天最多看几条带画面的视频；0 表示不自动看图。默认 1 条，避免每天消耗太多画面。',
-      },
-      'worlds.companion.biliSelfWatchFramesCount': {
-        type: 'integer',
-        title: '带画面每次随机抽几帧',
-        minimum: 1,
-        maximum: 6,
-        'x-suffix': '帧',
-        description: '自己看带画面时，每条视频默认随机截取 6 张，避开首尾极端位置；可调低到 1 张。',
-      },
-      'worlds.companion.biliSelfWatchMinMinutes': {
-        type: 'integer',
-        title: '自动找视频最短时长',
-        minimum: 0,
-        maximum: 120,
-        'x-suffix': '分钟',
-        description: '自己看/一起看自动挑视频时，太短的跳过。默认 1 分钟。',
-      },
-      'worlds.companion.biliMaxVideoMinutes': {
-        type: 'integer',
-        title: '自动找视频最长时长',
-        minimum: 1,
-        maximum: 240,
-        'x-suffix': '分钟',
-        description: '自己看/一起看自动挑视频时，超过这个时长的跳过。默认 30 分钟。',
-      },
-      'worlds.companion.biliCaptureIntervalSec': {
-        type: 'number',
-        title: '一起看采样间隔',
-        minimum: 0.2,
-        maximum: 5,
-        multipleOf: 0.1,
-        'x-suffix': '秒',
-        description: '播放中每隔多久抽一张画面。默认 0.8 秒；太小会增加 CPU 和截图开销。',
-      },
-      'worlds.companion.biliTogetherLookahead': {
-        type: 'boolean', title: '一起看时提前看', 'x-hot': true,
-        description: '鱼鱼用当前模型提前看片段，想说话时等你看到画面再停约 0.8 秒，在播放器里回应。默认关闭。',
-      },
-      'worlds.companion.biliLookaheadSec': {
-        type: 'integer', title: '提前看多少秒', minimum: 1, maximum: 60, multipleOf: 1,
-        'x-suffix': '秒', 'x-hot': true, description: '按视频进度计算。默认提前 10 秒；模型较慢时可以调大。',
-      },
-      'worlds.companion.biliObserveIntervalSec': {
-        type: 'number',
-        title: '观察图集间隔',
-        minimum: 2,
-        maximum: 120,
-        multipleOf: 1,
-        'x-suffix': '秒',
-        description: '每隔多久把最近几张画面拼成图集交给角色。默认 5 秒。',
-      },
-      'worlds.companion.biliObserveCells': {
-        type: 'integer',
-        title: '每张图集最多几格',
-        minimum: 2,
-        maximum: 9,
-        'x-suffix': '格',
-        description: '图集包含的最近画面数，默认 4 格。格数越多，单次观察消耗越大。',
-      },
-      'worlds.companion.proactiveEnabled': {
+      'worlds.chaomuwen-xishuwen.proactiveEnabled': {
         type: 'boolean',
         title: '主动联系',
         description: '开启后角色会依据自己的状态和日程主动开口；关闭后只回应，不主动发起。',
         'x-hot': true,
       },
-      'worlds.companion.proactiveDailyCap': {
+      'worlds.chaomuwen-xishuwen.proactiveDailyCap': {
         type: 'integer',
         title: '每天主动上限',
         description: '每天最多主动联系几次；0 表示不限制，建议按角色关系设为 2-6 次。',
@@ -489,14 +411,14 @@ export const COMPANION_CONFIG_GROUP: CompanionConfigGroup = {
         'x-suffix': '次',
         'x-hot': true,
       },
-      'worlds.companion.proactiveDecision': {
+      'worlds.chaomuwen-xishuwen.proactiveDecision': {
         type: 'string',
         title: '开口决策',
         description: '主动开口的决策方式：综合判断会权衡由头价值和打扰成本；只记录只观察不改变行为；固定阈值沿用旧版。默认综合判断。',
         enum: ['综合判断', '只记录', '固定阈值'],
         'x-hot': true,
       },
-      'worlds.companion.proactiveClinginess': {
+      'worlds.chaomuwen-xishuwen.proactiveClinginess': {
         type: 'number',
         title: '黏人度',
         description: '角色主动开口的积极程度：数值越高越愿意开口，但不会忽略忙碌、刚聊过和被忽略的成本。',
@@ -505,7 +427,7 @@ export const COMPANION_CONFIG_GROUP: CompanionConfigGroup = {
         multipleOf: 0.05,
         'x-hot': true,
       },
-      'worlds.companion.idleGateMin': {
+      'worlds.chaomuwen-xishuwen.idleGateMin': {
         type: 'integer',
         title: '刚聊完的静默窗口（分钟）',
         description: '对方刚说完话后的一段时间内不主动打扰。',
@@ -514,37 +436,37 @@ export const COMPANION_CONFIG_GROUP: CompanionConfigGroup = {
         'x-suffix': '分钟',
         'x-hot': true,
       },
-      'worlds.companion.quietStart': {
+      'worlds.chaomuwen-xishuwen.quietStart': {
         type: 'string',
         title: '免打扰开始',
         description: '免打扰开始时点（HH:MM）；与结束时间相同表示关闭。',
         'x-hot': true,
       },
-      'worlds.companion.quietEnd': {
+      'worlds.chaomuwen-xishuwen.quietEnd': {
         type: 'string',
         title: '免打扰结束',
         description: '免打扰结束时点（HH:MM）。',
         'x-hot': true,
       },
-      'worlds.companion.sleepStart': {
+      'worlds.chaomuwen-xishuwen.sleepStart': {
         type: 'string',
         title: '睡觉开始',
         description: '角色进入睡眠的时点；睡眠时精力恢复，也不会主动联系。',
         'x-hot': true,
       },
-      'worlds.companion.sleepEnd': {
+      'worlds.chaomuwen-xishuwen.sleepEnd': {
         type: 'string',
         title: '睡觉结束',
         description: '角色醒来的时点。',
         'x-hot': true,
       },
-      'worlds.companion.agendaEnabled': {
+      'worlds.chaomuwen-xishuwen.agendaEnabled': {
         type: 'boolean',
-        title: '每日节目单',
-        description: '每天为角色自动安排几件小事。关闭后只移除自动生成的安排，手工日程当天仍然有效，次日清空。',
+        title: '无日程时自动套用模板兜底',
+        description: '开启后，当天既未邀请角色写、也未手动安排时，会自动生成一套默认模板日程；关闭不影响已写好的自主日程或手动日程同步到此刻状态。',
         'x-hot': true,
       },
-      'worlds.companion.energyDecayPerHour': {
+      'worlds.chaomuwen-xishuwen.energyDecayPerHour': {
         type: 'number',
         title: '醒着时精力消耗（每小时）',
         description: '醒着时每小时减少的精力值；0 表示不消耗。',
@@ -552,7 +474,7 @@ export const COMPANION_CONFIG_GROUP: CompanionConfigGroup = {
         maximum: 20,
         'x-scale': 1,
       },
-      'worlds.companion.journalInPrompt': {
+      'worlds.chaomuwen-xishuwen.journalInPrompt': {
         type: 'integer',
         title: '上下文里带几条最近日记',
         description: '每轮放入上下文的最近日记条数；0 表示不带。',
@@ -561,19 +483,19 @@ export const COMPANION_CONFIG_GROUP: CompanionConfigGroup = {
         'x-suffix': '条',
         'x-hot': true,
       },
-      'worlds.companion.memoryEnabled': {
+      'worlds.chaomuwen-xishuwen.memoryEnabled': {
         type: 'boolean',
         title: '内置记忆',
         description: '关闭后不再写入或召回记忆；已有记录仍保留在数据目录。',
         'x-hot': true,
       },
-      'worlds.companion.memoryCapture': {
+      'worlds.chaomuwen-xishuwen.memoryCapture': {
         type: 'boolean',
         title: '自动捕获对话',
         description: '把外部消息写入原始事件层，作为长期记忆的原料；可设置保留天数。',
         'x-hot': true,
       },
-      'worlds.companion.memoryRetentionDays': {
+      'worlds.chaomuwen-xishuwen.memoryRetentionDays': {
         type: 'integer',
         title: '原始事件保留天数',
         description: '原始对话事件在磁盘上的保留天数；过期自动裁剪。',
@@ -582,40 +504,58 @@ export const COMPANION_CONFIG_GROUP: CompanionConfigGroup = {
         'x-suffix': '天',
         'x-hot': true,
       },
-      'worlds.companion.memoryNotesInPrompt': {
+      'worlds.chaomuwen-xishuwen.memoryNotesInPrompt': {
         type: 'integer',
-        title: '常驻笔记进提示词条数',
-        description: '常驻笔记进入上下文的条数；0 表示不带。',
+        title: '规矩/规则进上下文条数',
+        description: '已启用的规矩/规则（rule）进入陪伴上下文的最大条数；0 表示不带。',
         minimum: 0,
         maximum: 12,
         'x-suffix': '条',
         'x-hot': true,
       },
-      'worlds.companion.userModelInPrompt': {
+      'worlds.chaomuwen-xishuwen.selfBeliefsInPrompt': {
+        type: 'integer',
+        title: '心底默契进上下文条数',
+        description: '角色的自我感悟（心底默契 / self）进入陪伴上下文的最大条数；0 表示不带，默认 2 条。',
+        minimum: 0,
+        maximum: 6,
+        'x-suffix': '条',
+        'x-hot': true,
+      },
+      'worlds.chaomuwen-xishuwen.recentMemoryInPrompt': {
+        type: 'integer',
+        title: '最近记忆进上下文条数',
+        description: '按时间排列的跨天最近记忆进入陪伴上下文的最大条数；0 表示不带，默认 3 条。',
+        minimum: 0,
+        maximum: 8,
+        'x-suffix': '条',
+        'x-hot': true,
+      },
+      'worlds.chaomuwen-xishuwen.userModelInPrompt': {
         type: 'boolean',
         title: '用户模型',
         description: '从记忆中归纳用户的身份、近况和关注点，作为角色理解对方的参考；推测会以不确定语气表达。',
         'x-hot': true,
       },
-      'worlds.companion.workingMemoryInPrompt': {
+      'worlds.chaomuwen-xishuwen.workingMemoryInPrompt': {
         type: 'boolean',
         title: '工作记忆（今天聊过什么）',
         description: '把最近 24 小时最值得记住的 1-3 件事写进上下文，减少重复询问。',
         'x-hot': true,
       },
-      'worlds.companion.emotionEchoEnabled': {
+      'worlds.chaomuwen-xishuwen.emotionEchoEnabled': {
         type: 'boolean',
         title: '情绪回声',
         description: '用户表达疲惫、烦躁或开心时，提示角色回忆类似情绪的经历；是否提起由角色决定。',
         'x-hot': true,
       },
-      'worlds.companion.musingEnabled': {
+      'worlds.chaomuwen-xishuwen.musingEnabled': {
         type: 'boolean',
         title: '胡思乱想',
         description: '角色空闲时基于旧记忆做一次低权重联想；会额外消耗一次模型调用。',
         'x-hot': true,
       },
-      'worlds.companion.musingIdleHours': {
+      'worlds.chaomuwen-xishuwen.musingIdleHours': {
         type: 'integer',
         title: '空闲多少小时后开始胡思乱想',
         description: '角色空闲达到多少小时后开始胡思乱想。',
@@ -624,7 +564,7 @@ export const COMPANION_CONFIG_GROUP: CompanionConfigGroup = {
         'x-suffix': '小时',
         'x-hot': true,
       },
-      'worlds.companion.musingDailyCap': {
+      'worlds.chaomuwen-xishuwen.musingDailyCap': {
         type: 'integer',
         title: '每天胡思乱想上限',
         description: '每天最多进行几次空闲联想；0 表示关闭。',
@@ -633,13 +573,35 @@ export const COMPANION_CONFIG_GROUP: CompanionConfigGroup = {
         'x-suffix': '次',
         'x-hot': true,
       },
-      'worlds.companion.mergeEnabled': {
+      'worlds.chaomuwen-xishuwen.memoryAutoRecallEnabled': {
         type: 'boolean',
-        title: '合并式遗忘',
-        description: '夜间把相似经历合并为摘要，原文保留可查；高权重记录不参与合并。',
+        title: '话题自动联想旧记忆',
+        description: '开启后，根据最近几句对话话题自动从长期记忆中捞出最相关的 1–2 条旧事轻柔带入上下文，减少“三天就忘”。',
         'x-hot': true,
       },
-      'worlds.companion.mergeSimilarity': {
+      'worlds.chaomuwen-xishuwen.memorySnippetChars': {
+        type: 'integer',
+        title: '上下文单条记忆字数上限',
+        description: '注入陪伴上下文时，单条最近记忆、心底默契与相关旧事保留的最大字符数（60–400），默认 160。',
+        minimum: 60,
+        maximum: 400,
+        step: 20,
+        'x-hot': true,
+      },
+      'worlds.chaomuwen-xishuwen.mergeEnabled': {
+        type: 'boolean',
+        title: '合并式遗忘',
+        description: '夜间把相似日常琐事合并为摘要，原文归档保留且可随时撤销；已锁定与纪念日记录永不合并。',
+        'x-hot': true,
+      },
+      'worlds.chaomuwen-xishuwen.mergeMode': {
+        type: 'string',
+        title: '合并式遗忘方式',
+        description: 'model=夜间整理时由角色用自然语气提炼合并摘要（推荐）；rule=离线按规则拼接。',
+        enum: ['model', 'rule'],
+        'x-hot': true,
+      },
+      'worlds.chaomuwen-xishuwen.mergeSimilarity': {
         type: 'number',
         title: '合并相似度阈值',
         description: '合并相似度阈值：越低越容易合并，越高越保守。',
@@ -648,74 +610,47 @@ export const COMPANION_CONFIG_GROUP: CompanionConfigGroup = {
         multipleOf: 0.05,
         'x-hot': true,
       },
-      'worlds.companion.mindLogLevel': {
+      'worlds.chaomuwen-xishuwen.mindLogLevel': {
         type: 'string',
         title: '心理活动日志',
         description: '记录主动开口、记忆写入和夜间整理等决策，仅供面板查看，不进入模型上下文。',
         enum: ['off', 'summary'],
         'x-hot': true,
       },
-      'worlds.companion.weatherEnabled': {
+      'worlds.chaomuwen-xishuwen.weatherEnabled': {
         type: 'boolean',
         title: '天气触发',
         description: '按城市查询天气，在降雨、降温或高温时产生主动开口的由头。默认关闭；未填城市不会请求。',
         'x-hot': true,
       },
-      'worlds.companion.weatherCity': {
+      'worlds.chaomuwen-xishuwen.weatherCity': {
         type: 'string',
         title: '天气城市',
         description: '用于天气查询的城市名；留空则关闭天气触发。',
       },
-      'worlds.companion.gitmemWorkspace': {
+      'worlds.chaomuwen-xishuwen.gitmemWorkspace': {
         type: 'string',
         title: 'GitMem 工作区',
         description: '旧 GitMem 工作区路径；留空使用角色数据目录下的 workspace。',
       },
-      'worlds.companion.gitmemReadThrough': {
+      'worlds.chaomuwen-xishuwen.gitmemReadThrough': {
         type: 'boolean',
         title: '旧 GitMem 读穿',
         description: '主记忆没有命中时，只读查询旧 GitMem 笔记；不会写入主记忆。默认关闭。',
       },
-      'worlds.companion.holidayEnabled': {
+      'worlds.chaomuwen-xishuwen.holidayEnabled': {
         type: 'boolean',
         title: '节日触发',
         description: '每天查询中国法定节假日并产生由头；失败时使用固定公历节日。默认关闭。',
         'x-hot': true,
       },
-      'worlds.companion.mediaAutoCaptionEnabled': {
-        type: 'boolean',
-        title: '导入图片时自动描述',
-        description: '开启后，图片导入时可调用本机的图片描述程序，先写一句初始含义，之后仍可用 qq_media_note 人工纠正。默认关闭。',
-        'x-hot': true,
-      },
-      'worlds.companion.mediaCaptionBaseUrl': {
-        type: 'string',
-        title: '本地视觉接口地址',
-        description: '兼容 OpenAI 的本地视觉服务地址，默认 http://127.0.0.1:8081/v1。模型必须支持图片输入；纯文字模型会跳过自动描述。',
-      },
-      'worlds.companion.mediaCaptionModel': {
-        type: 'string',
-        title: '本地视觉模型',
-        description: '视觉模型 ID；留空时自动从 /v1/models 里找支持图片输入的模型。',
-      },
-      'worlds.companion.preferLocalMediaVision': {
-        type: 'boolean',
-        title: 'QQ 表情包和图片优先使用本地视觉模型',
-        description: '开启后，先用本地视觉生成简短描述，成功时只把文字交给主模型，可减少图片 token 消耗。速度和识别效果取决于电脑配置和模型能力。识别失败时按原方式给主模型看图。',
-        'x-hot': true,
-      },
-      'worlds.companion.mediaCaptionCommand': {
-        type: 'string',
-        title: '本地图片描述程序',
-        description: '本机可执行文件路径；导入图片时会以图片路径作为最后一个参数调用它，取 stdout 第一行作为含义。留空则只导入、不自动描述。',
-      },
-      'worlds.companion.heartbeatEnabled': {
+      'worlds.chaomuwen-xishuwen.heartbeatEnabled': {
         type: 'boolean',
         title: '低优先心跳（试验）',
         description: '在现有由头系统之外，闲置很久时按很低概率自己醒来看看；默认关闭，只作为补充，不会替代原有的主动开口理由。',
         'x-hot': true,
       },
-      'worlds.companion.heartbeatMinIdleMinutes': {
+      'worlds.chaomuwen-xishuwen.heartbeatMinIdleMinutes': {
         type: 'number',
         title: '心跳前最少闲置（分钟）',
         description: '距离用户最后一条消息至少这么久才考虑低优先心跳；默认 120 分钟。',
@@ -723,7 +658,7 @@ export const COMPANION_CONFIG_GROUP: CompanionConfigGroup = {
         maximum: 1440,
         step: 10,
       },
-      'worlds.companion.heartbeatChancePercent': {
+      'worlds.chaomuwen-xishuwen.heartbeatChancePercent': {
         type: 'number',
         title: '心跳触发概率（%）',
         description: '满足闲置条件后，每个检查周期触发的概率；默认 8%，只做低频补充。',
@@ -731,14 +666,14 @@ export const COMPANION_CONFIG_GROUP: CompanionConfigGroup = {
         maximum: 50,
         step: 1,
       },
-      'worlds.companion.cognitionMode': {
+      'worlds.chaomuwen-xishuwen.cognitionMode': {
         type: 'string',
         title: '背景念头 → 意图',
         description: '实验性背景念头；记录模式只观察，行动模式会按念头写日记或休息，行为尚不稳定。',
         enum: ['off', 'shadow', 'act'],
         'x-hot': true,
       },
-      'worlds.companion.cognitionIntervalMin': {
+      'worlds.chaomuwen-xishuwen.cognitionIntervalMin': {
         type: 'number',
         title: '念头间隔（分钟）',
         description: '两次背景念头之间的最短间隔，默认 10 分钟。',
@@ -746,25 +681,25 @@ export const COMPANION_CONFIG_GROUP: CompanionConfigGroup = {
         maximum: 60,
         'x-hot': true,
       },
-      'worlds.companion.cognitionContactMode': {
+      'worlds.chaomuwen-xishuwen.cognitionContactMode': {
         type: 'string',
         title: '意图联系',
         description: '实验性意图联系；hold 只保留想法，send 才会经过免打扰、额度和未回应检查后发送。',
         enum: ['hold', 'send'],
         'x-hot': true,
       },
-      'worlds.companion.webSearchEnabled': {
+      'worlds.chaomuwen-xishuwen.webSearchEnabled': {
         type: 'boolean',
         title: '按需联网',
         description: '允许角色在需要最新信息、或自己确实拿不准时联网查一次；日常闲聊不查。默认开启。',
         'x-hot': true,
       },
-      'worlds.companion.webSearchModel': {
+      'worlds.chaomuwen-xishuwen.webSearchModel': {
         type: 'string',
         title: '联网问答模型',
         description: '用于服务端联网搜索并综合回答的 DeepSeek 模型，默认 deepseek-flash。',
       },
-      'worlds.companion.webSearchMaxSearches': {
+      'worlds.chaomuwen-xishuwen.webSearchMaxSearches': {
         type: 'number',
         title: '单次最多搜索次数',
         description: '一次问题最多让服务端搜几次，越多越慢、越贵；默认 3 次。',
@@ -772,7 +707,7 @@ export const COMPANION_CONFIG_GROUP: CompanionConfigGroup = {
         maximum: 10,
         step: 1,
       },
-      'worlds.companion.webSearchMaxTokens': {
+      'worlds.chaomuwen-xishuwen.webSearchMaxTokens': {
         type: 'number',
         title: '联网回答长度上限',
         description: '联网回答最多生成多少 token；默认 800，足够用一两段话说完。',
@@ -780,7 +715,7 @@ export const COMPANION_CONFIG_GROUP: CompanionConfigGroup = {
         maximum: 4000,
         step: 100,
       },
-      'worlds.companion.styleNote': {
+      'worlds.chaomuwen-xishuwen.styleNote': {
         type: 'string',
         title: '风格补充',
         description: '追加到角色环境提示词末尾的写作风格、称呼和忌讳；留空不追加。',
@@ -789,10 +724,10 @@ export const COMPANION_CONFIG_GROUP: CompanionConfigGroup = {
   },
 };
 
-/** 分类后的设置页表单：记忆 / QQ / B站 / 试验性功能。 */
+/** 分类后的设置页表单。 */
 const FLAT_PROPERTIES = COMPANION_CONFIG_GROUP.schema.properties;
 const property = (name: string): [string, Record<string, unknown>] => {
-  const path = `worlds.companion.${name}`;
+  const path = `worlds.chaomuwen-xishuwen.${name}`;
   const value = FLAT_PROPERTIES[path];
   if (!value) throw new Error(`配置项不存在：${path}`);
   return [path, value];
@@ -800,33 +735,36 @@ const property = (name: string): [string, Record<string, unknown>] => {
 const pick = (names: string[]): Record<string, Record<string, unknown>> => Object.fromEntries(names.map(property));
 
 const MEMORY_KEYS = [
-  'displayName',
+  'displayName', 'lifeEngineEnabled', 'lifePlanTime', 'lifeReminderPreset', 'lifeFreeSlots', 'lifeFreeBusyCall', 'lifeSegmentNotifyMode',
+  'lifeJournalReminderEnabled', 'lifeJournalReminderTime', 'lifeJournalReminderPrompt', 'lifeJournalMaxChars', 'lifeJournalContextChars',
+  'idleActivitiesEnabled',
   'proactiveEnabled', 'proactiveDailyCap', 'proactiveDecision', 'proactiveClinginess',
   'idleGateMin', 'quietStart', 'quietEnd', 'sleepStart', 'sleepEnd',
-  'agendaEnabled', 'energyDecayPerHour', 'journalInPrompt', 'idleActivitiesEnabled',
+  'agendaEnabled', 'energyDecayPerHour', 'journalInPrompt',
   'memoryEnabled', 'memoryCapture', 'memoryRetentionDays', 'memoryNotesInPrompt',
+  'selfBeliefsInPrompt', 'recentMemoryInPrompt',
+  'memoryAutoRecallEnabled', 'memorySnippetChars',
   'userModelInPrompt', 'workingMemoryInPrompt', 'emotionEchoEnabled',
   'musingEnabled', 'musingIdleHours', 'musingDailyCap',
-  'mergeEnabled', 'mergeSimilarity', 'mindLogLevel',
+  'mergeEnabled', 'mergeMode', 'mergeSimilarity', 'mindLogLevel',
   'weatherEnabled', 'weatherCity', 'holidayEnabled',
   'gitmemWorkspace', 'gitmemReadThrough', 'styleNote', 'screenEnabled', 'screenProbeAfterMinutes', 'screenProbeSalience', 'screenProbeIdleLimitSeconds',
   'webSearchEnabled', 'webSearchModel', 'webSearchMaxSearches', 'webSearchMaxTokens',
 ];
-const QQ_KEYS = ['qqChannelEnabled', 'qqTranscribeVoice', 'idleQzoneEnabled'];
-const BILI_KEYS = [
-  'biliChannelEnabled', 'biliCookieFile', 'biliInboxPushEnabled', 'biliInboxPollMinutes',
-  'biliBrowserPath', 'biliReplyEnabled', 'biliInteractEnabled', 'biliOwnerUid', 'biliDailyComments',
-  'biliSpeechTranscription', 'biliBurnedSubtitleOcr', 'biliSelfWatchEnabled', 'biliSelfWatchEveryMinutes', 'biliSelfWatchTopics',
-  'biliSelfWatchTextDailyLimit', 'biliSelfWatchFramesDailyLimit', 'biliSelfWatchFramesCount',
-  'biliSelfWatchMinMinutes', 'biliMaxVideoMinutes',
-  'biliTogetherLookahead', 'biliLookaheadSec', 'biliCaptureIntervalSec', 'biliObserveIntervalSec', 'biliObserveCells',
+const BUILTIN_KEYS = [
+  'builtinWardrobeEnabled',
+  'builtinImggenEnabled',
+  'wardrobeListIncludeTags',
+  'wardrobeListIncludeSeasonsOccasions',
+  'wardrobeListIncludeDesc',
+  'wardrobeListLimit',
 ];
-const EXPERIMENTAL_KEYS = ['cognitionMode', 'cognitionIntervalMin', 'cognitionContactMode', 'mediaAutoCaptionEnabled', 'mediaCaptionCommand', 'mediaCaptionBaseUrl', 'mediaCaptionModel', 'preferLocalMediaVision', 'heartbeatEnabled', 'heartbeatMinIdleMinutes', 'heartbeatChancePercent'];
+const EXPERIMENTAL_KEYS = ['cognitionMode', 'cognitionIntervalMin', 'cognitionContactMode', 'heartbeatEnabled', 'heartbeatMinIdleMinutes', 'heartbeatChancePercent'];
 
 export const COMPANION_CONFIG_GROUPS: CompanionConfigGroup[] = [
   {
-    id: 'world:companion:memory',
-    owner: 'world:companion',
+    id: 'world:chaomuwen-xishuwen:memory',
+    owner: 'world:chaomuwen-xishuwen',
     schema: {
       type: 'object',
       title: '记忆',
@@ -835,28 +773,18 @@ export const COMPANION_CONFIG_GROUPS: CompanionConfigGroup[] = [
     },
   },
   {
-    id: 'world:companion:qq',
-    owner: 'world:companion',
+    id: 'world:chaomuwen-xishuwen:builtins',
+    owner: 'world:chaomuwen-xishuwen',
     schema: {
       type: 'object',
-      title: 'QQ',
-      description: '可选的原生 OneBot 通道；关闭时不连接、不显示面板，也不注册通道工具。',
-      properties: pick(QQ_KEYS),
+      title: '内置能力',
+      description: '按需启用的内置工坊模块（默认关闭；启用后才在工作台面板显示并向模型开放对应工具）。',
+      properties: pick(BUILTIN_KEYS),
     },
   },
   {
-    id: 'world:companion:bili',
-    owner: 'world:companion',
-    schema: {
-      type: 'object',
-      title: 'B站',
-      description: '可选的 B站 通道、通知、账号动作、自己看与一起看观察。',
-      properties: pick(BILI_KEYS),
-    },
-  },
-  {
-    id: 'world:companion:experimental',
-    owner: 'world:companion',
+    id: 'world:chaomuwen-xishuwen:experimental',
+    owner: 'world:chaomuwen-xishuwen',
     schema: {
       type: 'object',
       title: '试验性功能',

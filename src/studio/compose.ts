@@ -1,0 +1,502 @@
+/**
+ * 云端提示词拼接与参考图纪律规划：
+ * - 自动联动共享素材库（人物 / 服饰 / 场景 / 道具）与内置衣柜「此刻穿着」；
+ * - 按 人物 > 服饰 > 场景 > 道具 顺序分配参考图编号，并明确每张图只取哪部分特征，防姿势复读。
+ */
+import { findStudioEntry, resolveStudioImagePath } from './library.ts';
+import { findPresetItem } from './presets.ts';
+import { COMFY_ARCH_PRESETS, mergeComfyLoras, mergeTriggerWords, normalizeComfyArch } from './comfy-workflow.ts';
+import type { ComfyArchKind, ComfyLoraItem, ComfyPromptMode, StudioPresets, StudioProfile } from './imggen-types.ts';
+import type { StudioLibraryCategory, StudioLibraryEntry, StudioLibrarySnapshot } from './types.ts';
+
+const CATEGORY_ROLE: Record<StudioLibraryCategory, string> = {
+  characters: '只用来确定人物长相：脸型五官、发型发色、瞳色、体型比例与标志性特征；参考图里的姿势、表情、视角和背景都不要照搬。',
+  outfits: '只参考服装款式设计（剪裁、配色、材质、配饰细节），穿在人物身上并随动作自然起褶变形。',
+  scenes: '只参考空间布局、陈设风格与主色调；镜头角度和取景按文字描述重新安排。',
+  props: '只参考道具造型、材质与配色，大小和摆放按画面需要自然调整。',
+};
+
+const CATEGORY_NOTE_LABEL: Record<StudioLibraryCategory, string> = {
+  characters: '人物',
+  outfits: '服饰',
+  scenes: '场景',
+  props: '道具',
+};
+
+const REF_PRIORITY: Record<StudioLibraryCategory, number> = {
+  characters: 0,
+  outfits: 1,
+  scenes: 2,
+  props: 3,
+};
+
+export interface StudioRefPlan {
+  path: string;
+  category: StudioLibraryCategory;
+  entryId: string;
+  name: string;
+  note: string;
+}
+
+export interface ComposeDrawInput {
+  dataDir: string;
+  library: StudioLibrarySnapshot;
+  presets: StudioPresets;
+  prompt: string;
+  characters?: string[];
+  outfits?: string[];
+  scene?: string;
+  props?: string[];
+  situation?: string;
+  expression?: string;
+  pose?: string;
+  shot?: string;
+  light?: string;
+  /** 内置衣柜此刻正穿的服饰名（当未显式指定 outfits 且 autoWearFromWardrobe 开启时优先沿用）。 */
+  currentWardrobeOutfit?: string;
+  maxRefs: number;
+  redrawDiscipline?: boolean;
+}
+
+export interface ComposeDrawResult {
+  prompt: string;
+  refs: StudioRefPlan[];
+  usedCharacters: string[];
+  usedOutfits: string[];
+  usedScene: string;
+  usedProps: string[];
+  keywords: Record<string, string>;
+  outfitNote: string;
+  missing: string[];
+  noImage: string[];
+}
+
+function resolveEntries(
+  lib: StudioLibrarySnapshot,
+  names: readonly string[] | undefined,
+  category: StudioLibraryCategory,
+  missing: string[],
+): StudioLibraryEntry[] {
+  const out: StudioLibraryEntry[] = [];
+  const seen = new Set<string>();
+  for (const raw of names ?? []) {
+    const q = String(raw ?? '').trim();
+    if (!q) continue;
+    const hit = findStudioEntry(lib, q, category);
+    if (!hit) {
+      missing.push(`${CATEGORY_NOTE_LABEL[category]}「${q}」`);
+      continue;
+    }
+    if (seen.has(hit.id)) continue;
+    seen.add(hit.id);
+    out.push(hit);
+  }
+  return out;
+}
+
+export function composeCloudDrawPrompt(input: ComposeDrawInput): ComposeDrawResult {
+  const { library, presets } = input;
+  const missing: string[] = [];
+  const keywords: Record<string, string> = {};
+
+  const sitRaw = String(input.situation ?? '').trim();
+  const sitPreset = findPresetItem(presets.situations, sitRaw);
+  const exprRaw = String(input.expression ?? '').trim();
+  const exprPreset = findPresetItem(presets.expressions, exprRaw);
+  const poseRaw = String(input.pose ?? '').trim();
+  const posePreset = findPresetItem(presets.poses, poseRaw);
+  const shotRaw = String(input.shot ?? '').trim();
+  const shotPreset = findPresetItem(presets.shots, shotRaw);
+  const lightRaw = String(input.light ?? '').trim();
+  const lightPreset = findPresetItem(presets.lights, lightRaw)
+    ?? (sitPreset?.light ? findPresetItem(presets.lights, sitPreset.light) : null);
+
+  // 1. 解析人物、场景、道具条目
+  const charEntries = resolveEntries(library, input.characters, 'characters', missing);
+  const explicitScene = String(input.scene ?? '').trim();
+  const sceneEntries = explicitScene
+    ? resolveEntries(library, [explicitScene], 'scenes', missing)
+    : sitPreset?.scene
+      ? resolveEntries(library, [sitPreset.scene], 'scenes', [])
+      : [];
+  const propEntries = resolveEntries(library, input.props, 'props', missing);
+
+  // 2. 解析服饰：显式指定 > 衣柜此刻穿着 > 人物情境穿搭 > 情境默认 > 场景默认 > 人物默认
+  let outfitEntries = resolveEntries(library, input.outfits, 'outfits', missing);
+  let outfitNote = '';
+
+  const tryPickOutfit = (name: string | undefined, reason: string): boolean => {
+    const q = String(name ?? '').trim();
+    if (!q) return false;
+    const hit = findStudioEntry(library, q, 'outfits');
+    if (hit) {
+      outfitEntries = [hit];
+      outfitNote = `按${reason}自动选用「${hit.name}」`;
+      return true;
+    }
+    outfitNote = `按${reason}参考文字穿搭「${q}」`;
+    return true;
+  };
+
+  if (outfitEntries.length === 0) {
+    const mainChar = charEntries[0];
+    const mainScene = sceneEntries[0];
+    const picked =
+      tryPickOutfit(input.currentWardrobeOutfit, '衣柜此刻穿着')
+      || (mainChar && sitPreset
+        ? tryPickOutfit(
+            mainChar.outfitByContext[sitPreset.name] ?? mainChar.outfitByContext[sitPreset.id],
+            '人物情境穿搭',
+          )
+        : false)
+      || (mainChar && sitRaw ? tryPickOutfit(mainChar.outfitByContext[sitRaw], '人物情境穿搭') : false)
+      || tryPickOutfit(sitPreset?.outfit, '情境默认')
+      || tryPickOutfit(mainScene?.defaultOutfit, '场景默认')
+      || tryPickOutfit(mainChar?.defaultOutfit, '人物默认');
+    void picked;
+  }
+
+  // 3. 排序收集参考图封面（人物 > 服饰 > 场景 > 道具）
+  const allEntries: StudioLibraryEntry[] = [
+    ...charEntries,
+    ...outfitEntries,
+    ...sceneEntries,
+    ...propEntries,
+  ].sort((a, b) => REF_PRIORITY[a.category] - REF_PRIORITY[b.category]);
+
+  const noImage = allEntries.filter((e) => e.images.length === 0).map((e) => e.name);
+  const cap = Math.max(0, Math.min(12, Math.round(input.maxRefs)));
+  const refs: StudioRefPlan[] = [];
+
+  for (const entry of allEntries) {
+    if (refs.length >= cap) break;
+    if (entry.images.length === 0) continue;
+    const fullPath = resolveStudioImagePath(input.dataDir, entry.category, entry.id);
+    if (!fullPath) continue;
+    refs.push({
+      path: fullPath,
+      category: entry.category,
+      entryId: entry.id,
+      name: entry.name,
+      note: `图${refs.length + 1}：${CATEGORY_NOTE_LABEL[entry.category]}「${entry.name}」——${CATEGORY_ROLE[entry.category]}`,
+    });
+  }
+
+  // 4. 组装结构化提示词
+  const lines: string[] = [];
+  lines.push(`【画面】${input.prompt.trim()}`);
+
+  if (sitPreset) {
+    keywords.situation = sitPreset.name;
+    lines.push(`【情境】${sitPreset.name}${sitPreset.desc ? `：${sitPreset.desc}` : ''}`);
+  } else if (sitRaw) {
+    keywords.situation = sitRaw;
+    lines.push(`【情境】${sitRaw}`);
+  }
+
+  if (exprPreset) {
+    keywords.expression = exprPreset.name;
+    lines.push(`【神态】${exprPreset.text || exprPreset.name}`);
+  } else if (exprRaw) {
+    keywords.expression = exprRaw;
+    lines.push(`【神态】${exprRaw}`);
+  }
+
+  if (posePreset) {
+    keywords.pose = posePreset.name;
+    lines.push(`【动作】${posePreset.text || posePreset.name}`);
+  } else if (poseRaw) {
+    keywords.pose = poseRaw;
+    lines.push(`【动作】${poseRaw}`);
+  }
+
+  if (shotPreset) {
+    keywords.shot = shotPreset.name;
+    lines.push(`【镜头】${shotPreset.text || shotPreset.name}`);
+  } else if (shotRaw) {
+    keywords.shot = shotRaw;
+    lines.push(`【镜头】${shotRaw}`);
+  }
+
+  if (lightPreset) {
+    keywords.light = lightPreset.name;
+    lines.push(`【光线氛围】${lightPreset.text || lightPreset.name}`);
+  } else if (lightRaw) {
+    keywords.light = lightRaw;
+    lines.push(`【光线氛围】${lightRaw}`);
+  }
+
+  const traits = charEntries.filter((c) => c.expressions).map((c) => `${c.name}：${c.expressions}`);
+  if (traits.length) lines.push(`【人物神态特点】${traits.join('；')}`);
+
+  const lookLines = [
+    ...charEntries.filter((c) => c.desc).map((c) => `${c.name}——${c.desc}`),
+    ...outfitEntries.filter((o) => o.desc).map((o) => `${o.name}——${o.desc}`),
+    ...sceneEntries.filter((s) => s.desc).map((s) => `${s.name}——${s.desc}`),
+    ...propEntries.filter((p) => p.desc).map((p) => `${p.name}——${p.desc}`),
+  ];
+  if (lookLines.length) lines.push(`【外观与细节设定】${lookLines.join('；')}`);
+
+  if (outfitEntries.length > 0) {
+    lines.push(`【搭配服饰】${outfitEntries.map((o) => o.name).join('、')}`);
+  } else if (outfitNote) {
+    lines.push(`【搭配服饰】${outfitNote}`);
+  }
+
+  if (refs.length > 0) {
+    lines.push('');
+    lines.push('【参考图说明（按上传顺序编号）】');
+    for (const r of refs) lines.push(r.note);
+    lines.push('');
+    lines.push(
+      input.redrawDiscipline === false
+        ? '要求：尽量贴近参考图的长相、服装与氛围，同时按上面的文字描述组织画面。'
+        : '要求：画一张全新的画面。人物的长相、服装设计、场景风格严格参照参考图，但构图、视角、景别、姿势、动作与表情一律按上面的文字重新安排，不要照搬参考图里的站姿、表情或取景。',
+    );
+  }
+
+  return {
+    prompt: lines.join('\n'),
+    refs,
+    usedCharacters: charEntries.map((c) => c.name),
+    usedOutfits: outfitEntries.map((o) => o.name),
+    usedScene: sceneEntries[0]?.name ?? explicitScene,
+    usedProps: propEntries.map((p) => p.name),
+    keywords,
+    outfitNote,
+    missing,
+    noImage,
+  };
+}
+
+export interface ComposeLocalDrawInput extends ComposeDrawInput {
+  profile: StudioProfile;
+  /** 单次自由追加的 LoRA（画风/光影等），会与素材库绑定及档案默认 LoRA 自动合并。 */
+  extraLoras?: ComfyLoraItem[];
+  /** 单次追加或覆盖的负面提示词。 */
+  negative?: string;
+}
+
+export interface ComposeLocalDrawResult extends ComposeDrawResult {
+  arch: ComfyArchKind;
+  promptMode: ComfyPromptMode;
+  promptGuide: string;
+  triggers: string[];
+  negative: string;
+  loras: Array<{ file: string; strength: number; trigger: string }>;
+  loraNotes: string[];
+}
+
+/** 从素材库条目中按目标架构（含 all 通配）收集所有匹配的 LoRA 与纯触发词条目。 */
+function pickEntryBindingsForArch(entry: StudioLibraryEntry, arch: ComfyArchKind): ComfyLoraItem[] {
+  if (!entry.loras || typeof entry.loras !== 'object') return [];
+  const aliases: Record<ComfyArchKind, string[]> = {
+    illustrious: ['illustrious', 'wai_illustrious', 'wai', 'sdxl'],
+    anima: ['anima'],
+    krea2: ['krea2', 'krea'],
+    moss: ['moss', 'moss_image', 'moss-image'],
+    qwen: ['qwen', 'qwen_image', 'qwen-image', 'qwen21'],
+    custom: ['custom'],
+  };
+  const candidates = new Set([...(aliases[arch] ?? [arch]), 'all', '*']);
+  const out: ComfyLoraItem[] = [];
+  for (const [k, hit] of Object.entries(entry.loras)) {
+    if (!candidates.has(k.trim().toLowerCase()) || !hit) continue;
+    const file = String(hit.file ?? '').trim();
+    const trigger = String(hit.trigger ?? '').trim();
+    if (!file && !trigger) continue;
+    out.push({ file, strength: hit.strength, trigger: trigger || undefined });
+  }
+  return out;
+}
+
+/**
+ * 本地 ComfyUI 专属拼词与 LoRA 联动：
+ * - 不塞入云端长篇中文参考图纪律说明，避免干扰 SDXL / Anima / Krea2；
+ * - 自动按架构收集人物/服饰/场景/道具绑定的 LoRA 与触发词，并叠加档案常驻 LoRA 与单次自由 LoRA；
+ * - Qwen-Image 2.1（或开启参考图的自定义工作流）带参考图时自动生成 <image1> 对应说明。
+ */
+export function composeLocalDrawPrompt(input: ComposeLocalDrawInput): ComposeLocalDrawResult {
+  const { library, presets, profile } = input;
+  const arch = normalizeComfyArch(profile.comfyArch);
+  const archPreset = COMFY_ARCH_PRESETS[arch];
+  const missing: string[] = [];
+  const keywords: Record<string, string> = {};
+
+  const sitRaw = String(input.situation ?? '').trim();
+  const sitPreset = findPresetItem(presets.situations, sitRaw);
+  const exprRaw = String(input.expression ?? '').trim();
+  const exprPreset = findPresetItem(presets.expressions, exprRaw);
+  const poseRaw = String(input.pose ?? '').trim();
+  const posePreset = findPresetItem(presets.poses, poseRaw);
+  const shotRaw = String(input.shot ?? '').trim();
+  const shotPreset = findPresetItem(presets.shots, shotRaw);
+  const lightRaw = String(input.light ?? '').trim();
+  const lightPreset = findPresetItem(presets.lights, lightRaw)
+    ?? (sitPreset?.light ? findPresetItem(presets.lights, sitPreset.light) : null);
+
+  const charEntries = resolveEntries(library, input.characters, 'characters', missing);
+  const explicitScene = String(input.scene ?? '').trim();
+  const sceneEntries = explicitScene
+    ? resolveEntries(library, [explicitScene], 'scenes', missing)
+    : sitPreset?.scene
+      ? resolveEntries(library, [sitPreset.scene], 'scenes', [])
+      : [];
+  const propEntries = resolveEntries(library, input.props, 'props', missing);
+
+  let outfitEntries = resolveEntries(library, input.outfits, 'outfits', missing);
+  let outfitNote = '';
+  const tryPickOutfit = (name: string | undefined, reason: string): boolean => {
+    const q = String(name ?? '').trim();
+    if (!q) return false;
+    const hit = findStudioEntry(library, q, 'outfits');
+    if (hit) {
+      outfitEntries = [hit];
+      outfitNote = `按${reason}自动选用「${hit.name}」`;
+      return true;
+    }
+    outfitNote = `按${reason}参考文字穿搭「${q}」`;
+    return true;
+  };
+  if (outfitEntries.length === 0) {
+    const mainChar = charEntries[0];
+    const mainScene = sceneEntries[0];
+    void (
+      tryPickOutfit(input.currentWardrobeOutfit, '衣柜此刻穿着')
+      || (mainChar && sitPreset
+        ? tryPickOutfit(mainChar.outfitByContext[sitPreset.name] ?? mainChar.outfitByContext[sitPreset.id], '人物情境穿搭')
+        : false)
+      || (mainChar && sitRaw ? tryPickOutfit(mainChar.outfitByContext[sitRaw], '人物情境穿搭') : false)
+      || tryPickOutfit(sitPreset?.outfit, '情境默认')
+      || tryPickOutfit(mainScene?.defaultOutfit, '场景默认')
+      || tryPickOutfit(mainChar?.defaultOutfit, '人物默认')
+    );
+  }
+
+  const allEntries: StudioLibraryEntry[] = [
+    ...charEntries,
+    ...outfitEntries,
+    ...sceneEntries,
+    ...propEntries,
+  ].sort((a, b) => REF_PRIORITY[a.category] - REF_PRIORITY[b.category]);
+
+  // 1. 收集三层 LoRA（素材库自动绑定 + 档案常驻默认 + 单次自由叠加）与纯激活词（如原装服装触发词）
+  const entryLoras: ComfyLoraItem[] = [];
+  const standaloneTriggers: string[] = [];
+  for (const e of allEntries) {
+    const hits = pickEntryBindingsForArch(e, arch);
+    for (const hit of hits) {
+      if (hit.file) entryLoras.push(hit);
+      else if (hit.trigger) standaloneTriggers.push(hit.trigger);
+    }
+  }
+  const loraNotes: string[] = [];
+  const loras = mergeComfyLoras(
+    [entryLoras, profile.comfyDefaultLoras ?? [], input.extraLoras ?? []],
+    arch,
+    loraNotes,
+  );
+  const triggers = mergeTriggerWords(...loras.map((l) => l.trigger), ...standaloneTriggers);
+  const promptMode: ComfyPromptMode = profile.comfyPromptMode ?? archPreset.defaultPromptMode;
+  const promptGuide = (profile.comfyPromptGuide || '').trim() || archPreset.defaultPromptGuide;
+
+  // 2. 收集参考图（对 Qwen-Image 2.1 或显式开启 comfyUseRefs 的自定义工作流生效）
+  const allowRefs = profile.comfyUseRefs ?? archPreset.supportsRefImages;
+  const noImage = allowRefs ? allEntries.filter((e) => e.images.length === 0).map((e) => e.name) : [];
+  const cap = allowRefs ? Math.max(0, Math.min(10, Math.round(input.maxRefs || 4))) : 0;
+  const refs: StudioRefPlan[] = [];
+  if (cap > 0) {
+    for (const entry of allEntries) {
+      if (refs.length >= cap) break;
+      if (entry.images.length === 0) continue;
+      const fullPath = resolveStudioImagePath(input.dataDir, entry.category, entry.id);
+      if (!fullPath) continue;
+      refs.push({
+        path: fullPath,
+        category: entry.category,
+        entryId: entry.id,
+        name: entry.name,
+        note: `<image${refs.length + 1}>: ${CATEGORY_NOTE_LABEL[entry.category]}「${entry.name}」`,
+      });
+    }
+  }
+
+  // 3. 拼装本地正向提示词（触发词 + 档案前缀 + 核心画面 + 可选词表 + append_desc 模式下才附带素材描述）
+  const parts: string[] = [];
+  if (triggers.length > 0) parts.push(triggers.join(', '));
+
+  const prefix = String(profile.comfyPositivePrefix ?? '').trim();
+  if (prefix) parts.push(prefix);
+
+  const corePrompt = input.prompt.trim();
+  parts.push(corePrompt);
+
+  // 自由直写模式下，若正文已是纯英文（不含中文），仅把中文词表记入相册标签，不硬拼进英文提示词以免中英混杂
+  const hasCjk = (s: string) => /[\u4e00-\u9fff]/.test(s);
+  const skipChinesePresetText = promptMode === 'direct' && Boolean(corePrompt) && !hasCjk(corePrompt);
+  const pushKeyword = (key: string, label: string, text: string) => {
+    keywords[key] = label;
+    if (skipChinesePresetText && hasCjk(text)) return;
+    parts.push(text);
+  };
+
+  if (sitPreset) {
+    pushKeyword('situation', sitPreset.name, sitPreset.desc || sitPreset.name);
+  } else if (sitRaw) {
+    pushKeyword('situation', sitRaw, sitRaw);
+  }
+  if (exprPreset) {
+    pushKeyword('expression', exprPreset.name, exprPreset.text || exprPreset.name);
+  } else if (exprRaw) {
+    pushKeyword('expression', exprRaw, exprRaw);
+  }
+  if (posePreset) {
+    pushKeyword('pose', posePreset.name, posePreset.text || posePreset.name);
+  } else if (poseRaw) {
+    pushKeyword('pose', poseRaw, poseRaw);
+  }
+  if (shotPreset) {
+    pushKeyword('shot', shotPreset.name, shotPreset.text || shotPreset.name);
+  } else if (shotRaw) {
+    pushKeyword('shot', shotRaw, shotRaw);
+  }
+  if (lightPreset) {
+    pushKeyword('light', lightPreset.name, lightPreset.text || lightPreset.name);
+  } else if (lightRaw) {
+    pushKeyword('light', lightRaw, lightRaw);
+  }
+
+  if (promptMode === 'append_desc') {
+    const descParts = allEntries.map((e) => e.desc.trim()).filter(Boolean);
+    if (descParts.length > 0) parts.push(descParts.join(', '));
+  }
+
+  if (refs.length > 0 && arch === 'qwen') {
+    const refHints = refs.map((r) => r.note).join('；');
+    parts.push(`Reference mapping (${refHints}): preserve character identity and outfit design from the reference images while composing a brand-new pose, expression, and camera angle as described.`);
+  }
+
+  const baseNeg = String(profile.comfyNegative ?? archPreset.defaultNegative).trim();
+  const extraNeg = String(input.negative ?? '').trim();
+  const negative = [baseNeg, extraNeg].filter(Boolean).join(', ');
+
+  return {
+    arch,
+    promptMode,
+    promptGuide,
+    triggers,
+    prompt: parts.filter(Boolean).join(', '),
+    negative,
+    loras,
+    loraNotes,
+    refs,
+    usedCharacters: charEntries.map((c) => c.name),
+    usedOutfits: outfitEntries.map((o) => o.name),
+    usedScene: sceneEntries[0]?.name ?? explicitScene,
+    usedProps: propEntries.map((p) => p.name),
+    keywords,
+    outfitNote,
+    missing,
+    noImage,
+  };
+}

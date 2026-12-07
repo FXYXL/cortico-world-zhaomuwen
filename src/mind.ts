@@ -13,7 +13,8 @@ export interface MindEvent {
   refs?: Record<string, string | number>;
 }
 
-const SUMMARY_MAX = 200;
+// 记忆正文本身最多 600 字；留出“已记住/更新”等前缀，避免日志记录阶段再次截短。
+const SUMMARY_MAX = 800;
 
 export class MindLog {
   private readonly file: string;

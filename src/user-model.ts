@@ -118,13 +118,27 @@ function pickPerson(records: readonly MemoryRecord[]): MemoryRecord | undefined 
 }
 
 function identityItem(record: MemoryRecord, now: Date): UserModelItem | null {
-  const text = String(record.text ?? '');
-  const role = text.split(/[（(：:]/)[0]?.trim().slice(0, 12) || '重要的人';
+  const text = String(record.text ?? '').trim();
+  const hasStructuredColon = /[（(：:]/.test(text);
   const relation = record.details?.relationLabel ? String(record.details.relationLabel).slice(0, 12) : '';
   const nameMatch = /称呼[:：]\s*([^；;\n]+)/.exec(text);
   const name = nameMatch?.[1]?.split(/[\/、]/)[0]?.trim().slice(0, 12);
   const birthday = /生日[:：]?\s*([0-9]{1,2}\s*[-月/]\s*[0-9]{1,2}\s*日?)/.exec(text)?.[1]?.replace(/\s+/g, '');
 
+  // 若是自然流畅的长句描述（未带「角色：xxx」结构前缀），直接提炼完整印象，避免硬截出半截词
+  if (!hasStructuredColon && !relation && !name && !birthday && text.length > 12) {
+    return {
+      key: 'identity',
+      kind: 'fact',
+      text: oneLine(text, 96),
+      confidence: 0.9,
+      evidenceRefs: [record.id],
+      source: 'stated',
+      updatedAt: now.toISOString(),
+    };
+  }
+
+  const role = text.split(/[（(：:]/)[0]?.trim().slice(0, 12) || '重要的人';
   const parts = [`他是${role}`];
   if (relation && relation !== role) parts.push(`关系「${relation}」`);
   if (name) parts.push(`我称呼他「${name}」`);

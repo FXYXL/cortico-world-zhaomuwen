@@ -29,7 +29,7 @@ const host = {
 
 const cfg = { ...defaults(), enabled: true };
 const ctx = {
-  id: 'companion',
+  id: 'chaomuwen-xishuwen',
   cfg,
   timezone: 'Asia/Shanghai',
   botName: 'coo',

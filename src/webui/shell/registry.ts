@@ -1,0 +1,127 @@
+/**
+ * 工作台功能模块注册表。
+ * 新增自定义功能（日程安排、日历、待办、生图工坊等）时，
+ * 只需在此处追加模块条目即可自动接入左侧导航、主题与错误边界。
+ */
+import {
+  BookOpen,
+  Brain,
+  CalendarClock,
+  CalendarDays,
+  Camera,
+  CheckSquare,
+  Heart,
+  Shirt,
+  Sparkles,
+  Sun,
+} from 'lucide-react';
+import { BondView } from '../features/bond/BondView';
+import { CalendarView } from '../features/calendar/CalendarView';
+import { JournalView } from '../features/journal/JournalView';
+import { MemoryView } from '../features/memory/MemoryView';
+import { MindView } from '../features/mind/MindView';
+import { NowView } from '../features/now/NowView';
+import { ScheduleView } from '../features/schedule/ScheduleView';
+import { ImggenView } from '../features/studio/ImggenView';
+import { WardrobeView } from '../features/studio/WardrobeView';
+import { TodoView } from '../features/todo/TodoView';
+import type { WorkspaceModule } from './types';
+
+export const WORKSPACE_MODULES: readonly WorkspaceModule[] = [
+  {
+    id: 'now',
+    title: '此刻',
+    subtitle: '生活节律、状态读数与今日简况',
+    group: 'daily',
+    icon: Sun,
+    layout: 'wide',
+    Component: NowView,
+  },
+  {
+    id: 'schedule',
+    title: '日程',
+    subtitle: '24h 连续分段计划、动态日型权重与能力工具口子',
+    group: 'daily',
+    icon: CalendarClock,
+    layout: 'wide',
+    Component: ScheduleView,
+  },
+  {
+    id: 'calendar',
+    title: '日历',
+    subtitle: '聚合日程、实录、记忆情绪、手记与纪念日的时光月历',
+    group: 'daily',
+    icon: CalendarDays,
+    layout: 'canvas',
+    Component: CalendarView,
+  },
+  {
+    id: 'todo',
+    title: '待办',
+    subtitle: '共同约定（记忆联动）、跨天小事与个人待办',
+    group: 'daily',
+    icon: CheckSquare,
+    layout: 'reading',
+    badge: (d) => (d?.relationship?.promises ? d.relationship.promises : null),
+    Component: TodoView,
+  },
+  {
+    id: 'journal',
+    title: '生活手记',
+    subtitle: '她写下的日常片段与随笔',
+    group: 'daily',
+    icon: BookOpen,
+    layout: 'reading',
+    badge: (d) => (d?.journal?.length ? d.journal.length : null),
+    Component: JournalView,
+  },
+  {
+    id: 'memory',
+    title: '记忆库',
+    subtitle: '完整记忆、观察视角、时间轴与关系脉络',
+    group: 'memory',
+    icon: Sparkles,
+    layout: 'wide',
+    badge: (d) => (d?.memory?.records ? d.memory.records : null),
+    Component: MemoryView,
+  },
+  {
+    id: 'mind',
+    title: '心理轨迹',
+    subtitle: '主动决策、念头筛选与记忆写入记录',
+    group: 'memory',
+    icon: Brain,
+    layout: 'reading',
+    Component: MindView,
+  },
+  {
+    id: 'bond',
+    title: '关系与画像',
+    subtitle: '亲密度、用户模型依据与人物信念表',
+    group: 'memory',
+    icon: Heart,
+    layout: 'wide',
+    badge: (d) => (d?.relationship?.promises ? d.relationship.promises : null),
+    Component: BondView,
+  },
+  {
+    id: 'wardrobe',
+    title: '衣柜与素材',
+    subtitle: '服饰穿搭、人物人设卡、场景与道具共享参考库',
+    group: 'studio',
+    icon: Shirt,
+    layout: 'wide',
+    enabled: (d) => d?.builtins?.wardrobe === true,
+    Component: WardrobeView,
+  },
+  {
+    id: 'imggen',
+    title: '生图工坊',
+    subtitle: '云端多协议生图、关键词填词、历史相册与可选 QQ 发送',
+    group: 'studio',
+    icon: Camera,
+    layout: 'wide',
+    enabled: (d) => d?.builtins?.imggen === true,
+    Component: ImggenView,
+  },
+];

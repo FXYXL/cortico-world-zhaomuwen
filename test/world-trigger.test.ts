@@ -9,7 +9,7 @@ import { create, defaults } from '../src/index.ts';
 function world(overrides: Record<string, unknown> = {}) {
   const dataDir = mkdtempSync(join(tmpdir(), 'companion-trigger-'));
   return create({
-    id: 'companion',
+    id: 'chaomuwen-xishuwen',
     cfg: { ...defaults(), enabled: true, proactiveEnabled: true, ...overrides },
     timezone: 'Asia/Shanghai',
     botName: 'coo',
@@ -147,27 +147,6 @@ test('utility：记忆由头绕过刚聊过成本', () => {
   );
   // 不绕过时 cost = 0.16 + 0.28，score ≈ 0.34；绕过只剩 0.16，score ≈ 0.62。
   assert.ok(result.score > 0.45, String(result.score));
-});
-
-test('onebot_call 的 send_* 算真正说出的内容', () => {
-  const w = world() as unknown as {
-    wakeTools: Array<{ id: string; name: string; args: string }>;
-    wakeToolSpeech: () => string[];
-  };
-  w.wakeTools = [
-    {
-      id: '1',
-      name: 'onebot_call',
-      args: JSON.stringify({
-        action: 'send_private_msg',
-        params: { message: [{ type: 'text', data: { text: '饭吃了没' } }, { type: 'image', data: { file: 'x.jpg' } }] },
-      }),
-    },
-    { id: '2', name: 'onebot_call', args: JSON.stringify({ action: 'send_group_msg', params: { message: '群里说一句' } }) },
-    { id: '3', name: 'onebot_call', args: JSON.stringify({ action: 'get_login_info', params: {} }) },
-    { id: '4', name: 'pet_say', args: JSON.stringify({ script: '喵' }) },
-  ];
-  assert.deepEqual(w.wakeToolSpeech(), ['饭吃了没', '群里说一句', '喵']);
 });
 
 test('用户模型有内容时替代人物摘要', () => {

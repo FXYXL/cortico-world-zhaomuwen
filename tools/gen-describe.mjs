@@ -15,8 +15,8 @@ const payload = {
   events: describe.events,
   prompts: [
     {
-      key: 'worlds.companion.envPrompt',
-      title: '我会永远陪着你 · 环境提示词',
+      key: 'worlds.chaomuwen-xishuwen.envPrompt',
+      title: '朝暮温-夕拾温 · 环境提示词',
       role: 'envPrompt',
       content: envPrompt,
     },

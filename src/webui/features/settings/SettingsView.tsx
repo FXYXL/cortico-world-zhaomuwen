@@ -1,0 +1,574 @@
+/**
+ * 朝暮温-夕拾温 · 配置中心面板（独立 settings 页签）。
+ * 与工作台共用温润杂志风设计令牌与浅/深色主题。
+ */
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  Blocks,
+  Brain,
+  FolderOpen,
+  FlaskConical,
+  Globe,
+  Monitor,
+  Moon,
+  RotateCcw,
+  Save,
+  Search,
+  Sliders,
+  Sparkles,
+  Sun,
+} from 'lucide-react';
+import { toErrorMessage } from '../../api/client';
+import type { SettingFieldItem, ThemeMode, WebUiPanelContext } from '../../api/types';
+import { useTheme } from '../../theme/useTheme';
+
+interface SectionDef {
+  id: string;
+  name: string;
+  icon: typeof Sliders;
+  keys: string[];
+  more?: string[];
+}
+
+const SECTIONS: SectionDef[] = [
+  {
+    id: 'quick',
+    name: '常用开关',
+    icon: Sparkles,
+    keys: ['displayName', 'lifeEngineEnabled', 'idleActivitiesEnabled', 'proactiveEnabled', 'memoryEnabled'],
+  },
+  {
+    id: 'life',
+    name: '生活与联系',
+    icon: Sun,
+    keys: ['displayName', 'lifeEngineEnabled', 'lifePlanTime', 'lifeReminderPreset', 'lifeFreeSlots', 'proactiveEnabled'],
+    more: [
+      'lifeSegmentNotifyMode', 'lifeFreeBusyCall', 'lifeJournalReminderEnabled', 'lifeJournalReminderTime',
+      'lifeJournalReminderPrompt', 'lifeJournalMaxChars', 'lifeJournalContextChars',
+      'idleActivitiesEnabled', 'proactiveDailyCap', 'quietStart', 'quietEnd',
+      'styleNote', 'agendaEnabled', 'sleepStart', 'sleepEnd', 'energyDecayPerHour',
+      'proactiveDecision', 'proactiveClinginess', 'idleGateMin',
+      'weatherEnabled', 'weatherCity', 'holidayEnabled',
+    ],
+  },
+  {
+    id: 'builtins',
+    name: '内置能力',
+    icon: Blocks,
+    keys: ['builtinWardrobeEnabled', 'builtinImggenEnabled'],
+    more: [
+      'wardrobeListIncludeTags',
+      'wardrobeListIncludeSeasonsOccasions',
+      'wardrobeListIncludeDesc',
+      'wardrobeListLimit',
+    ],
+  },
+  {
+    id: 'memory',
+    name: '记忆系统',
+    icon: Brain,
+    keys: ['memoryEnabled', 'memoryCapture', 'memoryAutoRecallEnabled', 'memoryNotesInPrompt', 'journalInPrompt'],
+    more: [
+      'selfBeliefsInPrompt', 'recentMemoryInPrompt', 'memorySnippetChars',
+      'userModelInPrompt', 'workingMemoryInPrompt', 'emotionEchoEnabled', 'memoryRetentionDays',
+      'musingEnabled', 'musingIdleHours', 'musingDailyCap',
+      'mergeEnabled', 'mergeMode', 'mergeSimilarity', 'mindLogLevel',
+      'gitmemWorkspace', 'gitmemReadThrough',
+    ],
+  },
+  {
+    id: 'media',
+    name: '感知与联网',
+    icon: Globe,
+    keys: ['screenEnabled', 'webSearchEnabled'],
+    more: [
+      'screenProbeAfterMinutes', 'screenProbeSalience', 'screenProbeIdleLimitSeconds',
+      'webSearchModel', 'webSearchMaxSearches', 'webSearchMaxTokens',
+    ],
+  },
+  {
+    id: 'lab',
+    name: '实验功能',
+    icon: FlaskConical,
+    keys: ['cognitionMode', 'heartbeatEnabled'],
+    more: [
+      'cognitionIntervalMin', 'cognitionContactMode',
+      'heartbeatMinIdleMinutes', 'heartbeatChancePercent',
+    ],
+  },
+];
+
+const ENUM_LABELS: Record<string, string> = {
+  off: '关闭',
+  summary: '摘要',
+  shadow: '只记录',
+  act: '允许行动',
+  hold: '只保留意图',
+  send: '允许联系',
+  quiet: '安静',
+  daily: '日常',
+  lively: '活跃',
+  flush: '到点立刻唤醒',
+  debounce: '搭车轻推',
+};
+
+const TIME_KEYS = new Set(['quietStart', 'quietEnd', 'sleepStart', 'sleepEnd', 'lifePlanTime']);
+
+const THEME_LABELS: Record<ThemeMode, string> = {
+  system: '跟随系统',
+  light: '浅色',
+  dark: '深色',
+};
+
+function validateField(field: SettingFieldItem, value: unknown): string {
+  const s = field.schema;
+  if (s.type === 'integer' || s.type === 'number') {
+    if (typeof value !== 'number' || !Number.isFinite(value)) return '请输入有效数字';
+    if (s.type === 'integer' && !Number.isInteger(value)) return '请输入整数';
+    if (s.minimum !== undefined && value < s.minimum) return `最小值为 ${s.minimum}`;
+    if (s.maximum !== undefined && value > s.maximum) return `最大值为 ${s.maximum}`;
+    const step = s.multipleOf || s.step;
+    if (step && Math.abs(value / step - Math.round(value / step)) > 1e-7) {
+      return `步长为 ${step}`;
+    }
+  }
+  if (TIME_KEYS.has(field.key) && !/^([01]\d|2[0-3]):[0-5]\d$/.test(String(value ?? ''))) {
+    return '请输入 HH:MM 格式时间';
+  }
+  return '';
+}
+
+interface SettingsViewProps {
+  ctx: WebUiPanelContext;
+}
+
+export function SettingsView({ ctx }: SettingsViewProps) {
+  const { mode, resolved, cycleMode } = useTheme(ctx.memo);
+  const [fields, setFields] = useState<Map<string, SettingFieldItem>>(new Map());
+  const [draft, setDraft] = useState<Map<string, unknown>>(new Map());
+  const [activeSectionId, setActiveSectionId] = useState<string>('quick');
+  const [query, setQuery] = useState<string>('');
+  const [loading, setLoading] = useState<boolean>(true);
+  const [saving, setSaving] = useState<boolean>(false);
+  const [statusMsg, setStatusMsg] = useState<string>('正在读取配置…');
+  const [statusBad, setStatusBad] = useState<boolean>(false);
+
+  const autoSaveTimerRef = useRef<number | null>(null);
+  const draftRef = useRef(draft);
+  draftRef.current = draft;
+
+  const load = useCallback(async () => {
+    setLoading(true);
+    setStatusBad(false);
+    setStatusMsg('正在读取配置…');
+    try {
+      const data = await ctx.invoke<SettingFieldItem[]>('fields');
+      if (ctx.signal.aborted) return;
+      const map = new Map<string, SettingFieldItem>();
+      for (const item of Array.isArray(data) ? data : []) {
+        map.set(item.key, item);
+      }
+      setFields(map);
+      setStatusMsg('当前设置已同步');
+    } catch (err) {
+      if (!ctx.signal.aborted) {
+        setStatusBad(true);
+        setStatusMsg(`读取失败：${toErrorMessage(err)}`);
+      }
+    } finally {
+      if (!ctx.signal.aborted) setLoading(false);
+    }
+  }, [ctx]);
+
+  useEffect(() => {
+    void load();
+    return () => {
+      if (autoSaveTimerRef.current !== null) {
+        window.clearTimeout(autoSaveTimerRef.current);
+      }
+    };
+  }, [load]);
+
+  useEffect(() => {
+    if (!ctx.guardLeave) return undefined;
+    const guard = ctx.guardLeave(() => (draftRef.current.size > 0 ? '还有未保存的配置修改，确定离开吗？' : null));
+    return () => guard.dispose();
+  }, [ctx]);
+
+  const persist = useCallback(
+    async (isAuto: boolean, targetDraft?: Map<string, unknown>) => {
+      const currentDraft = targetDraft ?? draftRef.current;
+      if (saving || currentDraft.size === 0) return;
+
+      const grouped = new Map<string, Record<string, unknown>>();
+      for (const [key, value] of currentDraft.entries()) {
+        const field = fields.get(key);
+        if (!field) continue;
+        const problem = validateField(field, value);
+        if (problem) {
+          setStatusBad(true);
+          setStatusMsg(`${field.schema.title} · ${problem}`);
+          return;
+        }
+        const bucket = grouped.get(field.group) ?? {};
+        bucket[field.path] = value;
+        grouped.set(field.group, bucket);
+      }
+
+      const payload = Array.from(grouped.entries()).map(([group, values]) => ({ group, values }));
+      setSaving(true);
+      setStatusBad(false);
+      setStatusMsg(isAuto ? '自动保存中…' : '正在保存修改…');
+
+      try {
+        await ctx.invoke('save', [payload]);
+        if (ctx.signal.aborted) return;
+        setFields((prev) => {
+          const next = new Map(prev);
+          for (const [key, val] of currentDraft.entries()) {
+            const old = next.get(key);
+            if (old) next.set(key, { ...old, value: val });
+          }
+          return next;
+        });
+        setDraft(new Map());
+        setStatusBad(false);
+        setStatusMsg('修改已保存');
+        await ctx.refresh?.();
+      } catch (err) {
+        if (!ctx.signal.aborted) {
+          setStatusBad(true);
+          setStatusMsg(`保存失败：${toErrorMessage(err)}`);
+        }
+      } finally {
+        if (!ctx.signal.aborted) setSaving(false);
+      }
+    },
+    [ctx, fields, saving],
+  );
+
+  const updateValue = (field: SettingFieldItem, nextValue: unknown) => {
+    const nextDraft = new Map(draftRef.current);
+    if (Object.is(nextValue, field.value)) {
+      nextDraft.delete(field.key);
+    } else {
+      nextDraft.set(field.key, nextValue);
+    }
+    setDraft(nextDraft);
+
+    const problem = validateField(field, nextValue);
+    if (problem) {
+      setStatusBad(true);
+      setStatusMsg(`${field.schema.title} · ${problem}`);
+    } else {
+      setStatusBad(false);
+      setStatusMsg(nextDraft.size > 0 ? `${nextDraft.size} 项待保存` : '当前设置已同步');
+    }
+
+    if (autoSaveTimerRef.current !== null) {
+      window.clearTimeout(autoSaveTimerRef.current);
+    }
+    if (!problem && nextDraft.size > 0) {
+      autoSaveTimerRef.current = window.setTimeout(() => {
+        void persist(true, nextDraft);
+      }, 750);
+    }
+  };
+
+  const categoryKeys = useCallback(
+    (section: SectionDef): string[] => {
+      const base = [...section.keys, ...(section.more ?? [])];
+      if (section.id === 'lab') {
+        const assigned = new Set(SECTIONS.flatMap((s) => [...s.keys, ...(s.more ?? [])]));
+        for (const key of fields.keys()) {
+          if (!assigned.has(key)) base.push(key);
+        }
+      }
+      return base.filter((k) => fields.has(k));
+    },
+    [fields],
+  );
+
+  const activeSection = useMemo(
+    () => SECTIONS.find((s) => s.id === activeSectionId) ?? SECTIONS[0],
+    [activeSectionId],
+  );
+
+  const searchResults = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    if (!q) return null;
+    const out: Array<{ section: SectionDef; keys: string[] }> = [];
+    for (const sec of SECTIONS.slice(1)) {
+      const matched = categoryKeys(sec).filter((k) => {
+        const f = fields.get(k);
+        if (!f) return false;
+        const text = `${sec.name} ${k} ${f.schema.title} ${f.schema.description || ''}`.toLowerCase();
+        return text.includes(q);
+      });
+      if (matched.length > 0) out.push({ section: sec, keys: matched });
+    }
+    return out;
+  }, [query, categoryKeys, fields]);
+
+  const renderRow = (field: SettingFieldItem) => {
+    const value = draft.has(field.key) ? draft.get(field.key) : field.value;
+    const s = field.schema;
+    const inputId = `cw-set-${field.key}`;
+    const isNumeric = s.type === 'number' || s.type === 'integer';
+    const isDirty = draft.has(field.key);
+
+    return (
+      <div key={field.key} className="cw-setting-row">
+        <div className="cw-setting-copy">
+          <label className="cw-setting-label" htmlFor={inputId}>
+            {s.title}
+            {isDirty && (
+              <span className="cw-pill tone-accent" style={{ marginLeft: 8 }}>
+                已修改
+              </span>
+            )}
+            {s['x-hot'] === false && (
+              <span className="cw-pill" style={{ marginLeft: 8 }}>
+                需重启生效
+              </span>
+            )}
+          </label>
+          {s.description && <div className="cw-setting-desc">{s.description}</div>}
+        </div>
+
+        <div className="cw-setting-control">
+          {s.enum ? (
+            <select
+              id={inputId}
+              value={String(value ?? '')}
+              onChange={(e) => updateValue(field, e.target.value)}
+            >
+              {Array.from(new Set([...s.enum, value].filter((v) => v !== null && v !== undefined))).map(
+                (opt) => (
+                  <option key={String(opt)} value={String(opt)}>
+                    {ENUM_LABELS[String(opt)] || String(opt)}
+                  </option>
+                ),
+              )}
+            </select>
+          ) : s.type === 'boolean' ? (
+            <input
+              id={inputId}
+              type="checkbox"
+              role="switch"
+              className="cw-switch"
+              checked={value === true}
+              onChange={(e) => updateValue(field, e.target.checked)}
+            />
+          ) : field.key === 'styleNote' ? (
+            <textarea
+              id={inputId}
+              value={String(value ?? '')}
+              onChange={(e) => updateValue(field, e.target.value)}
+            />
+          ) : (
+            <input
+              id={inputId}
+              className="cw-input"
+              type={isNumeric ? 'number' : TIME_KEYS.has(field.key) ? 'time' : 'text'}
+              min={isNumeric ? s.minimum : undefined}
+              max={isNumeric ? s.maximum : undefined}
+              step={isNumeric ? s.multipleOf || s.step || (s.type === 'integer' ? 1 : 'any') : undefined}
+              value={value === null || value === undefined ? '' : String(value)}
+              onChange={(e) => {
+                if (isNumeric) {
+                  updateValue(field, e.target.value === '' ? NaN : e.target.valueAsNumber);
+                } else {
+                  updateValue(field, e.target.value);
+                }
+              }}
+            />
+          )}
+
+          {s['x-suffix'] && (
+            <span style={{ fontSize: 12, color: 'var(--cw-ink-3)', whiteSpace: 'nowrap' }}>
+              {s['x-suffix']}
+            </span>
+          )}
+
+          {s['x-path'] && ctx.pickPath && (
+            <button
+              type="button"
+              className="cw-btn is-sm"
+              onClick={async () => {
+                try {
+                  const selected = await ctx.pickPath?.({
+                    ...s['x-path'],
+                    title: s.title,
+                    currentPath: String(value || '') || undefined,
+                  });
+                  if (selected && !ctx.signal.aborted) {
+                    updateValue(field, selected);
+                  }
+                } catch (err) {
+                  setStatusBad(true);
+                  setStatusMsg(toErrorMessage(err));
+                }
+              }}
+            >
+              <FolderOpen size={13} /> 浏览
+            </button>
+          )}
+        </div>
+      </div>
+    );
+  };
+
+  const ThemeIcon = mode === 'system' ? Monitor : mode === 'dark' ? Moon : Sun;
+
+  return (
+    <div className="cw-root" data-theme={resolved}>
+      <div className="cw-settings-shell">
+        <nav className="cw-settings-nav" aria-label="设置分组">
+          {SECTIONS.map((sec) => {
+            const Icon = sec.icon;
+            const isActive = !query.trim() && activeSection.id === sec.id;
+            return (
+              <button
+                key={sec.id}
+                type="button"
+                className={`cw-nav-item${isActive ? ' is-active' : ''}`}
+                onClick={() => {
+                  setActiveSectionId(sec.id);
+                  setQuery('');
+                }}
+              >
+                <span className="cw-nav-icon">
+                  <Icon size={16} />
+                </span>
+                <span className="cw-nav-title">{sec.name}</span>
+              </button>
+            );
+          })}
+        </nav>
+
+        <div className="cw-settings-main">
+          <header className="cw-settings-head">
+            <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+              <Sliders size={18} style={{ color: 'var(--cw-accent)' }} />
+              <h2 className="cw-page-title">配置中心</h2>
+            </div>
+
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8, flex: '0 1 360px', width: '100%' }}>
+              <div className="cw-search-wrap" style={{ minWidth: 160 }}>
+                <span className="cw-search-icon">
+                  <Search size={14} />
+                </span>
+                <input
+                  type="search"
+                  className="cw-input has-icon"
+                  placeholder="搜索设置项，如「免打扰」「记忆」「天气」…"
+                  value={query}
+                  onChange={(e) => setQuery(e.target.value)}
+                />
+              </div>
+              <button
+                type="button"
+                className="cw-icon-btn"
+                title={`主题：${THEME_LABELS[mode]}`}
+                onClick={cycleMode}
+              >
+                <ThemeIcon size={14} />
+              </button>
+            </div>
+          </header>
+
+          <div className="cw-settings-body">
+            {loading ? (
+              <div className="cw-empty">正在读取配置项…</div>
+            ) : searchResults !== null ? (
+              <div className="cw-stack">
+                {searchResults.length === 0 ? (
+                  <div className="cw-empty">没有找到与「{query.trim()}」相关的设置项。</div>
+                ) : (
+                  searchResults.map(({ section, keys }) => (
+                    <section key={section.id} className="cw-stack-sm">
+                      <h3 className="cw-section-title">{section.name}</h3>
+                      <div className="cw-settings-list">
+                        {keys.map((k) => {
+                          const f = fields.get(k);
+                          return f ? renderRow(f) : null;
+                        })}
+                      </div>
+                    </section>
+                  ))
+                )}
+              </div>
+            ) : (
+              <div className="cw-stack">
+                <section className="cw-stack-sm">
+                  <h3 className="cw-section-title">{activeSection.name}</h3>
+                  <div className="cw-settings-list">
+                    {activeSection.keys.map((k) => {
+                      const f = fields.get(k);
+                      return f ? renderRow(f) : null;
+                    })}
+                  </div>
+                </section>
+
+                {(() => {
+                  const primarySet = new Set(activeSection.keys);
+                  const moreKeys = categoryKeys(activeSection).filter((k) => !primarySet.has(k));
+                  if (moreKeys.length === 0) return null;
+                  return (
+                    <section className="cw-stack-sm">
+                      <h3 className="cw-section-title">更多细项</h3>
+                      <div className="cw-settings-list">
+                        {moreKeys.map((k) => {
+                          const f = fields.get(k);
+                          return f ? renderRow(f) : null;
+                        })}
+                      </div>
+                    </section>
+                  );
+                })()}
+              </div>
+            )}
+          </div>
+
+          <footer className="cw-settings-foot">
+            <span
+              role="status"
+              style={{
+                fontSize: 12.5,
+                color: statusBad ? 'var(--cw-rose)' : 'var(--cw-ink-3)',
+              }}
+            >
+              {statusMsg}
+            </span>
+
+            <div style={{ display: 'flex', gap: 8 }}>
+              {draft.size > 0 && (
+                <button
+                  type="button"
+                  className="cw-btn is-sm"
+                  disabled={saving}
+                  onClick={() => {
+                    setDraft(new Map());
+                    setStatusBad(false);
+                    setStatusMsg('已撤销未保存修改');
+                  }}
+                >
+                  <RotateCcw size={13} /> 撤销修改
+                </button>
+              )}
+              <button
+                type="button"
+                className="cw-btn is-primary is-sm"
+                disabled={saving || draft.size === 0}
+                onClick={() => void persist(false)}
+              >
+                <Save size={13} /> 保存修改
+              </button>
+            </div>
+          </footer>
+        </div>
+      </div>
+    </div>
+  );
+}

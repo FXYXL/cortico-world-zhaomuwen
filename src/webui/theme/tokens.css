@@ -1,0 +1,114 @@
+/**
+ * 朝暮温-夕拾温 · 温润杂志 / 手账阅读风设计令牌。
+ * 所有样式严格限定在 .cw-root 作用域内，绝不污染宿主 Coopanion 样式。
+ */
+
+.cw-root {
+  --cw-bg: #f8f5ef;
+  --cw-bg-subtle: #f2ede4;
+  --cw-surface: #ffffff;
+  --cw-surface-muted: #faf7f2;
+  --cw-surface-hover: #f4efe6;
+  --cw-border: #e9e2d6;
+  --cw-border-strong: #d8cebe;
+
+  --cw-ink: #2a2724;
+  --cw-ink-2: #635d56;
+  --cw-ink-3: #968f86;
+
+  --cw-accent: #8a6d5c;
+  --cw-accent-soft: #f2ebe5;
+  --cw-accent-ink: #ffffff;
+
+  --cw-sage: #4a7c71;
+  --cw-sage-soft: #e6f0ed;
+  --cw-amber: #b88442;
+  --cw-amber-soft: #f8eedf;
+  --cw-rose: #b85f56;
+  --cw-rose-soft: #f9eae8;
+  --cw-slate: #5c7a99;
+  --cw-slate-soft: #eaf0f6;
+  --cw-plum: #7d6896;
+  --cw-plum-soft: #f1edf6;
+
+  /* 六种低饱和情绪莫兰迪色板 */
+  --cw-emo-lonely: #7c6ba8;
+  --cw-emo-lonely-bg: #f1eef8;
+  --cw-emo-anxious: #c08457;
+  --cw-emo-anxious-bg: #fbf1e8;
+  --cw-emo-tired: #6f8496;
+  --cw-emo-tired-bg: #eef2f5;
+  --cw-emo-sad: #5b7fa6;
+  --cw-emo-sad-bg: #ecf2f8;
+  --cw-emo-happy: #5b8767;
+  --cw-emo-happy-bg: #edf5ef;
+  --cw-emo-angry: #b26a63;
+  --cw-emo-angry-bg: #f9eeec;
+  --cw-emo-none: #968f86;
+  --cw-emo-none-bg: #f2efe9;
+
+  --cw-shadow-sm: 0 1px 2px rgba(42, 39, 36, 0.04);
+  --cw-shadow-md: 0 2px 6px rgba(42, 39, 36, 0.04), 0 10px 28px rgba(42, 39, 36, 0.05);
+  --cw-shadow-lg: 0 8px 32px rgba(42, 39, 36, 0.10);
+
+  --cw-radius-sm: 8px;
+  --cw-radius-md: 12px;
+  --cw-radius-lg: 16px;
+  --cw-radius-xl: 20px;
+
+  --cw-font-sans: "PingFang SC", "Microsoft YaHei", "Noto Sans SC", -apple-system, BlinkMacSystemFont, system-ui, sans-serif;
+  --cw-font-serif: "Source Han Serif SC", "Noto Serif SC", "Songti SC", Georgia, serif;
+  --cw-font-mono: ui-monospace, "Cascadia Mono", "SFMono-Regular", Consolas, monospace;
+
+  color-scheme: light;
+}
+
+.cw-root[data-theme="dark"] {
+  --cw-bg: #161519;
+  --cw-bg-subtle: #1c1b21;
+  --cw-surface: #201f26;
+  --cw-surface-muted: #26252d;
+  --cw-surface-hover: #2d2c36;
+  --cw-border: #302e38;
+  --cw-border-strong: #413e4c;
+
+  --cw-ink: #ece8e1;
+  --cw-ink-2: #aea89f;
+  --cw-ink-3: #7d7770;
+
+  --cw-accent: #c7ab95;
+  --cw-accent-soft: #2e2724;
+  --cw-accent-ink: #1a1817;
+
+  --cw-sage: #7ab0a3;
+  --cw-sage-soft: #1e2d2a;
+  --cw-amber: #dca96b;
+  --cw-amber-soft: #31271c;
+  --cw-rose: #d98c84;
+  --cw-rose-soft: #332120;
+  --cw-slate: #8fb2d6;
+  --cw-slate-soft: #1f2934;
+  --cw-plum: #b19cd0;
+  --cw-plum-soft: #282334;
+
+  --cw-emo-lonely: #b3a2e0;
+  --cw-emo-lonely-bg: #262238;
+  --cw-emo-anxious: #e0a878;
+  --cw-emo-anxious-bg: #322720;
+  --cw-emo-tired: #9db4c4;
+  --cw-emo-tired-bg: #222a30;
+  --cw-emo-sad: #8fb2d6;
+  --cw-emo-sad-bg: #1e2938;
+  --cw-emo-happy: #8fbd9c;
+  --cw-emo-happy-bg: #1f2b23;
+  --cw-emo-angry: #d99a92;
+  --cw-emo-angry-bg: #32211f;
+  --cw-emo-none: #8e8880;
+  --cw-emo-none-bg: #27262d;
+
+  --cw-shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.24);
+  --cw-shadow-md: 0 4px 16px rgba(0, 0, 0, 0.28);
+  --cw-shadow-lg: 0 12px 36px rgba(0, 0, 0, 0.42);
+
+  color-scheme: dark;
+}

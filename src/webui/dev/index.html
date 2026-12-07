@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>朝暮温-夕拾温 · 本地前端预览</title>
+  <style>
+    body {
+      margin: 0;
+      padding: 20px 24px 48px;
+      background: #efece6;
+      font-family: "PingFang SC", "Microsoft YaHei", system-ui, sans-serif;
+    }
+    .dev-bar {
+      max-width: 1180px;
+      margin: 0 auto 16px;
+      display: flex;
+      gap: 10px;
+      align-items: center;
+      font-size: 13px;
+    }
+    .dev-bar button {
+      padding: 6px 12px;
+      border-radius: 8px;
+      border: 1px solid #d5cdc0;
+      background: #fff;
+      cursor: pointer;
+    }
+    .dev-bar button.active {
+      background: #2a2724;
+      color: #fff;
+      border-color: #2a2724;
+    }
+    #dev-slot {
+      max-width: 1180px;
+      margin: 0 auto;
+    }
+  </style>
+</head>
+<body>
+  <div class="dev-bar">
+    <strong>本地预览</strong>
+    <button id="btn-life" class="active" type="button">工作台（life）</button>
+    <button id="btn-settings" type="button">配置中心（settings）</button>
+    <span style="color:#777">代理接口：http://127.0.0.1:17789</span>
+  </div>
+  <div id="dev-slot"></div>
+  <script type="module" src="./dev-entry.tsx"></script>
+</body>
+</html>

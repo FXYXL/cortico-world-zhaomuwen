@@ -1,10 +1,10 @@
 import type { EventDescribe, ToolDescribe } from 'cortico/core/types.ts';
 import type { WorldDefinition } from 'cortico/world.ts';
 import { companionDefaults, type CompanionConfig } from './config.ts';
-import { COMPANION_TOOL_SPECS, TOOL_SUMMARIES } from './tools.ts';
+import { TOOL_SPECS, TOOL_SUMMARIES } from './tools.ts';
 import { CompanionWorld } from './world.ts';
 
-const TOOLS: ToolDescribe[] = COMPANION_TOOL_SPECS.map((spec) => ({
+const TOOLS: ToolDescribe[] = TOOL_SPECS.map((spec) => ({
   name: spec.name,
   description: spec.description,
   parameters: spec.parameters as Record<string, unknown>,
@@ -47,14 +47,6 @@ const EVENTS: EventDescribe[] = [
   },
 
   {
-    type: 'companion.idle',
-    description: {
-      zh: '鱼鱼因日程、心情或空闲有了做事的机会，自行选择看哪条视频、写手记、发动态或什么都不做。',
-      en: 'A private opportunity to choose a leisure activity or pass.',
-    },
-    trigger: 'debounce',
-  },
-  {
     type: 'companion.muse',
     description: {
       zh: '空闲胡思乱想：没人说话时基于旧记忆联想 1-2 条低权重 episode，不主动发消息。',
@@ -62,11 +54,59 @@ const EVENTS: EventDescribe[] = [
     },
     trigger: 'flush',
   },
+  {
+    type: 'companion.life.plan',
+    description: {
+      zh: '记忆驱动的日程规划邀请：每晚或手动触发，汇总近期真实经历、约定、天气与外部查询工具引导，请角色提交全天 00:00–24:00 分段日程。',
+      en: 'Memory-aware daily planning invitation asking the character to submit a continuous 00:00–24:00 schedule.',
+    },
+    trigger: 'flush',
+  },
+  {
+    type: 'companion.life.free',
+    description: {
+      zh: '自由时间轻唤：在非睡眠、非占用时段按档位或由主人手动轻唤一次，给出精选活动与联动工具提示，不催促。',
+      en: 'Gentle free-time cue delivered during unblocked slots or manual trigger with curated activity and tool hints.',
+    },
+    trigger: 'flush',
+  },
+  {
+    type: 'companion.life.moment',
+    description: {
+      zh: '按时间点场景化日程切换提醒：进入新时段（含切入入睡）或主人改完当前时段并主动通知时推送，附带刚结束活动的可选实录/记忆引导及本场景专属能力口子提示；支持 flush / debounce / off 三档模式。',
+      en: 'Scene-aware schedule transition cue delivered on segment transitions (including bedtime) or owner-notified edits, with previous-activity logging hints and category-matched capability prompts.',
+    },
+    trigger: 'flush',
+  },
+  {
+    type: 'companion.life.journal',
+    description: {
+      zh: '生活手记邀请或每日定时提醒：汇总当天实录、记忆、天气与可选主题提示，请角色自由写一篇生活手记。',
+      en: 'Manual or scheduled invitation asking the character to write a journal entry using today context.',
+    },
+    trigger: 'flush',
+  },
+  {
+    type: 'companion.life.milestone',
+    description: {
+      zh: '纪念卡片共写邀请：打包目标日期的记忆、实录、手记与主人寄语，请角色写下或补充纪念卡片寄语。',
+      en: 'Invitation asking the character to create or append a note to a shared milestone card.',
+    },
+    trigger: 'flush',
+  },
+  {
+    type: 'companion.studio.draw_done',
+    description: {
+      zh: '本地 ComfyUI 后台生图完成或失败通知：附带成图供角色审看，满意后可自行决定发往桌面端本地聊天或 QQ。',
+      en: 'Async local ComfyUI image generation completion event with optional preview blobs for self-review.',
+    },
+    trigger: 'flush',
+  },
 ];
 
 export const COMPANION_WORLD: WorldDefinition<CompanionConfig> = {
-  id: 'companion',
-  label: '我会永远陪着你',
+  id: 'chaomuwen-xishuwen',
+  label: '朝暮温-夕拾温',
   defaults: () => companionDefaults(),
   create: (ctx) => new CompanionWorld(ctx),
   describe: { tools: TOOLS, events: EVENTS },

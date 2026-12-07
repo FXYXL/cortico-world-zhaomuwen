@@ -28,3 +28,10 @@ test('心理活动日志：倒序、按类型过滤、坏行跳过', () => {
   assert.match(text, /"type":"proactive"/);
   assert.equal(existsSync(file), true);
 });
+
+test('心理活动日志保留完整记忆正文，不在写入时截到200字', () => {
+  const { log } = fresh();
+  const fullText = `记住 episode：${'完整的记忆正文应该能在面板中读完。'.repeat(12)}`;
+  log.append({ type: 'memory', summary: fullText });
+  assert.equal(log.tail(1)[0]?.summary, fullText);
+});

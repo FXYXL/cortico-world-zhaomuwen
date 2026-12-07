@@ -1,16 +1,17 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import { create, defaults } from '../src/index.ts';
 import { COMPANION_CONFIG_GROUPS } from '../src/config.ts';
+import { appendJournal } from '../src/store.ts';
 
 function world(extraCfg: Record<string, unknown> = {}) {
   const dataDir = mkdtempSync(join(tmpdir(), 'companion-panel-'));
   return create({
-    id: 'companion',
+    id: 'chaomuwen-xishuwen',
     cfg: { ...defaults(), enabled: true, ...extraCfg },
     timezone: 'Asia/Shanghai',
     botName: 'coo',
@@ -24,11 +25,10 @@ function world(extraCfg: Record<string, unknown> = {}) {
     restart: async () => {},
   } as never) as unknown as {
     memoryStore: { add: (input: Record<string, unknown>) => unknown };
+    dataDir: string;
     invokeMemoryPanel: (panel: string, method: string, args: unknown[]) => Promise<Record<string, unknown>>;
     decideProactive: (...args: unknown[]) => Record<string, unknown>;
     webUi: () => { panels: Array<{ id: string; title: string }> };
-    invokeQqPanel: (method: string, args: unknown[]) => Promise<Record<string, unknown>>;
-    invokeBiliPanel: (method: string, args: unknown[]) => Promise<Record<string, unknown>>;
     tools: () => Array<{ name: string; handler: (args: Record<string, unknown>) => Promise<{ text?: string; failed?: boolean }> }>;
   };
 }
@@ -55,9 +55,62 @@ test('dashboard 返回此刻/关系/模型/时间线', async () => {
   assert.ok((dash.relationship as Record<string, unknown>).daysTogether >= 1);
   assert.ok(Array.isArray(dash.model));
   assert.ok((dash.model as unknown[]).length >= 1);
+  const model = dash.model as Array<Record<string, unknown>>;
+  const evidence = model.flatMap((item) => item.evidenceRecords as Array<Record<string, unknown>>);
+  assert.ok(evidence.some((record) => record.text === person.text));
   assert.ok(Array.isArray(dash.timeline));
   assert.ok(Array.isArray(dash.mind));
+  assert.ok(Array.isArray((dash.relationship as Record<string, unknown>).notes));
+  assert.equal(typeof (dash.now as Record<string, unknown>).moodLabel, 'string');
   assert.equal((dash.memory as Record<string, unknown>).records, 2);
+});
+
+test('dashboard 不只返回前五篇日记，长正文完整保留', async () => {
+  const w = world();
+  const longText = `完整日记正文：${'这段文字不应被省略或裁短。'.repeat(25)}`;
+  for (let i = 0; i < 7; i += 1) {
+    appendJournal(w.dataDir, {
+      ts: new Date(Date.UTC(2026, 11, 1, 0, i)).toISOString(), kind: '日常', text: `${i}:${longText}`,
+    });
+  }
+  const dash = await w.invokeMemoryPanel('life', 'dashboard', []);
+  const journal = dash.journal as Array<Record<string, unknown>>;
+  assert.equal(journal.length, 7);
+  assert.equal(journal[0]?.text, `0:${longText}`);
+  assert.equal(journal.at(-1)?.text, `6:${longText}`);
+});
+
+test('心理活动接口可返回完整保留范围内的500条记录', async () => {
+  const w = world();
+  const path = join(w.dataDir, 'mind.jsonl');
+  const entries = Array.from({ length: 320 }, (_, i) => JSON.stringify({
+    ts: new Date(Date.UTC(2026, 11, 1, 0, i)).toISOString(),
+    type: 'memory', summary: `事件${i}：${'完整心理活动正文。'.repeat(20)}`, refs: { index: i },
+  }));
+  writeFileSync(path, `${entries.join('\n')}\n`, 'utf8');
+  const result = await w.invokeMemoryPanel('life', 'mind', [500]);
+  const events = result.events as Array<Record<string, unknown>>;
+  assert.equal(events.length, 320);
+  assert.match(String(events[0]?.summary), /事件319：/);
+  assert.match(String(events.at(-1)?.summary), /事件0：/);
+  assert.equal((events[0]?.refs as Record<string, unknown>).index, 319);
+});
+
+test('心理记忆事件关联完整记忆原文，旧日志摘要截短也能补全', async () => {
+  const w = world();
+  const fullText = `一条完整的关系记忆：${'面板应从记忆 ID 展开完整正文。'.repeat(15)}`;
+  const added = w.memoryStore.add({ ...person, text: fullText }) as { id: string };
+  const event = {
+    ts: new Date().toISOString(),
+    type: 'memory',
+    summary: `记住 person：${fullText.slice(0, 40)}`,
+    refs: { memoryId: added.id, kind: 'person' },
+  };
+  writeFileSync(join(w.dataDir, 'mind.jsonl'), `${JSON.stringify(event)}\n`, 'utf8');
+  const result = await w.invokeMemoryPanel('life', 'mind', [500]);
+  const events = result.events as Array<Record<string, unknown>>;
+  assert.equal(events[0]?.memoryText, fullText);
+  assert.equal(events[0]?.memoryKind, 'person');
 });
 
 test('constellation 返回节点/边，并且包含人物节点', async () => {
@@ -85,6 +138,33 @@ test('search 全库返回全文/标签/重要度，供新面板展示', async ()
   assert.deepEqual(hits[0].tags, ['工作', '加班']);
 });
 
+test('records 按类型筛选并分页返回完整正文、感受、情绪与未完成约定', async () => {
+  const w = world();
+  const longText = `她自己想到的一段完整记录：${'这段内容应该在面板中完整显示。'.repeat(18)}`;
+  w.memoryStore.add({ kind: 'episode', text: longText, tags: ['musing'], details: { howIFelt: '有一点想念，也觉得安心。' } });
+  w.memoryStore.add({ kind: 'episode', text: '另一条胡思乱想。', tags: ['musing'] });
+  w.memoryStore.add({ kind: 'episode', text: '用户今天很开心。', details: { userEmotion: { label: '开心', cause: '完成了一件事', intensity: 0.8 } } });
+  w.memoryStore.add({ kind: 'thread', text: '答应一起看海', details: { what: '一起看海', status: 'open', due: '天气暖和时' } });
+
+  const musings = await w.invokeMemoryPanel('life', 'records', [1, 0, 'musing']);
+  assert.equal(musings.total, 2);
+  assert.equal(musings.hasMore, true);
+  const secondPage = await w.invokeMemoryPanel('life', 'records', [1, 1, 'musing']);
+  assert.equal((secondPage.records as Array<Record<string, unknown>>).length, 1);
+  const allMusings = await w.invokeMemoryPanel('life', 'records', [10, 0, 'musing']);
+  const longRecord = (allMusings.records as Array<Record<string, unknown>>).find((record) => record.text === longText);
+  assert.ok(longRecord);
+  assert.equal((longRecord.details as Record<string, unknown>).howIFelt, '有一点想念，也觉得安心。');
+
+  const feelings = await w.invokeMemoryPanel('life', 'records', [10, 0, 'felt']);
+  assert.equal(feelings.total, 1);
+  const emotions = await w.invokeMemoryPanel('life', 'records', [10, 0, 'user-emotion']);
+  assert.equal(emotions.total, 1);
+  const promises = await w.invokeMemoryPanel('life', 'records', [10, 0, 'promises']);
+  assert.equal(promises.total, 1);
+  assert.equal((promises.records as Array<Record<string, unknown>>)[0].kind, 'thread');
+});
+
 test('merges 返回合并摘要，供新面板撤销', async () => {
   const w = world();
   const added = w.memoryStore.add({
@@ -100,38 +180,16 @@ test('merges 返回合并摘要，供新面板撤销', async () => {
   assert.equal(merges[0].count, 2);
 });
 
-test('QQ/B站面板和工具默认关闭，打开可选开关后才出现', async () => {
-  const off = world();
-  assert.deepEqual(off.webUi().panels.map((panel) => panel.id), ['life', 'settings']);
-  assert.deepEqual((off.webUi() as { config?: unknown[] }).config, []);
-  assert.equal(off.tools().some((tool) => tool.name.startsWith('qq_')), false);
-  const offRecent = await off.tools().find((tool) => tool.name === 'qq_recent')?.handler({});
-  assert.equal(offRecent, undefined);
-  const on = world({ qqChannelEnabled: true, biliChannelEnabled: true });
-  assert.deepEqual(on.webUi().panels.map((panel) => panel.id), ['life', 'qq', 'bili', 'settings']);
-  const onNames = on.tools().map((tool) => tool.name);
-  assert.ok(onNames.includes('qq_status'));
-  assert.ok(onNames.includes('qq_recent'));
-  assert.ok(onNames.includes('bili_search'));
-  assert.ok(onNames.includes('bili_info'));
-  assert.ok(onNames.includes('qq_view_image'));
-  assert.ok(onNames.includes('qq_media_note'));
-  assert.ok(onNames.includes('qq_actions'));
-  assert.ok(onNames.includes('qq_call'));
-  assert.ok(onNames.includes('qq_receive'));
-  const catalog = await on.tools().find((tool) => tool.name === 'qq_actions')?.handler({ query: '群', limit: 5 });
-  assert.match(String(catalog), /群/);
-  const blocked = await on.tools().find((tool) => tool.name === 'qq_call')?.handler({ action: 'set_restart', confirm: true });
-  assert.match(String(blocked), /禁用/);
-  const qqStatus = await on.tools().find((tool) => tool.name === 'qq_status')?.handler({});
-  assert.match(String(qqStatus), /QQ/);
-  const qq = await on.invokeQqPanel('status', []);
-  assert.equal((qq.status as Record<string, unknown>).state, 'disabled');
-  assert.ok(Array.isArray(qq.recent));
-  const bili = await on.invokeBiliPanel('status', []);
-  const design = bili.design as Record<string, unknown>;
-  assert.equal(design.phase, 'readonly');
-  assert.equal((design.capabilities as unknown[]).length, 6);
+test('WebUI 与工具只暴露本 fork 保留的生活和记忆功能', () => {
+  const w = world();
+  const panels = w.webUi().panels as Array<{ id: string; getMethods?: string[] }>;
+  assert.deepEqual(panels.map((panel) => panel.id), ['life', 'settings']);
+  assert.ok(panels.find((panel) => panel.id === 'life')?.getMethods?.includes('records'));
+  assert.deepEqual((w.webUi() as { config?: unknown[] }).config, []);
+  const names = w.tools().map((tool) => tool.name);
+  assert.ok(names.includes('companion_state'));
+  assert.ok(names.includes('companion_memory'));
+  assert.ok(names.includes('companion_remember'));
 });
 
 test('decideProactive 返回效用 terms 和 threshold', () => {
@@ -148,27 +206,16 @@ test('decideProactive 返回效用 terms 和 threshold', () => {
 });
 
 
-test('设置页只读取声明的字段，替换旧的自动配置页', async (t) => {
+test('设置页只读取当前声明的字段', async (t) => {
   const dataDir = mkdtempSync(join(tmpdir(), 'coo-settings-'));
-  const cfg = { ...defaults(), biliChannelEnabled: true };
-  const dir = join(dataDir, 'private-companion', 'bili');
-  mkdirSync(dir, { recursive: true });
-  writeFileSync(join(dir, 'selfwatch-config.json'), JSON.stringify({ enabled: true, everyMinutes: 100, topics: '月亮' }));
-  const w = create({ id: 'companion', cfg, timezone: 'Asia/Shanghai', botDir: dataDir, dataDir, repoRoot: dataDir,
+  const cfg = { ...defaults() };
+  const w = create({ id: 'chaomuwen-xishuwen', cfg, timezone: 'Asia/Shanghai', botDir: dataDir, dataDir, repoRoot: dataDir,
     secret: () => '', persist: (patch: Partial<typeof cfg>) => Object.assign(cfg, patch) } as never) as any;
   t.after(() => { w.memoryStore.close(); rmSync(dataDir, { recursive: true, force: true }); });
-  w.migrateSelfWatchSettings();
   const fields = await w.webUi().invoke('settings', 'fields', []);
   const groups = COMPANION_CONFIG_GROUPS;
   const paths = groups.flatMap((g: any) => Object.keys(g.schema.properties));
   assert.deepEqual(fields.map((f: any) => f.path).sort(), paths.sort());
   assert.deepEqual(w.webUi().config, []);
   assert.equal(new Set(paths).size, paths.length);
-  assert.equal(fields.find((f: any) => f.key === 'biliSelfWatchTopics').value, '月亮');
-  cfg.biliSelfWatchTopics = '水族箱';
-  w.migrateSelfWatchSettings();
-  assert.equal(w.biliSelfWatchConfig().topics, '水族箱');
-  await w.invokeBiliPanel('selfwatch', [{ enabled: false, topics: '', everyMinutes: 180 }]);
-  assert.equal(cfg.biliSelfWatchEnabled, false);
-  assert.equal(cfg.biliSelfWatchTopics, '');
 });

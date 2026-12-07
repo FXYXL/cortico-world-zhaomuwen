@@ -1,0 +1,1306 @@
+/**
+ * 朝暮温-夕拾温 · 工坊模块「生图工坊」（阶段 2：云端多协议 + 关键词词表 + 相册 + 可选 QQ 通道）。
+ * 仅在「配置 → 内置能力」开启「内置生图工坊」后于侧边栏「工坊」显示。
+ */
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  Camera,
+  Cloud,
+  Cpu,
+  Download,
+  Eye,
+  Image as ImageIcon,
+  RefreshCw,
+  Send,
+  Sliders,
+  Sparkles,
+  Square,
+  Tags,
+  Trash2,
+  Upload,
+  Wand2,
+  X,
+  Zap,
+} from 'lucide-react';
+import { toErrorMessage } from '../../api/client';
+import type {
+  ComfyProbeResult,
+  ComfyQueueSnapshot,
+  StudioComfyWorkflowMeta,
+  StudioGalleryRecord,
+  StudioImggenOverviewPayload,
+  StudioImggenSettings,
+  StudioLoraCatalog,
+  StudioPresets,
+} from '../../api/types';
+import type { ModuleRuntimeProps } from '../../shell/types';
+import { ImggenDeliveryTab, ImggenPresetsTab, ImggenProfilesTab, SizePickerInput } from './ImggenSettingsPanels';
+
+type ImggenSubTab = 'draw' | 'gallery' | 'profiles' | 'delivery' | 'presets';
+
+/** 重绘自动带入尺寸时做显存友好上限适配：面积超过 ~1.1MP 自动按原比例缩到 ~1MP（32 对齐）。 */
+function fitLocalRedrawSize(w: number, h: number): { size: string; scaled: boolean } {
+  if (w * h <= 1_100_000) return { size: `${w}x${h}`, scaled: false };
+  const scale = Math.sqrt((1024 * 1024) / (w * h));
+  const snap32 = (n: number) => Math.max(256, Math.min(2048, Math.round((n * scale) / 32) * 32));
+  return { size: `${snap32(w)}x${snap32(h)}`, scaled: true };
+}
+
+function formatTime(ts: number): string {
+  try {
+    const d = new Date(ts);
+    const pad = (n: number) => String(n).padStart(2, '0');
+    return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  } catch {
+    return '';
+  }
+}
+
+export function ImggenView({ ctx, petDisplayName }: ModuleRuntimeProps) {
+  const [data, setData] = useState<StudioImggenOverviewPayload | null>(null);
+  const [loading, setLoading] = useState<boolean>(true);
+  const [saving, setSaving] = useState<boolean>(false);
+  const [error, setError] = useState<string>('');
+  const [notice, setNotice] = useState<string>('');
+  const [tab, setTab] = useState<ImggenSubTab>('draw');
+
+  // 试画表单状态
+  const [profileId, setProfileId] = useState<string>('');
+  const [prompt, setPrompt] = useState<string>('');
+  const [selectedChars, setSelectedChars] = useState<string[]>([]);
+  const [selectedOutfits, setSelectedOutfits] = useState<string[]>([]);
+  const [selectedScene, setSelectedScene] = useState<string>('');
+  const [selectedProps, setSelectedProps] = useState<string[]>([]);
+  const [situation, setSituation] = useState<string>('');
+  const [expression, setExpression] = useState<string>('');
+  const [pose, setPose] = useState<string>('');
+  const [shot, setShot] = useState<string>('');
+  const [light, setLight] = useState<string>('');
+  const [size, setSize] = useState<string>('');
+  const [count, setCount] = useState<number>(1);
+  const [sendQqAfterDraw, setSendQqAfterDraw] = useState<boolean>(false);
+  const [qqCaption, setQqCaption] = useState<string>('');
+  const [localNegative, setLocalNegative] = useState<string>('');
+  const [localSeed, setLocalSeed] = useState<string>('');
+  const [extraLorasText, setExtraLorasText] = useState<string>('');
+  const [redrawSourceFile, setRedrawSourceFile] = useState<string>('');
+  const [redrawSourcePreview, setRedrawSourcePreview] = useState<string>('');
+  const [redrawUploadDataUrl, setRedrawUploadDataUrl] = useState<string>('');
+  const [redrawDenoise, setRedrawDenoise] = useState<number>(0.55);
+  const redrawFileRef = useRef<HTMLInputElement | null>(null);
+
+  const [comfyProbe, setComfyProbe] = useState<ComfyProbeResult | null>(null);
+  const [comfyProbing, setComfyProbing] = useState<boolean>(false);
+  const [comfyQueue, setComfyQueue] = useState<ComfyQueueSnapshot>({ running: null, queued: [], recent: [] });
+
+  const [previewing, setPreviewing] = useState<boolean>(false);
+  const [previewPrompt, setPreviewPrompt] = useState<{
+    backend?: 'cloud' | 'comfyui';
+    arch?: string;
+    promptMode?: 'direct' | 'append_desc';
+    promptGuide?: string;
+    triggers?: string[];
+    prompt: string;
+    negative?: string;
+    loras?: Array<{ file: string; strength: number; trigger: string }>;
+    loraNotes?: string[];
+    refs: Array<{ name: string; note: string }>;
+    outfitNote: string;
+    missing: string[];
+    noImage: string[];
+  } | null>(null);
+
+  const [drawing, setDrawing] = useState<boolean>(false);
+  const [lastDrawResult, setLastDrawResult] = useState<{
+    message: string;
+    records: StudioGalleryRecord[];
+    composedPrompt: string;
+  } | null>(null);
+
+  const [galleryImages, setGalleryImages] = useState<Record<string, string>>({});
+  const inflightGalleryRef = useRef<Set<string>>(new Set());
+  const [lightbox, setLightbox] = useState<{ url: string; record?: StudioGalleryRecord } | null>(null);
+  const [sendingQqId, setSendingQqId] = useState<string>('');
+
+  const showToast = (msg: string) => {
+    setNotice(msg);
+    window.setTimeout(() => {
+      setNotice((cur) => (cur === msg ? '' : cur));
+    }, 3600);
+  };
+
+  const load = useCallback(async () => {
+    setLoading(true);
+    setError('');
+    try {
+      const res = await ctx.invoke<StudioImggenOverviewPayload>('studio_imggen_overview');
+      if (ctx.signal.aborted) return;
+      setData(res);
+      if (res.comfyQueue) setComfyQueue(res.comfyQueue);
+      setProfileId((cur) => cur || res.settings.activeProfileId || res.settings.profiles[0]?.id || '');
+      // 首次载入且人物卡只有 1 张时默认帮用户勾上，省事
+      setSelectedChars((cur) => (cur.length === 0 && res.libraryOptions.characters.length === 1 ? [res.libraryOptions.characters[0].name] : cur));
+    } catch (err) {
+      if (!ctx.signal.aborted) setError(toErrorMessage(err));
+    } finally {
+      if (!ctx.signal.aborted) setLoading(false);
+    }
+  }, [ctx]);
+
+  useEffect(() => {
+    void load();
+  }, [load]);
+
+  const ensureGalleryImage = useCallback(
+    async (recordId: string) => {
+      if (!recordId || galleryImages[recordId] || inflightGalleryRef.current.has(recordId)) return;
+      inflightGalleryRef.current.add(recordId);
+      try {
+        const res = await ctx.invoke<{ ok: boolean; dataUrl?: string }>('studio_gallery_image', [recordId]);
+        if (ctx.signal.aborted) return;
+        if (res?.ok && res.dataUrl) {
+          setGalleryImages((prev) => ({ ...prev, [recordId]: res.dataUrl! }));
+        }
+      } catch {
+        // 单张图失败静默跳过
+      } finally {
+        inflightGalleryRef.current.delete(recordId);
+      }
+    },
+    [ctx, galleryImages],
+  );
+
+  // 打开相册时懒加载前 24 张缩略图
+  useEffect(() => {
+    if (tab !== 'gallery' || !data) return;
+    for (const rec of data.gallery.slice(0, 24)) {
+      void ensureGalleryImage(rec.id);
+    }
+  }, [tab, data, ensureGalleryImage]);
+
+  const activeProfile = useMemo(() => {
+    if (!data) return null;
+    return data.settings.profiles.find((p) => p.id === (profileId || data.settings.activeProfileId)) ?? data.settings.profiles[0] ?? null;
+  }, [data, profileId]);
+
+  const isLocalProfile = activeProfile?.backend === 'comfyui';
+
+  const handleProbeComfy = useCallback(
+    async (url?: string): Promise<ComfyProbeResult | null> => {
+      setComfyProbing(true);
+      try {
+        const res = await ctx.invoke<ComfyProbeResult>('studio_comfy_probe', url ? [url] : []);
+        if (!ctx.signal.aborted) setComfyProbe(res);
+        return res;
+      } catch (err) {
+        const fallback: ComfyProbeResult = {
+          online: false,
+          url: url || 'http://127.0.0.1:8188',
+          checkpoints: [],
+          unets: [],
+          ggufUnets: [],
+          clips: [],
+          clipTypes: [],
+          vaes: [],
+          loras: [],
+          samplers: [],
+          schedulers: [],
+          error: toErrorMessage(err),
+        };
+        if (!ctx.signal.aborted) setComfyProbe(fallback);
+        return fallback;
+      } finally {
+        if (!ctx.signal.aborted) setComfyProbing(false);
+      }
+    },
+    [ctx],
+  );
+
+  // 进入模型档案、填词词表且存在本地档案，或选中本地档案试画时自动轻探测一次
+  useEffect(() => {
+    if (!data || comfyProbe || comfyProbing) return;
+    const localP = data.settings.profiles.find((p) => p.backend === 'comfyui');
+    if (localP && (tab === 'profiles' || tab === 'presets' || isLocalProfile)) {
+      void handleProbeComfy(localP.comfyUrl);
+    }
+  }, [data, tab, isLocalProfile, comfyProbe, comfyProbing, handleProbeComfy]);
+
+  // 有本地任务在跑/排队，或正在试画本地档案时，每 2 秒轻轮询队列进度
+  useEffect(() => {
+    const busy = Boolean(comfyQueue.running || comfyQueue.queued.length > 0 || (drawing && isLocalProfile));
+    if (!busy) return undefined;
+    const timer = window.setInterval(async () => {
+      try {
+        const snap = await ctx.invoke<ComfyQueueSnapshot>('studio_comfy_queue');
+        if (ctx.signal.aborted) return;
+        setComfyQueue(snap);
+      } catch {
+        // 轮询失败静默忽略
+      }
+    }, 2000);
+    return () => window.clearInterval(timer);
+  }, [ctx, comfyQueue.running, comfyQueue.queued.length, drawing, isLocalProfile]);
+
+  const handleCancelComfy = async (jobId?: string) => {
+    try {
+      const res = await ctx.invoke<{ ok: boolean; note: string; queue?: ComfyQueueSnapshot }>('studio_comfy_cancel', [
+        jobId || '',
+        activeProfile?.comfyUrl || '',
+      ]);
+      if (res.queue) setComfyQueue(res.queue);
+      showToast(res.note || '已处理取消请求');
+    } catch (err) {
+      setError(toErrorMessage(err));
+    }
+  };
+
+  const handleFreeComfy = async (url?: string) => {
+    try {
+      const res = await ctx.invoke<{ ok: boolean; note: string }>('studio_comfy_free', [
+        url || activeProfile?.comfyUrl || '',
+      ]);
+      showToast(res.note);
+      return res;
+    } catch (err) {
+      const note = toErrorMessage(err);
+      setError(note);
+      return { ok: false, note };
+    }
+  };
+
+  const handleImportWorkflow = async (input: { name?: string; jsonText?: string; filePath?: string; comfyUrl?: string }) => {
+    const res = await ctx.invoke<{
+      workflow: StudioComfyWorkflowMeta;
+      convertedFromUi: boolean;
+      workflows: StudioComfyWorkflowMeta[];
+    }>('studio_comfy_import_workflow', [input]);
+    setData((prev) => (prev ? { ...prev, comfyWorkflows: res.workflows } : prev));
+    return { workflow: res.workflow, convertedFromUi: res.convertedFromUi };
+  };
+
+  const handleDeleteWorkflow = async (id: string) => {
+    const res = await ctx.invoke<{ removed: boolean; workflows: StudioComfyWorkflowMeta[] }>('studio_comfy_delete_workflow', [id]);
+    setData((prev) => (prev ? { ...prev, comfyWorkflows: res.workflows } : prev));
+    showToast('已删除自定义工作流');
+  };
+
+  const handleSaveLoraCatalog = async (next: StudioLoraCatalog) => {
+    setSaving(true);
+    setError('');
+    try {
+      const res = await ctx.invoke<{ loraCatalog: StudioLoraCatalog }>('studio_comfy_save_lora_catalog', [next]);
+      setData((prev) => (prev ? { ...prev, loraCatalog: res.loraCatalog } : prev));
+      const localP = data?.settings.profiles.find((p) => p.backend === 'comfyui');
+      if (localP) void handleProbeComfy(localP.comfyUrl);
+      showToast('画风 LoRA 激活词词典已保存');
+    } catch (err) {
+      setError(toErrorMessage(err));
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleStartRedrawFromGallery = (rec: StudioGalleryRecord) => {
+    setRedrawSourceFile(rec.filename);
+    setRedrawSourcePreview(galleryImages[rec.id] || '');
+    setRedrawUploadDataUrl('');
+    let sizeHint = '';
+    if (rec.width && rec.height) {
+      const fitted = fitLocalRedrawSize(rec.width, rec.height);
+      setSize(fitted.size);
+      sizeHint = fitted.scaled
+        ? `（原图 ${rec.width}×${rec.height} 已按比例适配为 ${fitted.size} 防爆显存，可手动改回）`
+        : `（已同步原图尺寸 ${rec.width}×${rec.height}）`;
+    }
+    if (!prompt.trim()) setPrompt(rec.prompt);
+    if (data && activeProfile?.backend !== 'comfyui') {
+      const firstLocal = data.settings.profiles.find((p) => p.backend === 'comfyui');
+      if (firstLocal) {
+        setProfileId(firstLocal.id);
+        showToast(`已载入底图 ${rec.filename}${sizeHint}，并自动切换到本地档案「${firstLocal.name}」`);
+      } else {
+        showToast(`已载入底图 ${rec.filename}${sizeHint}；请先在「模型档案」新建一个本地 ComfyUI 档案用于重绘`);
+      }
+    } else {
+      showToast(`已载入重绘底图 ${rec.filename}${sizeHint}，调整重绘幅度和描述即可生成`);
+    }
+    setTab('draw');
+  };
+
+  const toggleMulti = (list: string[], val: string, setter: (next: string[]) => void) => {
+    setter(list.includes(val) ? list.filter((x) => x !== val) : [...list, val]);
+  };
+
+  const buildDrawPayload = () => {
+    const parsedSeed = localSeed.trim() ? Number(localSeed.trim()) : undefined;
+    return {
+      prompt: prompt.trim(),
+      profileId: profileId || data?.settings.activeProfileId,
+      characters: selectedChars,
+      outfits: selectedOutfits,
+      scene: selectedScene,
+      props: selectedProps,
+      situation,
+      expression,
+      pose,
+      shot,
+      light,
+      size: size.trim() || undefined,
+      count,
+      ...(isLocalProfile && localNegative.trim() ? { negative: localNegative.trim() } : {}),
+      ...(isLocalProfile && parsedSeed !== undefined && Number.isFinite(parsedSeed) ? { seed: Math.floor(parsedSeed) } : {}),
+      ...(isLocalProfile && extraLorasText.trim() ? { extraLoras: extraLorasText.trim() } : {}),
+      ...(isLocalProfile && redrawSourceFile ? { sourceFile: redrawSourceFile, denoise: redrawDenoise } : {}),
+      ...(isLocalProfile && redrawUploadDataUrl ? { initImageDataUrl: redrawUploadDataUrl, denoise: redrawDenoise } : {}),
+      sendQq: sendQqAfterDraw,
+      caption: qqCaption.trim() || undefined,
+    };
+  };
+
+  const handlePreviewPrompt = async () => {
+    if (!prompt.trim()) {
+      setError('请先填写画面描述再预览拼词');
+      return;
+    }
+    setPreviewing(true);
+    setError('');
+    try {
+      const res = await ctx.invoke<{
+        backend?: 'cloud' | 'comfyui';
+        arch?: string;
+        promptMode?: 'direct' | 'append_desc';
+        promptGuide?: string;
+        triggers?: string[];
+        prompt: string;
+        negative?: string;
+        loras?: Array<{ file: string; strength: number; trigger: string }>;
+        loraNotes?: string[];
+        refs: Array<{ name: string; note: string }>;
+        outfitNote: string;
+        missing: string[];
+        noImage: string[];
+      }>('studio_imggen_preview_prompt', [buildDrawPayload()]);
+      setPreviewPrompt(res);
+    } catch (err) {
+      setError(toErrorMessage(err));
+    } finally {
+      setPreviewing(false);
+    }
+  };
+
+  const handleDraw = async () => {
+    if (!prompt.trim()) {
+      setError('请先填写想画的画面描述');
+      return;
+    }
+    setDrawing(true);
+    setError('');
+    try {
+      const res = await ctx.invoke<{
+        ok: boolean;
+        queued?: boolean;
+        jobId?: string;
+        message: string;
+        records: StudioGalleryRecord[];
+        composedPrompt: string;
+        qqNote: string;
+        previews: Record<string, string>;
+        gallery: StudioGalleryRecord[];
+        comfyQueue?: ComfyQueueSnapshot;
+      }>('studio_imggen_draw', [buildDrawPayload()]);
+      if (res.comfyQueue) setComfyQueue(res.comfyQueue);
+      if (!res.ok) {
+        setError(res.message);
+        return;
+      }
+      setGalleryImages((prev) => ({ ...prev, ...(res.previews ?? {}) }));
+      setData((prev) => (prev ? { ...prev, gallery: res.gallery } : prev));
+      setLastDrawResult({
+        message: res.message,
+        records: res.records,
+        composedPrompt: res.composedPrompt,
+      });
+      showToast(`生图完成！已存入工坊相册（${res.records.length} 张）`);
+    } catch (err) {
+      setError(toErrorMessage(err));
+    } finally {
+      setDrawing(false);
+    }
+  };
+
+  const handleResendQq = async (recordId: string) => {
+    setSendingQqId(recordId);
+    setError('');
+    try {
+      const res = await ctx.invoke<{ ok: boolean; note: string; gallery: StudioGalleryRecord[] }>(
+        'studio_gallery_resend_qq',
+        [recordId],
+      );
+      setData((prev) => (prev ? { ...prev, gallery: res.gallery } : prev));
+      if (res.ok) showToast(res.note || '已发往 QQ');
+      else setError(res.note || '发送 QQ 失败');
+    } catch (err) {
+      setError(toErrorMessage(err));
+    } finally {
+      setSendingQqId('');
+    }
+  };
+
+  const handleDeleteGallery = async (record: StudioGalleryRecord) => {
+    const ok = ctx.ui?.confirm
+      ? await ctx.ui.confirm({
+          title: '删除这张相册照片？',
+          body: `将删除本地文件 ${record.filename} 及其记录，不可撤销。`,
+          danger: true,
+        })
+      : window.confirm(`确认删除 ${record.filename} 吗？`);
+    if (!ok) return;
+    try {
+      const res = await ctx.invoke<{ removed: boolean; gallery: StudioGalleryRecord[] }>('studio_gallery_delete', [record.id]);
+      setData((prev) => (prev ? { ...prev, gallery: res.gallery } : prev));
+      if (lightbox?.record?.id === record.id) setLightbox(null);
+      showToast('已删除相册图片');
+    } catch (err) {
+      setError(toErrorMessage(err));
+    }
+  };
+
+  const handleSaveSettings = async (next: StudioImggenSettings) => {
+    setSaving(true);
+    setError('');
+    try {
+      const res = await ctx.invoke<{
+        settings: StudioImggenSettings;
+        profileKeyStatuses?: Record<string, { source: 'local' | 'env' | 'none'; label: string }>;
+      }>('studio_imggen_save_settings', [next]);
+      setData((prev) => (prev ? { ...prev, settings: res.settings, ...(res.profileKeyStatuses ? { profileKeyStatuses: res.profileKeyStatuses } : {}) } : prev));
+      setProfileId(res.settings.activeProfileId);
+      showToast('已保存生图档案与通道设置');
+    } catch (err) {
+      setError(toErrorMessage(err));
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleSaveKey = async (pid: string, apiKey: string) => {
+    setError('');
+    try {
+      const res = await ctx.invoke<{
+        profileKeyMasks: Record<string, string>;
+        profileKeyStatuses?: Record<string, { source: 'local' | 'env' | 'none'; label: string }>;
+      }>('studio_imggen_save_key', [pid, apiKey]);
+      setData((prev) => (prev ? { ...prev, profileKeyMasks: res.profileKeyMasks, ...(res.profileKeyStatuses ? { profileKeyStatuses: res.profileKeyStatuses } : {}) } : prev));
+      showToast(apiKey.trim() ? 'API Key 已安全保存至本地密钥文件' : '已清空该档案的 API Key');
+    } catch (err) {
+      setError(toErrorMessage(err));
+    }
+  };
+
+  const handleSaveOnebotToken = async (token: string) => {
+    setError('');
+    try {
+      const res = await ctx.invoke<{ onebotTokenMask: string }>('studio_imggen_save_onebot_token', [token]);
+      setData((prev) => (prev ? { ...prev, onebotTokenMask: res.onebotTokenMask } : prev));
+      showToast('OneBot Token 已安全保存');
+    } catch (err) {
+      setError(toErrorMessage(err));
+    }
+  };
+
+  const handleSavePresets = async (next: StudioPresets) => {
+    setSaving(true);
+    setError('');
+    try {
+      const res = await ctx.invoke<{ presets: StudioPresets }>('studio_imggen_save_presets', [next]);
+      setData((prev) => (prev ? { ...prev, presets: res.presets } : prev));
+      showToast('已保存填词词表');
+    } catch (err) {
+      setError(toErrorMessage(err));
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleResetPresets = async () => {
+    setSaving(true);
+    setError('');
+    try {
+      const res = await ctx.invoke<{ presets: StudioPresets }>('studio_imggen_save_presets', ['reset']);
+      setData((prev) => (prev ? { ...prev, presets: res.presets } : prev));
+      showToast('已恢复默认关键词词表');
+    } catch (err) {
+      setError(toErrorMessage(err));
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <div className="cw-stack">
+      {/* 顶部栏：当前状态 + 四个子页签 */}
+      <section className="cw-card cw-stack-sm" style={{ gap: 10 }}>
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10, flexWrap: 'wrap' }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+            <span className="cw-pill tone-accent">
+              <Camera size={12} /> 内置生图工坊
+            </span>
+            {activeProfile && (
+              <span className="cw-tag">
+                {activeProfile.name} · {activeProfile.backend === 'comfyui'
+                  ? `本地 ComfyUI (${activeProfile.comfyArch || 'custom'})`
+                  : activeProfile.model || '未填模型'}
+              </span>
+            )}
+            {data?.currentOutfit && (
+              <span className="cw-time">此刻衣柜穿着：{data.currentOutfit}</span>
+            )}
+          </div>
+          <button type="button" className="cw-btn is-sm" onClick={() => void load()} disabled={loading}>
+            <RefreshCw size={13} /> 刷新
+          </button>
+        </div>
+
+        <div className="cw-chips">
+          <button type="button" className={`cw-chip${tab === 'draw' ? ' is-active' : ''}`} onClick={() => setTab('draw')}>
+            <Wand2 size={13} /> 试画工坊
+          </button>
+          <button type="button" className={`cw-chip${tab === 'gallery' ? ' is-active' : ''}`} onClick={() => setTab('gallery')}>
+            <ImageIcon size={13} /> 历史相册（{data?.gallery.length ?? 0}）
+          </button>
+          <button type="button" className={`cw-chip${tab === 'profiles' ? ' is-active' : ''}`} onClick={() => setTab('profiles')}>
+            <Cloud size={13} /> 模型档案
+          </button>
+          <button type="button" className={`cw-chip${tab === 'delivery' ? ' is-active' : ''}`} onClick={() => setTab('delivery')}>
+            <Sliders size={13} /> 出图与 QQ
+          </button>
+          <button type="button" className={`cw-chip${tab === 'presets' ? ' is-active' : ''}`} onClick={() => setTab('presets')}>
+            <Tags size={13} /> 填词词表
+          </button>
+        </div>
+      </section>
+
+      {error && (
+        <div className="cw-card" style={{ padding: '10px 14px', borderColor: 'var(--cw-rose)', color: 'var(--cw-rose)', fontSize: 12.5 }}>
+          {error}
+        </div>
+      )}
+      {notice && (
+        <div className="cw-card" style={{ padding: '9px 14px', borderColor: 'var(--cw-accent)', fontSize: 12.5 }}>
+          {notice}
+        </div>
+      )}
+
+      {/* 子页签 1：试画工坊 */}
+      {tab === 'draw' && data && (
+        <div className="cw-stack">
+          {/* 本地 ComfyUI 实时状态与队列条 */}
+          {(isLocalProfile || comfyQueue.running || comfyQueue.queued.length > 0) && (
+            <section
+              className="cw-card"
+              style={{
+                padding: '10px 14px',
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                gap: 10,
+                flexWrap: 'wrap',
+                borderColor: comfyQueue.running ? 'var(--cw-accent)' : undefined,
+              }}
+            >
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', fontSize: 12.5 }}>
+                <Cpu size={14} />
+                <b>本地 ComfyUI：</b>
+                {comfyQueue.running ? (
+                  <span style={{ color: 'var(--cw-accent)', fontWeight: 600 }}>
+                    正在生成 [{comfyQueue.running.profileName}] · {comfyQueue.running.progressText || '推理中…'}
+                  </span>
+                ) : (
+                  <span style={{ color: comfyProbe?.online ? 'var(--cw-sage)' : 'var(--cw-ink-3)' }}>
+                    {comfyProbe?.online
+                      ? `空闲就绪（${comfyProbe.gpuName || 'GPU'}${comfyProbe.vramTotal ? ` · 可用 ${(Number(comfyProbe.vramFree ?? 0) / 1024 ** 3).toFixed(1)}/${(comfyProbe.vramTotal / 1024 ** 3).toFixed(1)} GB` : ''}）`
+                      : '点击右侧可刷新本地服务状态'}
+                  </span>
+                )}
+                {comfyQueue.queued.length > 0 && (
+                  <span className="cw-pill tone-accent">排队 {comfyQueue.queued.length} 个</span>
+                )}
+              </div>
+              <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                <button
+                  type="button"
+                  className="cw-btn is-ghost is-sm"
+                  disabled={comfyProbing}
+                  onClick={() => void handleProbeComfy(activeProfile?.comfyUrl)}
+                >
+                  <RefreshCw size={12} /> 探测显存
+                </button>
+                <button
+                  type="button"
+                  className="cw-btn is-ghost is-sm"
+                  onClick={() => void handleFreeComfy(activeProfile?.comfyUrl)}
+                >
+                  <Zap size={12} /> 释放显存
+                </button>
+                {(comfyQueue.running || comfyQueue.queued.length > 0) && (
+                  <button
+                    type="button"
+                    className="cw-btn is-danger is-sm"
+                    onClick={() => void handleCancelComfy()}
+                  >
+                    <Square size={11} /> 中断当前
+                  </button>
+                )}
+              </div>
+            </section>
+          )}
+
+          <section className="cw-card cw-stack-sm" style={{ gap: 12 }}>
+            <div style={{ display: 'grid', gridTemplateColumns: 'minmax(200px, 280px) minmax(140px, 180px) 100px', gap: 10, alignItems: 'end', flexWrap: 'wrap' }}>
+              <label className="cw-stack-sm" style={{ gap: 4 }}>
+                <span style={{ fontSize: 12, fontWeight: 600 }}>本次使用档案</span>
+                <select className="cw-input" value={profileId} onChange={(e) => setProfileId(e.target.value)}>
+                  {data.settings.profiles.map((p) => (
+                    <option key={p.id} value={p.id}>
+                      {p.backend === 'comfyui' ? '[本地] ' : '[云端] '}
+                      {p.name}（{p.backend === 'comfyui' ? (p.comfyArch || 'custom') : (p.model || '未填模型')}）
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <label className="cw-stack-sm" style={{ gap: 4 }}>
+                <span style={{ fontSize: 12, fontWeight: 600 }}>尺寸（预设或自定义）</span>
+                <SizePickerInput
+                  value={size}
+                  emptyLabel={`跟随档案默认（${activeProfile?.size || '1024x1024'}）`}
+                  placeholder={activeProfile?.size || '1024x1024'}
+                  onChange={setSize}
+                />
+              </label>
+              <label className="cw-stack-sm" style={{ gap: 4 }}>
+                <span style={{ fontSize: 12, fontWeight: 600 }}>张数</span>
+                <select className="cw-input" value={String(count)} onChange={(e) => setCount(Number(e.target.value) || 1)}>
+                  <option value="1">1 张</option>
+                  <option value="2">2 张</option>
+                  <option value="3">3 张</option>
+                  <option value="4">4 张</option>
+                </select>
+              </label>
+            </div>
+
+            <label className="cw-stack-sm" style={{ gap: 4 }}>
+              <span style={{ fontSize: 12, fontWeight: 600 }}>画面描述（自然语言写清在做什么、在哪、光影与氛围）*</span>
+              <textarea
+                className="cw-input"
+                rows={3}
+                placeholder={`如：${petDisplayName}窝在窗边书桌旁喝冰拿铁，阳光洒在发梢上，抬头冲镜头轻轻笑`}
+                value={prompt}
+                onChange={(e) => setPrompt(e.target.value)}
+              />
+            </label>
+
+            {/* 共享素材库联动选择 */}
+            <div className="cw-stack-sm" style={{ gap: 8, padding: '10px 12px', borderRadius: 'var(--cw-radius-sm)', background: 'var(--cw-surface-muted)' }}>
+              <div style={{ fontSize: 12, fontWeight: 600, color: 'var(--cw-ink-2)' }}>
+                参考素材（直连「衣柜与素材」库；● 表示已有参考图；服饰全不选时自动沿用此刻穿着）
+              </div>
+
+              <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                <span style={{ fontSize: 12, color: 'var(--cw-ink-3)', minWidth: 42 }}>人物：</span>
+                {data.libraryOptions.characters.length === 0 ? (
+                  <span className="cw-time">暂无人物卡</span>
+                ) : (
+                  data.libraryOptions.characters.map((c) => (
+                    <button
+                      key={c.id}
+                      type="button"
+                      className={`cw-chip${selectedChars.includes(c.name) ? ' is-active' : ''}`}
+                      style={{ padding: '2px 9px', fontSize: 11.5 }}
+                      onClick={() => toggleMulti(selectedChars, c.name, setSelectedChars)}
+                    >
+                      {c.hasImage ? '● ' : '○ '}{c.name}
+                    </button>
+                  ))
+                )}
+              </div>
+
+              <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                <span style={{ fontSize: 12, color: 'var(--cw-ink-3)', minWidth: 42 }}>服饰：</span>
+                {data.libraryOptions.outfits.length === 0 ? (
+                  <span className="cw-time">暂无衣柜服饰</span>
+                ) : (
+                  data.libraryOptions.outfits.map((o) => (
+                    <button
+                      key={o.id}
+                      type="button"
+                      className={`cw-chip${selectedOutfits.includes(o.name) ? ' is-active' : ''}`}
+                      style={{ padding: '2px 9px', fontSize: 11.5 }}
+                      onClick={() => toggleMulti(selectedOutfits, o.name, setSelectedOutfits)}
+                    >
+                      {o.hasImage ? '● ' : '○ '}{o.name}
+                    </button>
+                  ))
+                )}
+                {selectedOutfits.length === 0 && data.currentOutfit && data.settings.autoWearFromWardrobe && (
+                  <span className="cw-time">（将自动沿用此刻穿着：{data.currentOutfit}）</span>
+                )}
+              </div>
+
+              <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+                <div style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                  <span style={{ fontSize: 12, color: 'var(--cw-ink-3)', minWidth: 42 }}>场景：</span>
+                  <select className="cw-input" style={{ width: 170 }} value={selectedScene} onChange={(e) => setSelectedScene(e.target.value)}>
+                    <option value="">（不指定 / 随情境）</option>
+                    {data.libraryOptions.scenes.map((s) => (
+                      <option key={s.id} value={s.name}>{s.hasImage ? '● ' : '○ '}{s.name}</option>
+                    ))}
+                  </select>
+                </div>
+
+                {data.libraryOptions.props.length > 0 && (
+                  <div style={{ display: 'inline-flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                    <span style={{ fontSize: 12, color: 'var(--cw-ink-3)' }}>道具：</span>
+                    {data.libraryOptions.props.map((p) => (
+                      <button
+                        key={p.id}
+                        type="button"
+                        className={`cw-chip${selectedProps.includes(p.name) ? ' is-active' : ''}`}
+                        style={{ padding: '2px 9px', fontSize: 11.5 }}
+                        onClick={() => toggleMulti(selectedProps, p.name, setSelectedProps)}
+                      >
+                        {p.hasImage ? '● ' : '○ '}{p.name}
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+            </div>
+
+            {/* 5 组关键词下拉 */}
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(150px, 1fr))', gap: 8 }}>
+              <label className="cw-stack-sm" style={{ gap: 3 }}>
+                <span style={{ fontSize: 12, fontWeight: 600 }}>情境</span>
+                <select className="cw-input" value={situation} onChange={(e) => setSituation(e.target.value)}>
+                  <option value="">（不选）</option>
+                  {data.presets.situations.map((p) => <option key={p.id} value={p.name}>{p.name}</option>)}
+                </select>
+              </label>
+              <label className="cw-stack-sm" style={{ gap: 3 }}>
+                <span style={{ fontSize: 12, fontWeight: 600 }}>神态</span>
+                <select className="cw-input" value={expression} onChange={(e) => setExpression(e.target.value)}>
+                  <option value="">（不选）</option>
+                  {data.presets.expressions.map((p) => <option key={p.id} value={p.name}>{p.name}</option>)}
+                </select>
+              </label>
+              <label className="cw-stack-sm" style={{ gap: 3 }}>
+                <span style={{ fontSize: 12, fontWeight: 600 }}>动作</span>
+                <select className="cw-input" value={pose} onChange={(e) => setPose(e.target.value)}>
+                  <option value="">（不选）</option>
+                  {data.presets.poses.map((p) => <option key={p.id} value={p.name}>{p.name}</option>)}
+                </select>
+              </label>
+              <label className="cw-stack-sm" style={{ gap: 3 }}>
+                <span style={{ fontSize: 12, fontWeight: 600 }}>镜头</span>
+                <select className="cw-input" value={shot} onChange={(e) => setShot(e.target.value)}>
+                  <option value="">（不选）</option>
+                  {data.presets.shots.map((p) => <option key={p.id} value={p.name}>{p.name}</option>)}
+                </select>
+              </label>
+              <label className="cw-stack-sm" style={{ gap: 3 }}>
+                <span style={{ fontSize: 12, fontWeight: 600 }}>光线</span>
+                <select className="cw-input" value={light} onChange={(e) => setLight(e.target.value)}>
+                  <option value="">（随情境默认）</option>
+                  {data.presets.lights.map((p) => <option key={p.id} value={p.name}>{p.name}</option>)}
+                </select>
+              </label>
+            </div>
+
+            {/* 本地 ComfyUI 专属微调与图生图重绘区 */}
+            {isLocalProfile && (
+              <div
+                className="cw-stack-sm"
+                style={{
+                  gap: 9,
+                  padding: '10px 12px',
+                  borderRadius: 'var(--cw-radius-sm)',
+                  background: 'var(--cw-surface-muted)',
+                  border: '1px solid var(--cw-border)',
+                }}
+              >
+                <div style={{ fontSize: 12, fontWeight: 600, color: 'var(--cw-ink-2)' }}>
+                  本地 ComfyUI 可选参数（角色/服饰 LoRA 会按当前架构自动联动，这里仅做单次微调或重绘）
+                </div>
+                <div style={{ display: 'grid', gridTemplateColumns: '1.5fr 140px 1.4fr', gap: 8 }}>
+                  <label className="cw-stack-sm" style={{ gap: 3 }}>
+                    <span style={{ fontSize: 11.5, color: 'var(--cw-ink-3)' }}>单次追加负面词（会拼在档案默认负面词后）</span>
+                    <input
+                      type="text"
+                      className="cw-input"
+                      placeholder="留空则仅用档案默认负面词"
+                      value={localNegative}
+                      onChange={(e) => setLocalNegative(e.target.value)}
+                    />
+                  </label>
+                  <label className="cw-stack-sm" style={{ gap: 3 }}>
+                    <span style={{ fontSize: 11.5, color: 'var(--cw-ink-3)' }}>随机种子 Seed</span>
+                    <input
+                      type="text"
+                      className="cw-input"
+                      placeholder="留空随机"
+                      value={localSeed}
+                      onChange={(e) => setLocalSeed(e.target.value.replace(/[^\d]/g, '').slice(0, 16))}
+                    />
+                  </label>
+                  <label className="cw-stack-sm" style={{ gap: 3 }}>
+                    <span style={{ fontSize: 11.5, color: 'var(--cw-ink-3)' }}>
+                      临时叠加画风 LoRA（文件名:权重 或 文件名:权重:激活词，已识别的激活词会自动带入）
+                    </span>
+                    <div style={{ display: 'flex', gap: 6 }}>
+                      <input
+                        type="text"
+                        className="cw-input"
+                        style={{ flex: 1, minWidth: 0 }}
+                        placeholder="如 style.safetensors:0.75 或 style.safetensors:0.75:触发词"
+                        value={extraLorasText}
+                        onChange={(e) => setExtraLorasText(e.target.value)}
+                      />
+                      {comfyProbe?.loras && comfyProbe.loras.length > 0 && (
+                        <select
+                          className="cw-input"
+                          style={{ width: 120, flexShrink: 0 }}
+                          value=""
+                          title="从本机 LoRA 列表快捷追加（自动套用已识别权重与激活词）"
+                          onChange={(e) => {
+                            const picked = e.target.value;
+                            if (!picked) return;
+                            const meta = comfyProbe.loraMeta?.[picked];
+                            const weight = meta?.strength ?? 0.75;
+                            const entry = `${picked}:${weight}`;
+                            setExtraLorasText((prev) => (prev.trim() ? `${prev.trim()}, ${entry}` : entry));
+                          }}
+                        >
+                          <option value="">+选 LoRA</option>
+                          {comfyProbe.loras.map((lf) => {
+                            const trig = comfyProbe.loraMeta?.[lf]?.trigger;
+                            return (
+                              <option key={lf} value={lf}>
+                                {trig ? `${lf}（${trig}）` : lf}
+                              </option>
+                            );
+                          })}
+                        </select>
+                      )}
+                    </div>
+                  </label>
+                </div>
+
+                {/* 图生图重绘底图 */}
+                <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap', paddingTop: 4, borderTop: '1px dashed var(--cw-border)' }}>
+                  <input
+                    ref={redrawFileRef}
+                    type="file"
+                    accept="image/*"
+                    style={{ display: 'none' }}
+                    onChange={(e) => {
+                      const f = e.target.files?.[0];
+                      e.target.value = '';
+                      if (!f) return;
+                      const reader = new FileReader();
+                      reader.onload = () => {
+                        if (typeof reader.result === 'string') {
+                          const dataUrl = reader.result;
+                          setRedrawUploadDataUrl(dataUrl);
+                          setRedrawSourcePreview(dataUrl);
+                          setRedrawSourceFile('');
+                          const probeImg = new Image();
+                          probeImg.onload = () => {
+                            if (probeImg.naturalWidth > 0 && probeImg.naturalHeight > 0) {
+                              const fitted = fitLocalRedrawSize(probeImg.naturalWidth, probeImg.naturalHeight);
+                              setSize(fitted.size);
+                            }
+                          };
+                          probeImg.src = dataUrl;
+                        }
+                      };
+                      reader.readAsDataURL(f);
+                    }}
+                  />
+                  <span style={{ fontSize: 12, color: 'var(--cw-ink-2)', fontWeight: 600 }}>图生图重绘底图（可选）：</span>
+                  {redrawSourceFile || redrawUploadDataUrl ? (
+                    <>
+                      {redrawSourcePreview && (
+                        <img
+                          src={redrawSourcePreview}
+                          alt="重绘底图"
+                          style={{ width: 34, height: 34, objectFit: 'cover', borderRadius: 4, border: '1px solid var(--cw-border)' }}
+                        />
+                      )}
+                      <span className="cw-pill tone-accent">{redrawSourceFile || '已上传本地底图'}</span>
+                      <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 12 }}>
+                        <span>重绘幅度 Denoise：{redrawDenoise.toFixed(2)}</span>
+                        <input
+                          type="range"
+                          min={0.1}
+                          max={0.95}
+                          step={0.05}
+                          value={redrawDenoise}
+                          onChange={(e) => setRedrawDenoise(Number(e.target.value))}
+                        />
+                      </label>
+                      <button
+                        type="button"
+                        className="cw-btn is-ghost is-sm"
+                        onClick={() => {
+                          setRedrawSourceFile('');
+                          setRedrawSourcePreview('');
+                          setRedrawUploadDataUrl('');
+                        }}
+                      >
+                        <X size={12} /> 清除底图
+                      </button>
+                    </>
+                  ) : (
+                    <>
+                      <button
+                        type="button"
+                        className="cw-btn is-ghost is-sm"
+                        onClick={() => redrawFileRef.current?.click()}
+                      >
+                        <Upload size={12} /> 上传底图重绘
+                      </button>
+                      <span className="cw-time">也可在「历史相册」里对任意照片点「本地重绘」一键带入</span>
+                    </>
+                  )}
+                </div>
+              </div>
+            )}
+
+            {data.settings.qq.mode !== 'off' && (
+              <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+                <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 12.5, cursor: 'pointer' }}>
+                  <input
+                    type="checkbox"
+                    checked={sendQqAfterDraw}
+                    onChange={(e) => setSendQqAfterDraw(e.target.checked)}
+                  />
+                  <span>画完顺手发往 QQ（{data.settings.qq.mode === 'onebot' ? data.settings.qq.defaultTarget || '需配置默认目标' : '镜像到 QQ 图库'}）</span>
+                </label>
+                {sendQqAfterDraw && data.settings.qq.mode === 'onebot' && (
+                  <input
+                    type="text"
+                    className="cw-input"
+                    style={{ maxWidth: 260 }}
+                    placeholder="随图附带一句话（可选）"
+                    value={qqCaption}
+                    onChange={(e) => setQqCaption(e.target.value)}
+                  />
+                )}
+              </div>
+            )}
+
+            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8, flexWrap: 'wrap' }}>
+              <button type="button" className="cw-btn is-sm" disabled={previewing || drawing} onClick={() => void handlePreviewPrompt()}>
+                <Eye size={13} /> {previewing ? '拼词中…' : '预览拼词（不花钱）'}
+              </button>
+              <button type="button" className="cw-btn is-primary is-sm" disabled={drawing} onClick={() => void handleDraw()}>
+                <Sparkles size={13} /> {drawing ? (isLocalProfile ? '本地 ComfyUI 生成中…' : '正在云端出图…') : (redrawSourceFile || redrawUploadDataUrl ? '开始本地重绘' : '开始生成')}
+              </button>
+            </div>
+          </section>
+
+          {/* 拼词预览卡 */}
+          {previewPrompt && (
+            <section className="cw-card cw-stack-sm" style={{ gap: 8 }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 6 }}>
+                <b style={{ fontSize: 13 }}>
+                  {previewPrompt.backend === 'comfyui'
+                    ? `本地 ComfyUI 拼词预览（${previewPrompt.arch || 'custom'} · ${previewPrompt.promptMode === 'direct' ? '自由直写' : '自动补描述'} · ${previewPrompt.loras?.length ?? 0} LoRA · ${previewPrompt.refs.length} 参考图）`
+                    : `最终拼出的云端提示词（共 ${previewPrompt.refs.length} 张参考图）`}
+                </b>
+                {previewPrompt.outfitNote && <span className="cw-pill tone-accent">{previewPrompt.outfitNote}</span>}
+              </div>
+              {previewPrompt.triggers && previewPrompt.triggers.length > 0 && (
+                <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center' }}>
+                  <span style={{ fontSize: 12, color: 'var(--cw-ink-3)' }}>自动激活触发词：</span>
+                  {previewPrompt.triggers.map((t) => (
+                    <span key={t} className="cw-pill tone-ok">{t}</span>
+                  ))}
+                </div>
+              )}
+              {previewPrompt.loras && previewPrompt.loras.length > 0 && (
+                <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center' }}>
+                  <span style={{ fontSize: 12, color: 'var(--cw-ink-3)' }}>将自动挂载 LoRA：</span>
+                  {previewPrompt.loras.map((l) => (
+                    <span key={l.file} className="cw-tag">{l.file}（权重 {l.strength}）</span>
+                  ))}
+                </div>
+              )}
+              <pre
+                style={{
+                  margin: 0,
+                  padding: '10px 12px',
+                  borderRadius: 'var(--cw-radius-sm)',
+                  background: 'var(--cw-surface-muted)',
+                  whiteSpace: 'pre-wrap',
+                  fontSize: 12,
+                  lineHeight: 1.55,
+                  color: 'var(--cw-ink-2)',
+                }}
+              >
+                {previewPrompt.prompt}
+              </pre>
+              {previewPrompt.negative && (
+                <div style={{ fontSize: 11.5, color: 'var(--cw-ink-3)' }}>
+                  <b>负面词：</b>{previewPrompt.negative}
+                </div>
+              )}
+            </section>
+          )}
+
+          {/* 最新生成结果展示 */}
+          {lastDrawResult && lastDrawResult.records.length > 0 && (
+            <section className="cw-card cw-stack-sm" style={{ borderColor: 'var(--cw-accent)', gap: 10 }}>
+              <b style={{ fontSize: 13.5 }}>本次生成结果</b>
+              <div className="cw-studio-grid">
+                {lastDrawResult.records.map((rec) => {
+                  const url = galleryImages[rec.id] || '';
+                  return (
+                    <article key={rec.id} className="cw-studio-card">
+                      <div className="cw-studio-thumb" onClick={() => url && setLightbox({ url, record: rec })}>
+                        {url ? <img src={url} alt={rec.prompt} /> : <ImageIcon size={28} />}
+                      </div>
+                      <div className="cw-studio-card-body">
+                        <div style={{ fontSize: 12, color: 'var(--cw-ink-2)' }}>{rec.filename}</div>
+                        <div style={{ display: 'flex', gap: 6, marginTop: 4 }}>
+                          {data.settings.qq.mode !== 'off' && (
+                            <button
+                              type="button"
+                              className="cw-btn is-sm"
+                              disabled={sendingQqId === rec.id}
+                              onClick={() => void handleResendQq(rec.id)}
+                            >
+                              <Send size={12} /> {sendingQqId === rec.id ? '发送中…' : '发 QQ'}
+                            </button>
+                          )}
+                          {url && (
+                            <a className="cw-btn is-ghost is-sm" href={url} download={rec.filename}>
+                              <Download size={12} /> 下载
+                            </a>
+                          )}
+                        </div>
+                      </div>
+                    </article>
+                  );
+                })}
+              </div>
+            </section>
+          )}
+        </div>
+      )}
+
+      {/* 子页签 2：历史相册 */}
+      {tab === 'gallery' && data && (
+        data.gallery.length === 0 ? (
+          <div className="cw-card" style={{ padding: 28, textAlign: 'center', color: 'var(--cw-ink-3)' }}>
+            相册还是空的，去「试画工坊」拍第一张，或者让{petDisplayName}在聊天里顺手画一张吧～
+          </div>
+        ) : (
+          <div className="cw-studio-grid">
+            {data.gallery.map((rec) => {
+              const url = galleryImages[rec.id] || '';
+              return (
+                <article key={rec.id} className="cw-studio-card">
+                  <div
+                    className="cw-studio-thumb"
+                    onClick={() => {
+                      if (url) setLightbox({ url, record: rec });
+                      else void ensureGalleryImage(rec.id);
+                    }}
+                  >
+                    {url ? <img src={url} alt={rec.prompt} /> : <ImageIcon size={28} />}
+                    {rec.width && rec.height && (
+                      <span className="cw-studio-img-count">{rec.width}×{rec.height}</span>
+                    )}
+                  </div>
+                  <div className="cw-studio-card-body">
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6 }}>
+                      <span className="cw-time">{formatTime(rec.createdAt)}</span>
+                      <span className="cw-tag">{rec.profileName}</span>
+                    </div>
+                    <div
+                      style={{
+                        fontSize: 12.5,
+                        color: 'var(--cw-ink)',
+                        display: '-webkit-box',
+                        WebkitLineClamp: 2,
+                        WebkitBoxOrient: 'vertical',
+                        overflow: 'hidden',
+                      }}
+                    >
+                      {rec.prompt}
+                    </div>
+                    {(rec.outfits.length > 0 || rec.scene || rec.qqNote) && (
+                      <div style={{ display: 'flex', gap: 4, flexWrap: 'wrap' }}>
+                        {rec.outfits.map((o) => <span key={o} className="cw-tag">{o}</span>)}
+                        {rec.scene && <span className="cw-tag">{rec.scene}</span>}
+                        {rec.qqNote && <span className="cw-time">{rec.qqNote}</span>}
+                      </div>
+                    )}
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6, marginTop: 'auto', paddingTop: 6 }}>
+                      <div style={{ display: 'flex', gap: 4, flexWrap: 'wrap' }}>
+                        <button
+                          type="button"
+                          className="cw-btn is-ghost is-sm"
+                          title="用本地 ComfyUI 以此图为底图进行图生图重绘"
+                          onClick={() => handleStartRedrawFromGallery(rec)}
+                        >
+                          <Wand2 size={11} /> 重绘
+                        </button>
+                        {data.settings.qq.mode !== 'off' && (
+                          <button
+                            type="button"
+                            className="cw-btn is-ghost is-sm"
+                            disabled={sendingQqId === rec.id}
+                            onClick={() => void handleResendQq(rec.id)}
+                          >
+                            <Send size={11} /> 发QQ
+                          </button>
+                        )}
+                        {url && (
+                          <a className="cw-btn is-ghost is-sm" href={url} download={rec.filename}>
+                            <Download size={11} />
+                          </a>
+                        )}
+                      </div>
+                      <button
+                        type="button"
+                        className="cw-btn is-danger is-sm"
+                        onClick={() => void handleDeleteGallery(rec)}
+                        title="删除这张照片"
+                      >
+                        <Trash2 size={11} />
+                      </button>
+                    </div>
+                  </div>
+                </article>
+              );
+            })}
+          </div>
+        )
+      )}
+
+      {/* 子页签 3：模型档案（云端 + 本地 ComfyUI） */}
+      {tab === 'profiles' && data && (
+        <ImggenProfilesTab
+          key={JSON.stringify(data.settings.profiles.map((p) => p.id)) + data.settings.activeProfileId}
+          settings={data.settings}
+          profileKeyMasks={data.profileKeyMasks}
+          profileKeyStatuses={data.profileKeyStatuses}
+          comfyWorkflows={data.comfyWorkflows ?? []}
+          comfyProbe={comfyProbe}
+          comfyProbing={comfyProbing}
+          saving={saving}
+          onSaveSettings={handleSaveSettings}
+          onSaveKey={handleSaveKey}
+          onTestProfile={(pid) => ctx.invoke<{ ok: boolean; detail: string }>('studio_imggen_test_profile', [pid])}
+          onProbeComfy={handleProbeComfy}
+          onFreeComfy={handleFreeComfy}
+          onImportWorkflow={handleImportWorkflow}
+          onDeleteWorkflow={handleDeleteWorkflow}
+          onPickWorkflowFile={
+            ctx.pickPath
+              ? () => ctx.pickPath!({ kind: 'file', title: '选择 ComfyUI 工作流 JSON 文件' })
+              : undefined
+          }
+        />
+      )}
+
+      {/* 子页签 4：出图行为、相册存储、本地显存与 QQ 发送通道 */}
+      {tab === 'delivery' && data && (
+        <ImggenDeliveryTab
+          key={
+            JSON.stringify(data.settings.qq)
+            + (data.settings.galleryDir || '')
+            + String(data.settings.returnBlobToSession)
+            + String(data.settings.compressRefs)
+            + String(data.settings.compressRefMaxEdge)
+            + String(data.settings.comfyAsyncTool)
+            + String(data.settings.comfyFreeBeforeArchSwitch)
+            + String(data.settings.comfyRestartOnArchSwitch)
+            + (data.settings.comfyLaunchCommand || '')
+          }
+          petName={petDisplayName}
+          defaultGalleryDir={data.defaultGalleryDir}
+          settings={data.settings}
+          onebotTokenMask={data.onebotTokenMask}
+          saving={saving}
+          onPickDirectory={
+            ctx.pickPath
+              ? (title, currentPath) => ctx.pickPath!({ kind: 'directory', title, currentPath })
+              : undefined
+          }
+          onSaveSettings={handleSaveSettings}
+          onSaveOnebotToken={handleSaveOnebotToken}
+          onTestQq={() => ctx.invoke<{ ok: boolean; detail: string }>('studio_imggen_test_qq')}
+        />
+      )}
+
+      {/* 子页签 5：关键词填词表与画风 LoRA 激活词词典 */}
+      {tab === 'presets' && data && (
+        <ImggenPresetsTab
+          key={JSON.stringify(data.presets)}
+          presets={data.presets}
+          loraCatalog={data.loraCatalog ?? {}}
+          comfyProbe={comfyProbe}
+          comfyProbing={comfyProbing}
+          saving={saving}
+          onSavePresets={handleSavePresets}
+          onResetPresets={handleResetPresets}
+          onSaveLoraCatalog={handleSaveLoraCatalog}
+          onProbeComfy={() => {
+            const localP = data.settings.profiles.find((p) => p.backend === 'comfyui');
+            return handleProbeComfy(localP?.comfyUrl);
+          }}
+        />
+      )}
+
+      {/* 灯箱大图与详情预览 */}
+      {lightbox && (
+        <div className="cw-studio-lightbox" onClick={() => setLightbox(null)}>
+          <div
+            style={{
+              display: 'flex',
+              flexDirection: 'column',
+              gap: 10,
+              alignItems: 'center',
+              maxWidth: 'min(92vw, 1000px)',
+              maxHeight: '90vh',
+            }}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <img src={lightbox.url} alt={lightbox.record?.prompt || '生图预览'} style={{ maxHeight: '72vh' }} />
+            {lightbox.record && (
+              <div
+                style={{
+                  width: '100%',
+                  padding: '10px 14px',
+                  borderRadius: 'var(--cw-radius-md)',
+                  background: 'var(--cw-surface)',
+                  color: 'var(--cw-ink)',
+                  fontSize: 12,
+                  maxHeight: '16vh',
+                  overflow: 'auto',
+                }}
+              >
+                <div style={{ fontWeight: 600, marginBottom: 4 }}>
+                  {lightbox.record.filename} · {lightbox.record.profileName}（{lightbox.record.model}） · 参考图 {lightbox.record.refCount} 张
+                </div>
+                <div style={{ whiteSpace: 'pre-wrap', color: 'var(--cw-ink-2)' }}>{lightbox.record.composedPrompt}</div>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}

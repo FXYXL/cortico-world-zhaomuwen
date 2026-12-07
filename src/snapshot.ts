@@ -8,26 +8,40 @@ export interface SnapshotSink {
   withdraw(cursor: number): Promise<boolean>;
 }
 
+export interface SnapshotInitialState {
+  sig?: string | null;
+  transient?: string | null;
+}
+
 export class SnapshotPusher {
   private lastSig: string | null = null;
+  private lastTransient = '';
   private generation = 0;
   private pending: number | null = null;
   private inFlight = false;
   private closed = false;
   private readonly sink: SnapshotSink;
 
-  constructor(sink: SnapshotSink) {
+  constructor(sink: SnapshotSink, initial?: SnapshotInitialState) {
     this.sink = sink;
+    this.lastSig = initial?.sig ? initial.sig : null;
+    this.lastTransient = initial?.transient ? initial.transient : '';
   }
 
   get hasPending(): boolean {
     return this.pending !== null;
   }
 
-  async maybePush(signature: string, text: string, force = false): Promise<boolean> {
+  async maybePush(signature: string, text: string, force = false, transientKey = ''): Promise<boolean> {
     if (this.closed) return false;
     if (this.inFlight) return false;
-    if (!force && signature === this.lastSig) return false;
+    const baseChanged = signature !== this.lastSig;
+    const hasNewTransient = Boolean(transientKey) && transientKey !== this.lastTransient;
+    if (!force && !baseChanged && !hasNewTransient) {
+      // 一次性提示自然退场变空时不触发重推，仅复位记录以便后续出现新提示可正常推送。
+      if (!transientKey && this.lastTransient) this.lastTransient = '';
+      return false;
+    }
     this.inFlight = true;
     const generation = this.generation;
     try {
@@ -35,14 +49,20 @@ export class SnapshotPusher {
         const cur = this.pending;
         this.pending = null;
         try {
-          if (await this.sink.withdraw(cur)) this.lastSig = null;
+          if (await this.sink.withdraw(cur)) {
+            this.lastSig = null;
+            this.lastTransient = '';
+          }
         } catch {
           // 已投递或宿主不支持撤回：无需处理
         }
       }
       const cursor = await this.sink.push(text);
       if (cursor === null) return false;
-      if (generation === this.generation) this.lastSig = signature;
+      if (generation === this.generation) {
+        this.lastSig = signature;
+        this.lastTransient = transientKey;
+      }
       this.pending = cursor;
       return true;
     } finally {
@@ -53,18 +73,20 @@ export class SnapshotPusher {
   invalidate(): void {
     this.generation++;
     this.lastSig = null;
+    this.lastTransient = '';
   }
 
-  /** 世界停止时撤回尚未投递的 context，避免卸载后旧上下文继续进模型。 */
-  async close(): Promise<void> {
+  /** 世界停止时撤回尚未投递的 context，避免卸载后旧上下文继续进模型；返回是否真的撤回了未投递项。 */
+  async close(): Promise<boolean> {
     this.closed = true;
-    if (this.pending === null) return;
+    if (this.pending === null) return false;
     const cursor = this.pending;
     this.pending = null;
     try {
-      await this.sink.withdraw(cursor);
+      return await this.sink.withdraw(cursor);
     } catch {
       // 已投递或宿主不支持撤回：无需处理
+      return false;
     }
   }
 }

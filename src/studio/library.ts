@@ -1,0 +1,695 @@
+/**
+ * 共享素材库存储层（<dataDir>/studio/library/）：
+ * - 统一管理服饰衣柜（outfits）、人物人设（characters）、场景（scenes）、道具（props）；
+ * - 兼容子文件夹（entry.json + 多图）与直接丢入的散图；
+ * - 删除条目移入 .trash/ 回收站，绝不做不可逆硬删除；
+ * - 所有图片读写均严格校验魔数、大小上限与目录边界。
+ */
+import { createHash } from 'node:crypto';
+import {
+  copyFileSync,
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  renameSync,
+  statSync,
+  unlinkSync,
+  writeFileSync,
+} from 'node:fs';
+import { basename, extname, join, resolve, sep } from 'node:path';
+import { ensureDir, writeJsonAtomic } from '../store.ts';
+import {
+  STUDIO_LIBRARY_CATEGORIES,
+  type StudioLibraryCategory,
+  type StudioLibraryEntry,
+  type StudioLibrarySnapshot,
+  type StudioLoraBinding,
+} from './types.ts';
+
+const ENTRY_FILE = 'entry.json';
+const TRASH_DIR = '.trash';
+const IMAGE_EXT_RE = /\.(png|jpe?g|webp|gif)$/i;
+const MAX_IMAGE_BYTES = 10 * 1024 * 1024;
+const DATA_URL_RE = /^data:(image\/(?:png|jpeg|jpg|webp|gif));base64,([A-Za-z0-9+/=\s]+)$/i;
+
+export function studioRootDir(dataDir: string): string {
+  return join(dataDir, 'studio');
+}
+
+export function studioLibraryRoot(dataDir: string): string {
+  return join(studioRootDir(dataDir), 'library');
+}
+
+export function isValidLibraryCategory(value: unknown): value is StudioLibraryCategory {
+  return typeof value === 'string' && (STUDIO_LIBRARY_CATEGORIES as readonly string[]).includes(value);
+}
+
+function cleanStr(v: unknown, max: number): string {
+  return typeof v === 'string' ? v.replace(/\s+/g, ' ').trim().slice(0, max) : '';
+}
+
+function cleanMultiline(v: unknown, max: number): string {
+  return typeof v === 'string' ? v.replace(/\r\n/g, '\n').trim().slice(0, max) : '';
+}
+
+function cleanList(v: unknown, maxItems = 20, maxLen = 32): string[] {
+  const raw = Array.isArray(v)
+    ? v
+    : typeof v === 'string'
+      ? v.split(/[,，、\n]+/)
+      : [];
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const item of raw) {
+    const text = cleanStr(item, maxLen);
+    if (!text || seen.has(text)) continue;
+    seen.add(text);
+    out.push(text);
+    if (out.length >= maxItems) break;
+  }
+  return out;
+}
+
+function safeSlug(raw: string): string {
+  const cleaned = String(raw ?? '')
+    .replace(/[\\/:*?"<>|\r\n\t]/g, ' ')
+    .replace(/\.+$/g, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 48);
+  if (!cleaned || cleaned === '.' || cleaned === '..' || cleaned.startsWith('.')) {
+    return '';
+  }
+  return cleaned;
+}
+
+function normKey(s: string): string {
+  return String(s ?? '')
+    .toLowerCase()
+    .replace(/[\s_\-·・]/g, '');
+}
+
+/** 校验路径是否严格位于指定根目录之下，防止路径穿越。 */
+function assertInside(root: string, target: string): string {
+  const base = resolve(root);
+  const full = resolve(target);
+  if (full !== base && !full.startsWith(base + sep)) {
+    throw new Error('非法文件路径，已拦截越界访问');
+  }
+  return full;
+}
+
+/** 通过文件头魔数判断合法图片格式。 */
+export function sniffStudioImage(buf: Buffer): { ext: string; mime: string } | null {
+  if (buf.length < 12) return null;
+  if (buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47) {
+    return { ext: 'png', mime: 'image/png' };
+  }
+  if (buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff) {
+    return { ext: 'jpg', mime: 'image/jpeg' };
+  }
+  if (buf.subarray(0, 4).toString('ascii') === 'GIF8') {
+    return { ext: 'gif', mime: 'image/gif' };
+  }
+  if (buf.subarray(0, 4).toString('ascii') === 'RIFF' && buf.subarray(8, 12).toString('ascii') === 'WEBP') {
+    return { ext: 'webp', mime: 'image/webp' };
+  }
+  return null;
+}
+
+function cleanOutfitByContext(raw: unknown): Record<string, string> {
+  const out: Record<string, string> = {};
+  if (!raw) return out;
+  if (typeof raw === 'string') {
+    for (const part of raw.split(/[,，;\n]+/)) {
+      const idx = part.search(/[=:：]/);
+      if (idx <= 0) continue;
+      const k = cleanStr(part.slice(0, idx), 24);
+      const v = cleanStr(part.slice(idx + 1), 48);
+      if (k && v) out[k] = v;
+    }
+    return out;
+  }
+  if (typeof raw === 'object' && !Array.isArray(raw)) {
+    for (const [kRaw, vRaw] of Object.entries(raw as Record<string, unknown>)) {
+      const k = cleanStr(kRaw, 24);
+      const v = cleanStr(vRaw, 48);
+      if (k && v) out[k] = v;
+    }
+  }
+  return out;
+}
+
+function cleanLoras(raw: unknown): Record<string, StudioLoraBinding> {
+  const out: Record<string, StudioLoraBinding> = {};
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return out;
+  for (const [archRaw, val] of Object.entries(raw as Record<string, unknown>)) {
+    const arch = cleanStr(archRaw, 32).replace(/[^\w-]/g, '').toLowerCase();
+    if (!arch || !val || typeof val !== 'object') continue;
+    const obj = val as Record<string, unknown>;
+    const file = cleanStr(obj.file, 160);
+    const trigger = cleanStr(obj.trigger, 200);
+    // 允许留空文件名、仅保存纯触发词（用于复用角色 LoRA 的特定服装/造型激活词）
+    if (!file && !trigger) continue;
+    const binding: StudioLoraBinding = { file };
+    if (file && typeof obj.strength === 'number' && Number.isFinite(obj.strength)) {
+      binding.strength = Math.max(-2, Math.min(3, Math.round(obj.strength * 100) / 100));
+    }
+    if (trigger) binding.trigger = trigger;
+    out[arch] = binding;
+  }
+  return out;
+}
+
+function listImagesInDir(dir: string): string[] {
+  let names: string[];
+  try {
+    names = readdirSync(dir);
+  } catch {
+    return [];
+  }
+  return names
+    .filter((n) => IMAGE_EXT_RE.test(n) && !n.startsWith('.'))
+    .filter((n) => {
+      try {
+        return statSync(join(dir, n)).isFile();
+      } catch {
+        return false;
+      }
+    })
+    .sort((a, b) => a.localeCompare(b, 'zh-CN'));
+}
+
+function parseEntryJson(file: string, problems: string[]): Record<string, unknown> {
+  if (!existsSync(file)) return {};
+  try {
+    const parsed = JSON.parse(readFileSync(file, 'utf8')) as unknown;
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      problems.push(`${file} 不是有效的 JSON 对象`);
+      return {};
+    }
+    return parsed as Record<string, unknown>;
+  } catch (err) {
+    problems.push(`${file} 解析失败：${err instanceof Error ? err.message : String(err)}`);
+    return {};
+  }
+}
+
+/** 确保共享素材库四分类目录存在。 */
+export function ensureStudioLibrary(dataDir: string): string {
+  const root = studioLibraryRoot(dataDir);
+  ensureDir(root);
+  for (const cat of STUDIO_LIBRARY_CATEGORIES) {
+    ensureDir(join(root, cat));
+  }
+  return root;
+}
+
+/** 扫描共享素材库全量条目。 */
+export function scanStudioLibrary(dataDir: string): StudioLibrarySnapshot {
+  const root = ensureStudioLibrary(dataDir);
+  const problems: string[] = [];
+  const byCategory: Record<StudioLibraryCategory, StudioLibraryEntry[]> = {
+    outfits: [],
+    characters: [],
+    scenes: [],
+    props: [],
+  };
+
+  for (const category of STUDIO_LIBRARY_CATEGORIES) {
+    const base = join(root, category);
+    let names: string[] = [];
+    try {
+      names = readdirSync(base);
+    } catch {
+      continue;
+    }
+
+    for (const itemName of names) {
+      if (itemName.startsWith('.')) continue;
+      const full = join(base, itemName);
+      let st;
+      try {
+        st = statSync(full);
+      } catch {
+        continue;
+      }
+
+      if (st.isDirectory()) {
+        const meta = parseEntryJson(join(full, ENTRY_FILE), problems);
+        const imgs = listImagesInDir(full);
+        const explicitCover = cleanStr(meta.cover, 120);
+        const ordered = explicitCover && imgs.includes(explicitCover)
+          ? [explicitCover, ...imgs.filter((i) => i !== explicitCover)]
+          : imgs;
+        byCategory[category].push({
+          id: itemName,
+          category,
+          name: cleanStr(meta.name, 48) || itemName,
+          aliases: cleanList(meta.aliases, 16, 32),
+          tags: cleanList(meta.tags, 20, 24),
+          seasons: cleanList(meta.seasons, 6, 12),
+          occasions: cleanList(meta.occasions, 12, 20),
+          desc: cleanMultiline(meta.desc, 800),
+          persona: cleanMultiline(meta.persona, 600),
+          expressions: cleanMultiline(meta.expressions, 300),
+          defaultOutfit: cleanStr(meta.defaultOutfit, 48),
+          outfitByContext: cleanOutfitByContext(meta.outfitByContext),
+          loras: cleanLoras(meta.loras),
+          cover: ordered[0] ?? '',
+          images: ordered,
+          loose: false,
+          updatedAt: Number(meta.updatedAt) || Math.round(st.mtimeMs),
+        });
+        continue;
+      }
+
+      if (st.isFile() && IMAGE_EXT_RE.test(itemName)) {
+        const id = basename(itemName, extname(itemName));
+        byCategory[category].push({
+          id,
+          category,
+          name: id,
+          aliases: [],
+          tags: [],
+          seasons: [],
+          occasions: [],
+          desc: '',
+          persona: '',
+          expressions: '',
+          defaultOutfit: '',
+          outfitByContext: {},
+          loras: {},
+          cover: itemName,
+          images: [itemName],
+          loose: true,
+          updatedAt: Math.round(st.mtimeMs),
+        });
+      }
+    }
+
+    byCategory[category].sort((a, b) => a.name.localeCompare(b.name, 'zh-CN'));
+  }
+
+  return { root, byCategory, problems };
+}
+
+/** 按 id、正名或别名查找条目（先精确匹配，撞车取名字最短基础条目；再唯一包含匹配）。 */
+export function findStudioEntry(
+  snapshot: StudioLibrarySnapshot,
+  query: string,
+  category?: StudioLibraryCategory | null,
+): StudioLibraryEntry | null {
+  const q = normKey(query);
+  if (!q) return null;
+  const pool = category
+    ? snapshot.byCategory[category]
+    : STUDIO_LIBRARY_CATEGORIES.flatMap((c) => snapshot.byCategory[c]);
+
+  const exactId = pool.find((e) => normKey(e.id) === q);
+  if (exactId) return exactId;
+
+  const exactName = pool.filter((e) => normKey(e.name) === q);
+  if (exactName.length > 0) {
+    exactName.sort((a, b) => a.name.length - b.name.length);
+    return exactName[0];
+  }
+
+  const exactAlias = pool.filter((e) => e.aliases.some((a) => normKey(a) === q));
+  if (exactAlias.length > 0) {
+    exactAlias.sort((a, b) => a.name.length - b.name.length);
+    return exactAlias[0];
+  }
+
+  const partial = pool.filter(
+    (e) => normKey(e.name).includes(q) || e.aliases.some((a) => normKey(a).includes(q)),
+  );
+  if (partial.length === 1) return partial[0];
+  return null;
+}
+
+/** 按「人物情境穿搭 > 场景默认服饰 > 人物默认服饰」推荐一套服饰正名。 */
+export function resolveRecommendedOutfit(
+  snapshot: StudioLibrarySnapshot,
+  opts: { character?: string; situation?: string; scene?: string },
+): string {
+  const charEntry = opts.character
+    ? findStudioEntry(snapshot, opts.character, 'characters')
+    : snapshot.byCategory.characters[0] ?? null;
+  const sceneEntry = opts.scene ? findStudioEntry(snapshot, opts.scene, 'scenes') : null;
+  const sit = cleanStr(opts.situation, 32);
+
+  if (charEntry && sit) {
+    for (const [k, v] of Object.entries(charEntry.outfitByContext)) {
+      if (normKey(k) === normKey(sit) || normKey(sit).includes(normKey(k))) {
+        return v;
+      }
+    }
+  }
+  if (sceneEntry?.defaultOutfit) return sceneEntry.defaultOutfit;
+  if (charEntry?.defaultOutfit) return charEntry.defaultOutfit;
+  return '';
+}
+
+/** 将散图条目原地升级为子目录条目，便于写入 entry.json 与追加多图。 */
+function ensureEntryDirectory(dataDir: string, category: StudioLibraryCategory, id: string): string {
+  const root = ensureStudioLibrary(dataDir);
+  const catDir = join(root, category);
+  const safeId = safeSlug(id);
+  if (!safeId) throw new Error('条目名称包含非法字符或为空');
+  const dir = assertInside(catDir, join(catDir, safeId));
+
+  if (existsSync(dir) && statSync(dir).isDirectory()) {
+    return dir;
+  }
+
+  // 若存在同名散图，自动升级迁入新建子目录
+  let looseFile = '';
+  try {
+    const hit = readdirSync(catDir).find(
+      (n) => IMAGE_EXT_RE.test(n) && basename(n, extname(n)) === safeId,
+    );
+    if (hit) looseFile = hit;
+  } catch {
+    // 忽略扫描异常
+  }
+
+  mkdirSync(dir, { recursive: true });
+  if (looseFile) {
+    const src = assertInside(catDir, join(catDir, looseFile));
+    const dst = assertInside(dir, join(dir, looseFile));
+    try {
+      renameSync(src, dst);
+    } catch {
+      copyFileSync(src, dst);
+      try {
+        unlinkSync(src);
+      } catch {
+        // 忽略清理异常
+      }
+    }
+  }
+  return dir;
+}
+
+export interface UpsertStudioEntryInput {
+  category: StudioLibraryCategory;
+  /** 已有条目 id（更新时传）；留空则以 name 作为目录 id 新建。 */
+  id?: string;
+  name: string;
+  aliases?: string[] | string;
+  tags?: string[] | string;
+  seasons?: string[] | string;
+  occasions?: string[] | string;
+  desc?: string;
+  persona?: string;
+  expressions?: string;
+  defaultOutfit?: string;
+  outfitByContext?: Record<string, string> | string;
+  loras?: Record<string, StudioLoraBinding>;
+  cover?: string;
+}
+
+/** 新建或更新素材库条目（支持部分字段增量保留或表单全量保存）。 */
+export function upsertStudioEntry(
+  dataDir: string,
+  input: UpsertStudioEntryInput,
+  mode: 'merge' | 'replace' = 'replace',
+): StudioLibraryEntry {
+  if (!isValidLibraryCategory(input.category)) {
+    throw new Error(`不支持的素材分类：${String(input.category)}`);
+  }
+  const name = cleanStr(input.name, 48);
+  const targetId = safeSlug(input.id || name);
+  if (!targetId) {
+    throw new Error('条目名称不能为空或仅含特殊符号');
+  }
+
+  const dir = ensureEntryDirectory(dataDir, input.category, targetId);
+  const metaPath = assertInside(dir, join(dir, ENTRY_FILE));
+  const existing = existsSync(metaPath) ? parseEntryJson(metaPath, []) : {};
+  const imgs = listImagesInDir(dir);
+
+  const nextMeta: Record<string, unknown> = mode === 'merge' ? { ...existing } : {};
+  nextMeta.name = name || cleanStr(existing.name, 48) || targetId;
+
+  const setField = (key: string, value: unknown, defined: boolean) => {
+    if (mode === 'replace' || defined) {
+      nextMeta[key] = value;
+    }
+  };
+
+  setField('aliases', cleanList(input.aliases, 16, 32), input.aliases !== undefined);
+  setField('tags', cleanList(input.tags, 20, 24), input.tags !== undefined);
+  setField('seasons', cleanList(input.seasons, 6, 12), input.seasons !== undefined);
+  setField('occasions', cleanList(input.occasions, 12, 20), input.occasions !== undefined);
+  setField('desc', cleanMultiline(input.desc, 800), input.desc !== undefined);
+  setField('persona', cleanMultiline(input.persona, 600), input.persona !== undefined);
+  setField('expressions', cleanMultiline(input.expressions, 300), input.expressions !== undefined);
+  setField('defaultOutfit', cleanStr(input.defaultOutfit, 48), input.defaultOutfit !== undefined);
+  setField('outfitByContext', cleanOutfitByContext(input.outfitByContext), input.outfitByContext !== undefined);
+  setField('loras', cleanLoras(input.loras), input.loras !== undefined);
+
+  const requestedCover = input.cover !== undefined ? cleanStr(input.cover, 120) : cleanStr(existing.cover, 120);
+  if (requestedCover && imgs.includes(requestedCover)) {
+    nextMeta.cover = requestedCover;
+  } else if (imgs.length > 0 && !requestedCover) {
+    nextMeta.cover = imgs[0];
+  } else if (requestedCover && !imgs.includes(requestedCover)) {
+    nextMeta.cover = imgs[0] ?? '';
+  }
+
+  nextMeta.updatedAt = Date.now();
+  writeJsonAtomic(metaPath, nextMeta);
+
+  const snap = scanStudioLibrary(dataDir);
+  const saved = snap.byCategory[input.category].find((e) => e.id === targetId);
+  if (!saved) {
+    throw new Error('保存素材条目后读取失败');
+  }
+  return saved;
+}
+
+/** 解码前端传来的 dataUrl 图片，校验格式与大小上限。 */
+export function decodeImageDataUrl(dataUrl: string): { bytes: Buffer; ext: string; mime: string } {
+  if (typeof dataUrl !== 'string' || dataUrl.length > 64 + Math.ceil(MAX_IMAGE_BYTES / 3) * 4) {
+    throw new Error('图片体积超过 10MB 上限或格式无效');
+  }
+  const match = DATA_URL_RE.exec(dataUrl.trim());
+  if (!match) {
+    throw new Error('仅支持 PNG / JPG / WebP / GIF 格式图片');
+  }
+  const b64 = match[2].replace(/\s+/g, '');
+  const bytes = Buffer.from(b64, 'base64');
+  if (bytes.length === 0 || bytes.length > MAX_IMAGE_BYTES) {
+    throw new Error('图片内容为空或超过 10MB 上限');
+  }
+  const sniffed = sniffStudioImage(bytes);
+  if (!sniffed) {
+    throw new Error('图片文件头校验未通过，请确认是有效图片文件');
+  }
+  return { bytes, ext: sniffed.ext, mime: sniffed.mime };
+}
+
+/** 给指定素材条目新增一张参考图（支持 dataUrl 上传或本地文件路径导入）。 */
+export function addStudioEntryImage(
+  dataDir: string,
+  category: StudioLibraryCategory,
+  id: string,
+  input: { dataUrl?: string; filePath?: string; filename?: string; setAsCover?: boolean },
+): { entry: StudioLibraryEntry; filename: string } {
+  if (!isValidLibraryCategory(category)) {
+    throw new Error(`不支持的素材分类：${String(category)}`);
+  }
+  const safeId = safeSlug(id);
+  if (!safeId) throw new Error('条目 ID 不能为空');
+  const dir = ensureEntryDirectory(dataDir, category, safeId);
+
+  let bytes: Buffer;
+  let ext: string;
+  if (input.dataUrl) {
+    const decoded = decodeImageDataUrl(input.dataUrl);
+    bytes = decoded.bytes;
+    ext = decoded.ext;
+  } else if (input.filePath) {
+    const srcPath = String(input.filePath).trim();
+    if (!srcPath || !existsSync(srcPath) || !statSync(srcPath).isFile()) {
+      throw new Error('指定的本地图片文件不存在');
+    }
+    const st = statSync(srcPath);
+    if (st.size <= 0 || st.size > MAX_IMAGE_BYTES) {
+      throw new Error('本地图片文件为空或超过 10MB 上限');
+    }
+    bytes = readFileSync(srcPath);
+    const sniffed = sniffStudioImage(bytes);
+    if (!sniffed) {
+      throw new Error('指定文件不是受支持的 PNG / JPG / WebP / GIF 图片');
+    }
+    ext = sniffed.ext;
+  } else {
+    throw new Error('需要提供图片内容（dataUrl）或本地路径（filePath）');
+  }
+
+  const rawStem = safeSlug(basename(input.filename || 'ref', extname(input.filename || 'ref'))) || 'ref';
+  const hash = createHash('sha256').update(bytes).digest('hex').slice(0, 6);
+  let filename = `${rawStem}.${ext}`;
+  if (existsSync(join(dir, filename))) {
+    filename = `${rawStem}-${hash}.${ext}`;
+  }
+  const dest = assertInside(dir, join(dir, filename));
+  writeFileSync(dest, bytes);
+
+  const metaPath = assertInside(dir, join(dir, ENTRY_FILE));
+  const meta = existsSync(metaPath) ? parseEntryJson(metaPath, []) : { name: safeId };
+  const imgs = listImagesInDir(dir);
+  if (input.setAsCover || !meta.cover || !imgs.includes(String(meta.cover))) {
+    meta.cover = filename;
+  }
+  meta.updatedAt = Date.now();
+  writeJsonAtomic(metaPath, meta);
+
+  const snap = scanStudioLibrary(dataDir);
+  const entry = snap.byCategory[category].find((e) => e.id === safeId);
+  if (!entry) throw new Error('上传参考图后刷新条目失败');
+  return { entry, filename };
+}
+
+/** 指定条目的封面图片。 */
+export function setStudioEntryCover(
+  dataDir: string,
+  category: StudioLibraryCategory,
+  id: string,
+  filename: string,
+): StudioLibraryEntry {
+  const safeId = safeSlug(id);
+  const safeFile = basename(String(filename ?? '').trim());
+  if (!safeId || !safeFile) throw new Error('条目 ID 与封面文件名不能为空');
+  const dir = ensureEntryDirectory(dataDir, category, safeId);
+  const target = assertInside(dir, join(dir, safeFile));
+  if (!existsSync(target) || !statSync(target).isFile()) {
+    throw new Error(`参考图不存在：${safeFile}`);
+  }
+  const metaPath = assertInside(dir, join(dir, ENTRY_FILE));
+  const meta = existsSync(metaPath) ? parseEntryJson(metaPath, []) : { name: safeId };
+  meta.cover = safeFile;
+  meta.updatedAt = Date.now();
+  writeJsonAtomic(metaPath, meta);
+
+  const snap = scanStudioLibrary(dataDir);
+  const entry = snap.byCategory[category].find((e) => e.id === safeId);
+  if (!entry) throw new Error('设置封面后刷新条目失败');
+  return entry;
+}
+
+/** 删除条目下的单张参考图。 */
+export function removeStudioEntryImage(
+  dataDir: string,
+  category: StudioLibraryCategory,
+  id: string,
+  filename: string,
+): StudioLibraryEntry {
+  const safeId = safeSlug(id);
+  const safeFile = basename(String(filename ?? '').trim());
+  if (!safeId || !safeFile) throw new Error('条目 ID 与文件名不能为空');
+  const dir = ensureEntryDirectory(dataDir, category, safeId);
+  const target = assertInside(dir, join(dir, safeFile));
+  if (existsSync(target) && statSync(target).isFile()) {
+    unlinkSync(target);
+  }
+  const metaPath = assertInside(dir, join(dir, ENTRY_FILE));
+  const meta = existsSync(metaPath) ? parseEntryJson(metaPath, []) : { name: safeId };
+  const remaining = listImagesInDir(dir);
+  if (!meta.cover || String(meta.cover) === safeFile || !remaining.includes(String(meta.cover))) {
+    meta.cover = remaining[0] ?? '';
+  }
+  meta.updatedAt = Date.now();
+  writeJsonAtomic(metaPath, meta);
+
+  const snap = scanStudioLibrary(dataDir);
+  const entry = snap.byCategory[category].find((e) => e.id === safeId);
+  if (!entry) throw new Error('删除图片后刷新条目失败');
+  return entry;
+}
+
+/** 将整个素材条目安全移入回收站 .trash/。 */
+export function removeStudioEntry(
+  dataDir: string,
+  category: StudioLibraryCategory,
+  id: string,
+): { removed: boolean; trashPath?: string } {
+  if (!isValidLibraryCategory(category)) {
+    throw new Error(`不支持的素材分类：${String(category)}`);
+  }
+  const root = ensureStudioLibrary(dataDir);
+  const catDir = join(root, category);
+  const safeId = safeSlug(id);
+  if (!safeId) return { removed: false };
+
+  const trashRoot = join(root, TRASH_DIR, category);
+  ensureDir(trashRoot);
+  const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
+
+  const dirTarget = assertInside(catDir, join(catDir, safeId));
+  if (existsSync(dirTarget) && statSync(dirTarget).isDirectory()) {
+    const dst = assertInside(trashRoot, join(trashRoot, `${safeId}-${stamp}`));
+    renameSync(dirTarget, dst);
+    return { removed: true, trashPath: dst };
+  }
+
+  // 检查散图
+  const looseHit = readdirSync(catDir).find(
+    (n) => IMAGE_EXT_RE.test(n) && basename(n, extname(n)) === safeId,
+  );
+  if (looseHit) {
+    const src = assertInside(catDir, join(catDir, looseHit));
+    const dst = assertInside(trashRoot, join(trashRoot, `${stamp}-${looseHit}`));
+    renameSync(src, dst);
+    return { removed: true, trashPath: dst };
+  }
+
+  return { removed: false };
+}
+
+/** 解析条目封面或指定参考图的绝对路径（供后端读取）。 */
+export function resolveStudioImagePath(
+  dataDir: string,
+  category: StudioLibraryCategory,
+  id: string,
+  filename?: string,
+): string | null {
+  const snap = scanStudioLibrary(dataDir);
+  const entry = snap.byCategory[category].find((e) => e.id === id);
+  if (!entry || entry.images.length === 0) return null;
+  const targetFile = filename ? basename(filename) : entry.cover || entry.images[0];
+  if (!targetFile || !entry.images.includes(targetFile)) return null;
+  const catDir = join(studioLibraryRoot(dataDir), category);
+  const full = entry.loose
+    ? assertInside(catDir, join(catDir, targetFile))
+    : assertInside(join(catDir, entry.id), join(catDir, entry.id, targetFile));
+  return existsSync(full) ? full : null;
+}
+
+/** 读取条目封面或指定参考图为 dataUrl，供 WebUI 面板直接预览。 */
+export function readStudioImageDataUrl(
+  dataDir: string,
+  category: StudioLibraryCategory,
+  id: string,
+  filename?: string,
+): { ok: true; dataUrl: string; filename: string; bytes: number } | { ok: false; error: string } {
+  const filePath = resolveStudioImagePath(dataDir, category, id, filename);
+  if (!filePath) return { ok: false, error: '该条目暂无参考图' };
+  try {
+    const buf = readFileSync(filePath);
+    const sniffed = sniffStudioImage(buf);
+    if (!sniffed) return { ok: false, error: '图片格式不受支持' };
+    return {
+      ok: true,
+      dataUrl: `data:${sniffed.mime};base64,${buf.toString('base64')}`,
+      filename: basename(filePath),
+      bytes: buf.length,
+    };
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : String(err) };
+  }
+}

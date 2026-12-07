@@ -1,0 +1,76 @@
+/**
+ * 朝暮温-夕拾温 · 内置工坊（衣柜与共享素材库 / 预留生图工坊）核心类型定义。
+ * 资产目录位于 <dataDir>/studio/library/，衣柜服饰与生图参考图同源共享。
+ */
+
+export const STUDIO_LIBRARY_CATEGORIES = ['characters', 'outfits', 'scenes', 'props'] as const;
+
+export type StudioLibraryCategory = (typeof STUDIO_LIBRARY_CATEGORIES)[number];
+
+export const STUDIO_CATEGORY_LABELS: Record<StudioLibraryCategory, string> = {
+  characters: '人物人设',
+  outfits: '服饰衣柜',
+  scenes: '场景库',
+  props: '道具库',
+};
+
+/** 通用本地 ComfyUI LoRA 绑定（键可为 illustrious / anima / moss / krea2 / qwen 或任意自定义架构名）。 */
+export interface StudioLoraBinding {
+  file: string;
+  strength?: number;
+  trigger?: string;
+}
+
+/** 单条素材库记录（服饰、人物、场景或道具）。 */
+export interface StudioLibraryEntry {
+  id: string;
+  category: StudioLibraryCategory;
+  name: string;
+  aliases: string[];
+  tags: string[];
+  seasons: string[];
+  occasions: string[];
+  /** 外观、款式或空间描述，会参与生图提示词拼接。 */
+  desc: string;
+  /** 人设或内部备注，仅给对话模型看，不发给生图接口。 */
+  persona: string;
+  /** 神态习惯特点（人物类可选）。 */
+  expressions: string;
+  /** 默认服饰正名（人物或场景可选）。 */
+  defaultOutfit: string;
+  /** 情境名称到服饰正名的映射（如 {"睡前":"毛绒睡衣"}）。 */
+  outfitByContext: Record<string, string>;
+  /** 按本地架构名绑定的 LoRA 映射表。 */
+  loras: Record<string, StudioLoraBinding>;
+  /** 封面文件名；留空则取 images[0]。 */
+  cover: string;
+  /** 该条目下的参考图文件名列表（封面始终排在首位）。 */
+  images: string[];
+  /** 是否为根目录散图条目（无独立子目录与 entry.json）。 */
+  loose: boolean;
+  updatedAt: number;
+}
+
+export interface StudioLibrarySnapshot {
+  root: string;
+  byCategory: Record<StudioLibraryCategory, StudioLibraryEntry[]>;
+  problems: string[];
+}
+
+export interface WardrobeHistoryItem {
+  at: number;
+  outfit: string;
+  by: 'owner' | 'companion' | 'schedule';
+  note?: string;
+}
+
+/** 当前穿着状态与换装记录。 */
+export interface WardrobeState {
+  currentOutfit: string;
+  currentOutfitId?: string;
+  situation?: string;
+  note?: string;
+  changedAt: number;
+  changedBy: 'owner' | 'companion' | 'schedule';
+  history: WardrobeHistoryItem[];
+}

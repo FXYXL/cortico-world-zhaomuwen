@@ -1,0 +1,408 @@
+/**
+ * 生活手记模块：
+ * 支持手动邀请猫猫写手记、配置每日定时提醒（含可选提示词）与手记字数上限调节；
+ * 阅读流支持按天折叠、日期真分页、主题筛选与关键词搜索。
+ */
+import { useEffect, useMemo, useState, type FormEvent } from 'react';
+import { Bell, BookOpen, Save, Search, Send, Sliders } from 'lucide-react';
+import {
+  formatFriendlyDay,
+  formatLocalClock,
+  formatLocalDayKey,
+  toErrorMessage,
+} from '../../api/client';
+import type { JournalConfigPayload, JournalEntry } from '../../api/types';
+import { CollapsibleSection } from '../../components/CollapsibleSection';
+import { PaginationBar } from '../../components/PaginationBar';
+import type { ModuleRuntimeProps } from '../../shell/types';
+
+export function JournalView({ ctx, dashboard, loadingDashboard, refreshDashboard, petDisplayName }: ModuleRuntimeProps) {
+  const petName = petDisplayName || '她';
+  const [kindFilter, setKindFilter] = useState<string>('全部');
+  const [query, setQuery] = useState<string>('');
+  const [page, setPage] = useState<number>(1);
+  const [pageSize, setPageSize] = useState<number>(10);
+  const [expandedDays, setExpandedDays] = useState<Record<string, boolean>>({});
+
+  /** 手动邀请写手记状态 */
+  const [invitePrompt, setInvitePrompt] = useState<string>('');
+  const [inviting, setInviting] = useState<boolean>(false);
+
+  /** 定时提醒与字数配置状态 */
+  const [reminderEnabled, setReminderEnabled] = useState<boolean>(
+    dashboard?.journalConfig?.reminderEnabled ?? false,
+  );
+  const [reminderTime, setReminderTime] = useState<string>(
+    dashboard?.journalConfig?.reminderTime || '22:00',
+  );
+  const [reminderPrompt, setReminderPrompt] = useState<string>(
+    dashboard?.journalConfig?.reminderPrompt || '',
+  );
+  const [maxChars, setMaxChars] = useState<number>(dashboard?.journalConfig?.maxChars ?? 600);
+  const [contextChars, setContextChars] = useState<number>(dashboard?.journalConfig?.contextChars ?? 160);
+  const [savingConfig, setSavingConfig] = useState<boolean>(false);
+  const [notice, setNotice] = useState<string>('');
+  const [error, setError] = useState<string>('');
+
+  useEffect(() => {
+    let alive = true;
+    const loadConfig = async () => {
+      try {
+        const cfg = await ctx.invoke<JournalConfigPayload>('life_journal_config');
+        if (!alive || ctx.signal.aborted) return;
+        setReminderEnabled(cfg.reminderEnabled);
+        setReminderTime(cfg.reminderTime || '22:00');
+        setReminderPrompt(cfg.reminderPrompt || '');
+        setMaxChars(cfg.maxChars);
+        setContextChars(cfg.contextChars);
+      } catch {
+        // 离线或旧接口忽略
+      }
+    };
+    void loadConfig();
+    return () => {
+      alive = false;
+    };
+  }, [ctx]);
+
+  const entries = dashboard?.journal ?? [];
+
+  const kinds = useMemo(() => {
+    const map = new Map<string, number>();
+    for (const item of entries) {
+      const k = item.kind || '日常';
+      map.set(k, (map.get(k) || 0) + 1);
+    }
+    return Array.from(map.entries()).sort((a, b) => b[1] - a[1]);
+  }, [entries]);
+
+  const filtered = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    return entries
+      .filter((item) => {
+        if (kindFilter !== '全部' && (item.kind || '日常') !== kindFilter) return false;
+        if (q && !`${item.kind} ${item.text}`.toLowerCase().includes(q)) return false;
+        return true;
+      })
+      .slice()
+      .sort((a, b) => Date.parse(b.ts) - Date.parse(a.ts));
+  }, [entries, kindFilter, query]);
+
+  const groupedByDay = useMemo(() => {
+    const groups = new Map<string, JournalEntry[]>();
+    for (const item of filtered) {
+      const day = formatLocalDayKey(item.ts);
+      const list = groups.get(day) ?? [];
+      list.push(item);
+      groups.set(day, list);
+    }
+    return Array.from(groups.entries());
+  }, [filtered]);
+
+  const totalPages = Math.max(1, Math.ceil(groupedByDay.length / pageSize));
+  const safePage = Math.min(page, totalPages);
+  const pageGroups = useMemo(() => {
+    const start = (safePage - 1) * pageSize;
+    return groupedByDay.slice(start, start + pageSize);
+  }, [groupedByDay, safePage, pageSize]);
+
+  const isDayOpen = (day: string, indexInPage: number): boolean => {
+    if (day in expandedDays) return expandedDays[day];
+    return indexInPage < 3;
+  };
+
+  const setAllPageDays = (open: boolean) => {
+    setExpandedDays((prev) => {
+      const next = { ...prev };
+      for (const [day] of pageGroups) next[day] = open;
+      return next;
+    });
+  };
+
+  const handleInviteJournal = async (e: FormEvent) => {
+    e.preventDefault();
+    setInviting(true);
+    setError('');
+    setNotice('');
+    try {
+      const res = await ctx.invoke<{ delivered: boolean; date: string }>('life_request_journal', [{
+        prompt: invitePrompt.trim(),
+      }]);
+      if (res.delivered) {
+        setInvitePrompt('');
+        setNotice(`已邀请${petName}为 ${res.date} 写一篇生活手记，写完后点击右上角刷新即可查看。`);
+      } else {
+        setError(`邀请未能送达${petName}（宿主未确认投递），请检查实例是否在线后重试。`);
+      }
+    } catch (err) {
+      setError(toErrorMessage(err));
+    } finally {
+      setInviting(false);
+    }
+  };
+
+  const handleSaveConfig = async (e: FormEvent) => {
+    e.preventDefault();
+    setSavingConfig(true);
+    setError('');
+    setNotice('');
+    try {
+      const saved = await ctx.invoke<JournalConfigPayload>('life_journal_config', [{
+        reminderEnabled,
+        reminderTime,
+        reminderPrompt: reminderPrompt.trim(),
+        maxChars,
+        contextChars,
+      }]);
+      setReminderEnabled(saved.reminderEnabled);
+      setReminderTime(saved.reminderTime);
+      setReminderPrompt(saved.reminderPrompt);
+      setMaxChars(saved.maxChars);
+      setContextChars(saved.contextChars);
+      setNotice('生活手记的定时提醒与字数设置已保存并生效。');
+      await refreshDashboard();
+    } catch (err) {
+      setError(toErrorMessage(err));
+    } finally {
+      setSavingConfig(false);
+    }
+  };
+
+  if (!dashboard && loadingDashboard) {
+    return <div className="cw-empty">正在翻开生活手记…</div>;
+  }
+
+  return (
+    <div className="cw-stack">
+      {error && <div className="cw-banner is-error">{error}</div>}
+      {notice && <div className="cw-banner">{notice}</div>}
+
+      {/* 手记小助手：手动邀请 + 定时提醒 + 字数调节 */}
+      <div className="cw-grid-2">
+        <section className="cw-card cw-stack-sm">
+          <div className="cw-card-head" style={{ marginBottom: 2 }}>
+            <h3 className="cw-card-title">
+              <Send size={14} /> 邀请{petName}写手记
+            </h3>
+            <span className="cw-pill tone-accent">单篇上限 {maxChars} 字</span>
+          </div>
+          <form onSubmit={(e) => void handleInviteJournal(e)} className="cw-stack-sm">
+            <textarea
+              className="cw-textarea"
+              rows={2}
+              maxLength={200}
+              placeholder={`可选：给${petName}一点主题或方向提示（如「写写今天折腾日历的心情」），留空则由她自由发挥…`}
+              value={invitePrompt}
+              onChange={(e) => setInvitePrompt(e.target.value)}
+            />
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+              <span style={{ fontSize: 12, color: 'var(--cw-ink-3)' }}>
+                会自动带上今日实录、记忆、天气与节日素材
+              </span>
+              <button type="submit" className="cw-btn is-sm is-primary" disabled={inviting}>
+                <Send size={13} /> {inviting ? '发送中…' : '邀请写一篇'}
+              </button>
+            </div>
+          </form>
+        </section>
+
+        <section className="cw-card cw-stack-sm">
+          <div className="cw-card-head" style={{ marginBottom: 2 }}>
+            <h3 className="cw-card-title">
+              <Bell size={14} /> 定时提醒与字数设置
+            </h3>
+            <span className={`cw-pill ${reminderEnabled ? 'tone-ok' : ''}`}>
+              {reminderEnabled ? `每天 ${reminderTime}` : '定时已关'}
+            </span>
+          </div>
+          <form onSubmit={(e) => void handleSaveConfig(e)} className="cw-stack-sm">
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10, flexWrap: 'wrap' }}>
+              <label style={{ display: 'inline-flex', alignItems: 'center', gap: 7, fontSize: 13, cursor: 'pointer' }}>
+                <input
+                  type="checkbox"
+                  checked={reminderEnabled}
+                  onChange={(e) => setReminderEnabled(e.target.checked)}
+                />
+                <span>每日定时轻唤写手记（当天已写则自动跳过）</span>
+              </label>
+              <input
+                type="time"
+                className="cw-input"
+                style={{ width: 112 }}
+                value={reminderTime}
+                onChange={(e) => setReminderTime(e.target.value)}
+              />
+            </div>
+
+            <input
+              type="text"
+              className="cw-input"
+              maxLength={200}
+              placeholder="可选：定时提醒时的默认提示词（留空则让她自由发挥）…"
+              value={reminderPrompt}
+              onChange={(e) => setReminderPrompt(e.target.value)}
+            />
+
+            <div className="cw-grid-2" style={{ gap: 8 }}>
+              <label className="cw-field">
+                <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+                  <Sliders size={11} /> 单篇字数上限（80–2000）
+                </span>
+                <input
+                  type="number"
+                  className="cw-input"
+                  min={80}
+                  max={2000}
+                  step={20}
+                  value={maxChars}
+                  onChange={(e) => setMaxChars(Number(e.target.value) || 600)}
+                />
+              </label>
+              <label className="cw-field">
+                <span>上下文预览字数（40–800）</span>
+                <input
+                  type="number"
+                  className="cw-input"
+                  min={40}
+                  max={800}
+                  step={20}
+                  value={contextChars}
+                  onChange={(e) => setContextChars(Number(e.target.value) || 160)}
+                />
+              </label>
+            </div>
+
+            <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
+              <button type="submit" className="cw-btn is-sm is-primary" disabled={savingConfig}>
+                <Save size={13} /> {savingConfig ? '保存中…' : '保存设置'}
+              </button>
+            </div>
+          </form>
+        </section>
+      </div>
+
+      {/* 统计栏 */}
+      <div className="cw-stat-strip" style={{ justifyContent: 'space-between', alignItems: 'center' }}>
+        <div style={{ display: 'flex', gap: 22, flexWrap: 'wrap' }}>
+          <div className="cw-stat-item">
+            <b>{entries.length}</b>
+            <span>篇生活手记</span>
+          </div>
+          <div className="cw-stat-item">
+            <b>{groupedByDay.length}</b>
+            <span>个记录日期</span>
+          </div>
+          <div className="cw-stat-item">
+            <b>{kinds.length}</b>
+            <span>种主题</span>
+          </div>
+        </div>
+        {pageGroups.length > 0 && (
+          <div style={{ display: 'flex', gap: 6 }}>
+            <button type="button" className="cw-btn is-sm is-ghost" onClick={() => setAllPageDays(true)}>
+              展开本页全部
+            </button>
+            <button type="button" className="cw-btn is-sm is-ghost" onClick={() => setAllPageDays(false)}>
+              收起本页全部
+            </button>
+          </div>
+        )}
+      </div>
+
+      {/* 检索与分类筛选 */}
+      <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap', alignItems: 'center' }}>
+        <div className="cw-search-wrap">
+          <span className="cw-search-icon">
+            <Search size={15} />
+          </span>
+          <input
+            type="search"
+            className="cw-input has-icon"
+            placeholder="在手记中搜索关键词…"
+            value={query}
+            onChange={(e) => {
+              setQuery(e.target.value);
+              setPage(1);
+            }}
+          />
+        </div>
+        <div className="cw-chips">
+          <button
+            type="button"
+            className={`cw-chip${kindFilter === '全部' ? ' is-active' : ''}`}
+            onClick={() => {
+              setKindFilter('全部');
+              setPage(1);
+            }}
+          >
+            全部 <span className="cw-chip-count">{entries.length}</span>
+          </button>
+          {kinds.map(([k, count]) => (
+            <button
+              key={k}
+              type="button"
+              className={`cw-chip${kindFilter === k ? ' is-active' : ''}`}
+              onClick={() => {
+                setKindFilter(k);
+                setPage(1);
+              }}
+            >
+              {k} <span className="cw-chip-count">{count}</span>
+            </button>
+          ))}
+        </div>
+      </div>
+
+      {/* 按天折叠 + 日期真分页 */}
+      {groupedByDay.length === 0 ? (
+        <div className="cw-empty">
+          {entries.length === 0
+            ? '还没有生活手记；可以点上方「邀请写一篇」，或等她闲下来自然记下。'
+            : '没有找到符合筛选条件的手记。'}
+        </div>
+      ) : (
+        <div className="cw-stack-sm">
+          {pageGroups.map(([day, list], idx) => {
+            const open = isDayOpen(day, idx);
+            return (
+              <CollapsibleSection
+                key={day}
+                title={formatFriendlyDay(day)}
+                icon={<BookOpen size={14} />}
+                count={`${list.length} 篇`}
+                open={open}
+                onToggle={(next) => setExpandedDays((prev) => ({ ...prev, [day]: next }))}
+              >
+                <div className="cw-stack-sm">
+                  {list.map((entry, entryIdx) => (
+                    <article key={`${entry.ts}-${entryIdx}`} className="cw-card">
+                      <div className="cw-card-meta">
+                        <span className="cw-time">{formatLocalClock(entry.ts)}</span>
+                        <span className="cw-pill tone-accent">{entry.kind || '日常'}</span>
+                        <span className="cw-time" style={{ marginLeft: 'auto' }}>{entry.text.length} 字</span>
+                      </div>
+                      <p className="cw-prose">{entry.text}</p>
+                    </article>
+                  ))}
+                </div>
+              </CollapsibleSection>
+            );
+          })}
+
+          <PaginationBar
+            page={safePage}
+            pageSize={pageSize}
+            totalItems={groupedByDay.length}
+            unitLabel="天"
+            pageSizeOptions={[5, 10, 20]}
+            onPageChange={(next) => setPage(next)}
+            onPageSizeChange={(nextSize) => {
+              setPageSize(nextSize);
+              setPage(1);
+            }}
+          />
+        </div>
+      )}
+    </div>
+  );
+}

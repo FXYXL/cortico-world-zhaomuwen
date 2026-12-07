@@ -18,17 +18,6 @@ export interface PendingTrigger {
   threadId?: string;
 }
 
-/** 自己看之后，等角色决定分享时机的一次观看。 */
-export interface BiliWatchReview {
-  id: string;
-  bvid: string;
-  accountUid: string;
-  title: string;
-  at: string;
-  dueAt: string | null;
-  thought?: string;
-}
-
 /** 最近一次主动决策，面板用它画「为什么开口/没开口」的瀑布。 */
 export interface ProactiveDecisionRecord {
   at: string;
@@ -118,7 +107,6 @@ export interface CompanionState {
   restUntil: string;
   /** 事件/状态触发：等待正常主动路径消费；null 表示没有。 */
   pendingTrigger: PendingTrigger | null;
-  biliWatchReviews: BiliWatchReview[];
   /** 已触发过的 key → 时间，做每来源冷却。 */
   triggerSeen: Record<string, string>;
   /** 上一拍的日程 key / 睡眠状态，用于检测“刚开始/刚醒”。 */
@@ -147,6 +135,12 @@ export interface CompanionState {
   lastScreenProbeUserAt?: string | null;
   /** 上次低优先心跳的检查/触发时间，避免每个 tick 都掷骰子。 */
   lastHeartbeatAt?: string | null;
+  /** 最近一次推送的陪伴上下文稳定指纹，重启后用于避免内容未变时重复推送。 */
+  lastContextSig?: string;
+  /** 最近一次推送的陪伴上下文一次性提示指纹（情绪回声/待复核话头）。 */
+  lastContextTransient?: string;
+  /** 最近一次推送陪伴上下文时的事件游标，用于识别会话存储是否被清空重置。 */
+  lastContextCursor?: number;
 }
 
 interface ActivitySeed {
@@ -288,7 +282,6 @@ export function createInitialState(now: Date, tz: string, cfg: CompanionConfig):
     updatedAt: now.toISOString(),
     restUntil: '',
     pendingTrigger: null,
-    biliWatchReviews: [],
     triggerSeen: {},
     lastAgendaKey: '',
     lastSleeping: false,
@@ -306,6 +299,9 @@ export function createInitialState(now: Date, tz: string, cfg: CompanionConfig):
     lastScreenProbeAt: null,
     lastScreenProbeUserAt: null,
     lastHeartbeatAt: null,
+    lastContextSig: '',
+    lastContextTransient: '',
+    lastContextCursor: 0,
   };
 }
 

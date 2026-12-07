@@ -9,7 +9,7 @@ import { create, defaults } from '../src/index.ts';
 test('proactive 回执：有可见正文才算 spoken', async () => {
   const dataDir = mkdtempSync(join(tmpdir(), 'companion-tap-'));
   const w = create({
-    id: 'companion',
+    id: 'chaomuwen-xishuwen',
     cfg: { ...defaults(), enabled: true, proactiveEnabled: false, memoryCapture: false },
     timezone: 'Asia/Shanghai',
     botName: 'coo',
@@ -48,7 +48,7 @@ test('proactive 回执：有可见正文才算 spoken', async () => {
   assert.ok(tool);
   const out = await tool.handler({ action: 'trigger' }, {});
   assert.match(String(out), /唤醒/);
-  w.onEventsSettled([{ type: 'companion.proactive', source: 'companion', meta: { companionWake: '测试' } }], 'delivered');
+  w.onEventsSettled([{ type: 'companion.proactive', source: 'chaomuwen-xishuwen', meta: { companionWake: '测试' } }], 'delivered');
   w.outputTap().onEvent({ type: 'response.output_text.delta', delta: '我在。' });
   w.onTurnEnded();
   assert.equal(w.state.sentTexts.at(-1)?.text, '我在。');
@@ -61,7 +61,7 @@ test('proactive 回执：有可见正文才算 spoken', async () => {
 test('proactive 回执：没有可见正文只记 silent，不写 sentTexts', async () => {
   const dataDir = mkdtempSync(join(tmpdir(), 'companion-tap-silent-'));
   const w = create({
-    id: 'companion',
+    id: 'chaomuwen-xishuwen',
     cfg: { ...defaults(), enabled: true, proactiveEnabled: false, memoryCapture: false },
     timezone: 'Asia/Shanghai',
     botName: 'coo',
@@ -99,7 +99,7 @@ test('proactive 回执：没有可见正文只记 silent，不写 sentTexts', as
   const tool = w.tools().find((item) => item.name === 'companion_proactive');
   assert.ok(tool);
   await tool.handler({ action: 'trigger' }, {});
-  w.onEventsSettled([{ type: 'companion.proactive', source: 'companion', meta: { companionWake: '测试' } }], 'delivered');
+  w.onEventsSettled([{ type: 'companion.proactive', source: 'chaomuwen-xishuwen', meta: { companionWake: '测试' } }], 'delivered');
   w.outputTap().onEvent({ type: 'response.output_item.added', item: { type: 'function_call' } });
   w.onTurnEnded();
   assert.equal(w.state.sentTexts.length, 0);
@@ -112,7 +112,7 @@ test('proactive 回执：没有可见正文只记 silent，不写 sentTexts', as
 test('pet_say 工具调用也算 spoken', async () => {
   const dataDir = mkdtempSync(join(tmpdir(), 'companion-tap-say-'));
   const w = create({
-    id: 'companion',
+    id: 'chaomuwen-xishuwen',
     cfg: { ...defaults(), enabled: true, proactiveEnabled: false, memoryCapture: false },
     timezone: 'Asia/Shanghai',
     botName: 'coo',
@@ -150,7 +150,7 @@ test('pet_say 工具调用也算 spoken', async () => {
   const tool = w.tools().find((item) => item.name === 'companion_proactive');
   assert.ok(tool);
   await tool.handler({ action: 'trigger' }, {});
-  w.onEventsSettled([{ type: 'companion.proactive', source: 'companion', meta: { companionWake: '测试' } }], 'delivered');
+  w.onEventsSettled([{ type: 'companion.proactive', source: 'chaomuwen-xishuwen', meta: { companionWake: '测试' } }], 'delivered');
   w.outputTap().onEvent({ type: 'response.output_item.added', item: { id: 'c1', type: 'function_call', name: 'pet_say' } });
   w.outputTap().onEvent({ type: 'response.function_call_arguments.delta', item_id: 'c1', delta: '{"script":"我在。"}' });
   w.onTurnEnded();

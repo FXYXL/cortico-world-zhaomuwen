@@ -1,0 +1,274 @@
+/**
+ * 全景时光日历聚合器：
+ * 按月或按日汇聚日程计划、实际实录、记忆情绪与条数、生活手记、三轨待办、
+ * 纯本地农历/24节气/完整节日、法定「休/班」、天气归档/明日预报与纪念卡片。
+ */
+import type { MemoryRecord } from '../memory-store.ts';
+import type { JournalEntry, Profile } from '../store.ts';
+import { localDate } from '../time.ts';
+import type { WeatherSnapshot } from '../weather.ts';
+import { getChineseCalendarDay } from './chinese-calendar.ts';
+import { listUpcomingMilestones, matchMilestonesForDate, readMilestones } from './milestones.ts';
+import { isValidDateKey } from './schedule.ts';
+import { getStatutoryYearDays, type StatutoryDayInfo } from './statutory-holidays.ts';
+import { readDayActual, readDayPlan } from './store.ts';
+import { readWeatherHistory, resolveWeatherForDate } from './weather-archive.ts';
+import type {
+  CalendarDaySummary,
+  CalendarMonthPayload,
+  DayActual,
+  DayPlan,
+  DayWeatherRecord,
+  MilestoneCard,
+  UnifiedTodoItem,
+} from './types.ts';
+
+export function isValidMonthKey(month: string): boolean {
+  return typeof month === 'string' && /^\d{4}-(0[1-9]|1[0-2])$/.test(month);
+}
+
+export function daysInMonth(month: string): number {
+  const [y, m] = month.split('-').map(Number);
+  return new Date(Date.UTC(y, m, 0)).getUTCDate();
+}
+
+function matchAutoAnniversary(date: string, profile: Profile | undefined, firstMemoryDate: string): string {
+  const mmdd = date.slice(5, 10);
+  if (profile?.birthday) {
+    const b = profile.birthday.trim();
+    const bMmdd = b.length >= 10 ? b.slice(5, 10) : b.length === 5 ? b : '';
+    if (bMmdd && bMmdd === mmdd) {
+      return `${profile.name || '你'}的生日`;
+    }
+  }
+  if (firstMemoryDate && firstMemoryDate.slice(5, 10) === mmdd && date >= firstMemoryDate) {
+    const y0 = Number(firstMemoryDate.slice(0, 4));
+    const y1 = Number(date.slice(0, 4));
+    if (y1 === y0) return '初次相识';
+    if (y1 > y0) return `相伴 ${y1 - y0} 周年`;
+  }
+  return '';
+}
+
+function pickDominantEmotion(records: MemoryRecord[]): string | null {
+  const counts = new Map<string, number>();
+  for (const r of records) {
+    const label = r.details?.userEmotion?.label;
+    if (label) counts.set(label, (counts.get(label) || 0) + 1);
+  }
+  let best: string | null = null;
+  let max = 0;
+  for (const [label, count] of counts.entries()) {
+    if (count > max) {
+      max = count;
+      best = label;
+    }
+  }
+  return best;
+}
+
+export interface CalendarSourceInput {
+  dataDir: string;
+  tz: string;
+  today: string;
+  records: MemoryRecord[];
+  journal: JournalEntry[];
+  todos: UnifiedTodoItem[];
+  holidays: Record<string, string>;
+  profile?: Profile;
+  liveWeather?: WeatherSnapshot | null;
+  statutoryDays?: Record<string, StatutoryDayInfo>;
+  milestones?: MilestoneCard[];
+}
+
+/** 生成指定月份的全景日历汇总。 */
+export function buildCalendarMonth(month: string, src: CalendarSourceInput): CalendarMonthPayload {
+  const targetMonth = isValidMonthKey(month) ? month : src.today.slice(0, 7);
+  const year = Number(targetMonth.slice(0, 4));
+  const count = daysInMonth(targetMonth);
+
+  const statutoryDays = src.statutoryDays ?? getStatutoryYearDays(src.dataDir, year);
+  const weatherHistory = readWeatherHistory(src.dataDir);
+  const milestones = src.milestones ?? readMilestones(src.dataDir);
+
+  const recordsByDay = new Map<string, MemoryRecord[]>();
+  let earliestDate = '';
+  for (const r of src.records) {
+    if (r.archived || r.reviewStatus !== 'approved') continue;
+    const d = localDate(r.ts, src.tz);
+    if (!earliestDate || (d && d < earliestDate)) earliestDate = d;
+    if (d.startsWith(targetMonth)) {
+      const arr = recordsByDay.get(d) ?? [];
+      arr.push(r);
+      recordsByDay.set(d, arr);
+    }
+  }
+
+  const journalByDay = new Map<string, number>();
+  for (const j of src.journal) {
+    const d = localDate(j.ts, src.tz);
+    if (d.startsWith(targetMonth)) {
+      journalByDay.set(d, (journalByDay.get(d) || 0) + 1);
+    }
+  }
+
+  const todoDueByDay = new Map<string, number>();
+  for (const t of src.todos) {
+    if (t.status !== 'open') continue;
+    const d = t.dueDate || (t.dueText?.match(/\d{4}-\d{2}-\d{2}/)?.[0] ?? '');
+    if (d && d.startsWith(targetMonth)) {
+      todoDueByDay.set(d, (todoDueByDay.get(d) || 0) + 1);
+    }
+  }
+
+  const days: CalendarDaySummary[] = [];
+  for (let i = 1; i <= count; i += 1) {
+    const date = `${targetMonth}-${String(i).padStart(2, '0')}`;
+    const plan = readDayPlan(src.dataDir, date);
+    const actual = readDayActual(src.dataDir, date);
+    const dayRecords = recordsByDay.get(date) ?? [];
+    const cn = getChineseCalendarDay(date);
+    const stat = statutoryDays[date];
+    const dayWeather = resolveWeatherForDate(
+      weatherHistory,
+      date,
+      src.today,
+      src.liveWeather ?? null,
+      src.tz,
+    );
+    const matchedMilestones = matchMilestonesForDate(milestones, date);
+    const holidayName = cn?.festival || src.holidays[date] || '';
+    const autoSpecial = matchAutoAnniversary(date, src.profile, earliestDate);
+    const milestoneLabel = matchedMilestones[0]?.occurrenceLabel ?? '';
+
+    days.push({
+      date,
+      dayTypeName: plan?.dayType.name ?? '',
+      dayTypeId: plan?.dayType.id ?? '',
+      planSource: plan?.source ?? 'none',
+      planCount: plan?.items.length ?? 0,
+      actualCount: actual.done.length,
+      memoryCount: dayRecords.length,
+      journalCount: journalByDay.get(date) || 0,
+      dominantEmotion: pickDominantEmotion(dayRecords),
+      todoDueCount: todoDueByDay.get(date) || 0,
+      holidayName,
+      specialLabel: autoSpecial,
+      lunarShort: cn?.lunarShort ?? '',
+      lunarFull: cn?.lunarFull ?? '',
+      solarTerm: cn?.solarTerm ?? '',
+      ...(stat ? { statutoryType: stat.isOffDay ? 'off' : 'work', statutoryName: stat.name } : {}),
+      weather: dayWeather
+        ? {
+            city: dayWeather.city,
+            code: dayWeather.dominantCode,
+            text: dayWeather.dominantText,
+            minTemp: dayWeather.minTemp,
+            maxTemp: dayWeather.maxTemp,
+            latestTemp: dayWeather.latestTemp,
+            isForecast: dayWeather.isForecast,
+          }
+        : null,
+      milestoneCount: matchedMilestones.length,
+      milestoneLabel,
+    });
+  }
+
+  return {
+    month: targetMonth,
+    today: src.today,
+    days,
+    upcomingMilestones: listUpcomingMilestones(milestones, src.today, 30),
+  };
+}
+
+export interface CalendarDayDetailPayload {
+  date: string;
+  plan: DayPlan | null;
+  actual: DayActual;
+  memories: Array<{
+    id: string;
+    kind: string;
+    ts: string;
+    date: string;
+    text: string;
+    importance: number;
+    tags: string[];
+    details: Record<string, unknown>;
+  }>;
+  journal: JournalEntry[];
+  todos: UnifiedTodoItem[];
+  holidayName: string;
+  specialLabel: string;
+  lunarFull: string;
+  solarTerm: string;
+  statutoryType?: 'off' | 'work';
+  statutoryName?: string;
+  weather: DayWeatherRecord | null;
+  milestones: Array<MilestoneCard & { years?: number; occurrenceLabel: string }>;
+}
+
+/** 聚合单日全景详情（计划 + 实录 + 记忆 + 手记 + 待办 + 农历节气休班 + 天气 + 纪念卡片）。 */
+export function buildCalendarDayDetail(date: string, src: CalendarSourceInput): CalendarDayDetailPayload {
+  const safeDate = isValidDateKey(date) ? date : src.today;
+  const year = Number(safeDate.slice(0, 4));
+  const plan = readDayPlan(src.dataDir, safeDate);
+  const actual = readDayActual(src.dataDir, safeDate);
+  const cn = getChineseCalendarDay(safeDate);
+  const statutoryDays = src.statutoryDays ?? getStatutoryYearDays(src.dataDir, year);
+  const stat = statutoryDays[safeDate];
+  const weatherHistory = readWeatherHistory(src.dataDir);
+  const weather = resolveWeatherForDate(
+    weatherHistory,
+    safeDate,
+    src.today,
+    src.liveWeather ?? null,
+    src.tz,
+  );
+  const milestones = matchMilestonesForDate(src.milestones ?? readMilestones(src.dataDir), safeDate);
+
+  let earliestDate = '';
+  const memories = src.records
+    .filter((r) => {
+      if (r.archived || r.reviewStatus !== 'approved') return false;
+      const d = localDate(r.ts, src.tz);
+      if (!earliestDate || (d && d < earliestDate)) earliestDate = d;
+      return d === safeDate;
+    })
+    .sort((a, b) => Date.parse(b.ts) - Date.parse(a.ts))
+    .map((r) => ({
+      id: r.id,
+      kind: r.kind,
+      ts: r.ts,
+      date: safeDate,
+      text: r.text,
+      importance: r.importance,
+      tags: r.tags,
+      details: (r.details ?? {}) as Record<string, unknown>,
+    }));
+
+  const journal = src.journal
+    .filter((j) => localDate(j.ts, src.tz) === safeDate)
+    .sort((a, b) => Date.parse(b.ts) - Date.parse(a.ts));
+
+  const todos = src.todos.filter((t) => {
+    const due = t.dueDate || (t.dueText?.match(/\d{4}-\d{2}-\d{2}/)?.[0] ?? '');
+    return due === safeDate;
+  });
+
+  return {
+    date: safeDate,
+    plan,
+    actual,
+    memories,
+    journal,
+    todos,
+    holidayName: cn?.festival || src.holidays[safeDate] || '',
+    specialLabel: matchAutoAnniversary(safeDate, src.profile, earliestDate),
+    lunarFull: cn?.lunarFull ?? '',
+    solarTerm: cn?.solarTerm ?? '',
+    ...(stat ? { statutoryType: stat.isOffDay ? 'off' : 'work', statutoryName: stat.name } : {}),
+    weather,
+    milestones,
+  };
+}

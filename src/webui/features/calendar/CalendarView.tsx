@@ -1,0 +1,1029 @@
+/**
+ * 全景时光日历模块：
+ * 顶栏集成「时光月历」与「纪念墙」两子页签；
+ * 月历块与当日详情块支持各自独立收起，详情内所有区块均支持单独折叠与一键全展/全收；
+ * 完整呈现农历、二十四节气、传统/现代节日、法定「休/班」、每日天气变化与双向纪念卡片。
+ */
+import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react';
+import {
+  BookOpen,
+  CalendarDays,
+  CalendarHeart,
+  CheckCircle2,
+  ChevronLeft,
+  ChevronRight,
+  Cloud,
+  CloudLightning,
+  CloudRain,
+  CloudSnow,
+  CloudSun,
+  Eye,
+  EyeOff,
+  Heart,
+  Plus,
+  RefreshCw,
+  Send,
+  Sparkles,
+  Sun,
+  Wand2,
+} from 'lucide-react';
+import { formatFriendlyDay, formatLocalClock, toErrorMessage } from '../../api/client';
+import type {
+  CalendarDayDetailPayload,
+  CalendarMonthPayload,
+  MilestoneKind,
+  MilestoneTheme,
+} from '../../api/types';
+import { CollapsibleSection } from '../../components/CollapsibleSection';
+import { MemoryCard } from '../../components/MemoryCard';
+import type { ModuleRuntimeProps } from '../../shell/types';
+import { MilestoneWall } from './MilestoneWall';
+
+type CalendarSubTab = 'month' | 'wall';
+type DetailSectionKey = 'weather' | 'milestones' | 'todos' | 'actual' | 'plan' | 'journal' | 'memories';
+
+const WEEKDAYS_MON = ['一', '二', '三', '四', '五', '六', '日'];
+const SHOW_GRID_MEMO = 'cw.cal.showGrid';
+const SHOW_DETAIL_MEMO = 'cw.cal.showDetail';
+
+const EMO_COLOR: Record<string, string> = {
+  孤独: 'var(--cw-emo-lonely)',
+  焦虑: 'var(--cw-emo-anxious)',
+  疲惫: 'var(--cw-emo-tired)',
+  难过: 'var(--cw-emo-sad)',
+  开心: 'var(--cw-emo-happy)',
+  烦躁: 'var(--cw-emo-angry)',
+};
+
+function shiftMonth(ym: string, delta: number): string {
+  const [y, m] = ym.split('-').map(Number);
+  const d = new Date(Date.UTC(y, m - 1 + delta, 1));
+  return `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, '0')}`;
+}
+
+function WeatherGlyph({ code, size = 13 }: { code: number; size?: number }) {
+  if (code >= 95) return <CloudLightning size={size} />;
+  if (code >= 71 && code <= 86) return <CloudSnow size={size} />;
+  if ((code >= 51 && code <= 67) || (code >= 80 && code <= 82)) return <CloudRain size={size} />;
+  if (code === 0 || code === 1) return <Sun size={size} />;
+  if (code === 2) return <CloudSun size={size} />;
+  return <Cloud size={size} />;
+}
+
+export function CalendarView({
+  ctx,
+  dashboard,
+  navigate,
+  initialSubTab,
+  initialDate,
+  refreshDashboard,
+  petDisplayName,
+}: ModuleRuntimeProps) {
+  const petName = petDisplayName || '她';
+  const initialToday = dashboard?.now.date || new Date().toISOString().slice(0, 10);
+  const [subTab, setSubTab] = useState<CalendarSubTab>(() => (initialSubTab === 'wall' ? 'wall' : 'month'));
+  const [month, setMonth] = useState<string>(() => (initialDate || initialToday).slice(0, 7));
+  const [selectedDate, setSelectedDate] = useState<string>(() => initialDate || initialToday);
+  const [monthData, setMonthData] = useState<CalendarMonthPayload | null>(null);
+  const [dayDetail, setDayDetail] = useState<CalendarDayDetailPayload | null>(null);
+  const [loadingMonth, setLoadingMonth] = useState<boolean>(true);
+  const [loadingDay, setLoadingDay] = useState<boolean>(false);
+  const [syncingStatutory, setSyncingStatutory] = useState<boolean>(false);
+  const [error, setError] = useState<string>('');
+  const [notice, setNotice] = useState<string>('');
+  const [quickTodo, setQuickTodo] = useState<string>('');
+
+  /** 独立收起/展开月历块与当日详情块 */
+  const [showGrid, setShowGrid] = useState<boolean>(() => {
+    try {
+      return ctx.memo?.get<boolean>(SHOW_GRID_MEMO, true) !== false;
+    } catch {
+      return true;
+    }
+  });
+  const [showDetail, setShowDetail] = useState<boolean>(() => {
+    try {
+      return ctx.memo?.get<boolean>(SHOW_DETAIL_MEMO, true) !== false;
+    } catch {
+      return true;
+    }
+  });
+
+  /** 详情内部 7 个分区的折叠状态覆盖表 */
+  const [sectionOpenMap, setSectionOpenMap] = useState<Partial<Record<DetailSectionKey, boolean>>>({});
+
+  /** 日历详情就地快速新建纪念卡片 */
+  const [quickMilestoneOpen, setQuickMilestoneOpen] = useState<boolean>(false);
+  const [msTitle, setMsTitle] = useState<string>('');
+  const [msKind, setMsKind] = useState<MilestoneKind>('moment');
+  const [msTheme, setMsTheme] = useState<MilestoneTheme>('rose');
+  const [msNote, setMsNote] = useState<string>('');
+  const [msRepeat, setMsRepeat] = useState<boolean>(false);
+  const [msRemember, setMsRemember] = useState<boolean>(true);
+  const [busyAction, setBusyAction] = useState<boolean>(false);
+
+  useEffect(() => {
+    if (initialSubTab === 'wall' || initialSubTab === 'month') {
+      setSubTab(initialSubTab);
+    }
+  }, [initialSubTab]);
+
+  useEffect(() => {
+    if (initialDate && /^\d{4}-\d{2}-\d{2}$/.test(initialDate)) {
+      setSelectedDate(initialDate);
+      setMonth(initialDate.slice(0, 7));
+    }
+  }, [initialDate]);
+
+  const toggleShowGrid = () => {
+    setShowGrid((prev) => {
+      const next = !prev;
+      try {
+        ctx.memo?.set(SHOW_GRID_MEMO, next);
+      } catch {
+        // 忽略
+      }
+      return next;
+    });
+  };
+
+  const toggleShowDetail = () => {
+    setShowDetail((prev) => {
+      const next = !prev;
+      try {
+        ctx.memo?.set(SHOW_DETAIL_MEMO, next);
+      } catch {
+        // 忽略
+      }
+      return next;
+    });
+  };
+
+  const loadMonth = useCallback(async (targetMonth: string) => {
+    setLoadingMonth(true);
+    setError('');
+    try {
+      const res = await ctx.invoke<CalendarMonthPayload>('calendar_month', [targetMonth]);
+      if (!ctx.signal.aborted) setMonthData(res);
+    } catch (err) {
+      if (!ctx.signal.aborted) setError(toErrorMessage(err));
+    } finally {
+      if (!ctx.signal.aborted) setLoadingMonth(false);
+    }
+  }, [ctx]);
+
+  const loadDay = useCallback(async (date: string) => {
+    setLoadingDay(true);
+    try {
+      const res = await ctx.invoke<CalendarDayDetailPayload>('calendar_day', [date]);
+      if (!ctx.signal.aborted) setDayDetail(res);
+    } catch (err) {
+      if (!ctx.signal.aborted) setError(toErrorMessage(err));
+    } finally {
+      if (!ctx.signal.aborted) setLoadingDay(false);
+    }
+  }, [ctx]);
+
+  useEffect(() => {
+    void loadMonth(month);
+  }, [month, loadMonth]);
+
+  useEffect(() => {
+    void loadDay(selectedDate);
+  }, [selectedDate, loadDay]);
+
+  /** 按周一为首列计算月初前置空格数。 */
+  const leadingBlanks = useMemo(() => {
+    const first = new Date(`${month}-01T12:00:00Z`);
+    const day = first.getUTCDay();
+    return day === 0 ? 6 : day - 1;
+  }, [month]);
+
+  const [yearNum, monthNum] = month.split('-').map(Number);
+
+  const sectionDefaultOpen = useCallback((key: DetailSectionKey): boolean => {
+    if (!dayDetail) return true;
+    switch (key) {
+      case 'weather':
+        return Boolean(dayDetail.weather);
+      case 'milestones':
+        return dayDetail.milestones.length > 0 || quickMilestoneOpen;
+      case 'todos':
+        return dayDetail.todos.length > 0;
+      case 'actual':
+        return dayDetail.actual.done.length > 0;
+      case 'plan':
+        return Boolean(dayDetail.plan && dayDetail.plan.items.length > 0);
+      case 'journal':
+        return dayDetail.journal.length > 0;
+      case 'memories':
+        return dayDetail.memories.length > 0;
+      default:
+        return true;
+    }
+  }, [dayDetail, quickMilestoneOpen]);
+
+  const isSectionOpen = (key: DetailSectionKey): boolean => {
+    if (key in sectionOpenMap) return Boolean(sectionOpenMap[key]);
+    return sectionDefaultOpen(key);
+  };
+
+  const setAllSections = (open: boolean) => {
+    setSectionOpenMap({
+      weather: open,
+      milestones: open,
+      todos: open,
+      actual: open,
+      plan: open,
+      journal: open,
+      memories: open,
+    });
+  };
+
+  const handleSyncStatutory = async () => {
+    setSyncingStatutory(true);
+    setError('');
+    setNotice('');
+    try {
+      const res = await ctx.invoke<{ year: number; count: number }>('calendar_refresh_statutory', [yearNum]);
+      setNotice(`已同步 ${res.year} 年法定放假与调休安排（共 ${res.count} 天标记）。`);
+      await Promise.all([loadMonth(month), loadDay(selectedDate)]);
+    } catch (err) {
+      setError(toErrorMessage(err));
+    } finally {
+      setSyncingStatutory(false);
+    }
+  };
+
+  const handleQuickAddTodo = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!quickTodo.trim()) return;
+    setNotice('');
+    setError('');
+    try {
+      await ctx.invoke('todos_add', [{
+        track: 'personal',
+        text: quickTodo.trim(),
+        dueDate: selectedDate,
+        shareWithCompanion: true,
+      }]);
+      setQuickTodo('');
+      setNotice(`已为 ${selectedDate} 添加一条待办。`);
+      await Promise.all([loadDay(selectedDate), loadMonth(month)]);
+    } catch (err) {
+      setError(toErrorMessage(err));
+    }
+  };
+
+  const handleRequestPlan = async () => {
+    setNotice('');
+    setError('');
+    setBusyAction(true);
+    try {
+      const res = await ctx.invoke<{ dayType: string; delivered: boolean }>('life_request_plan', [selectedDate]);
+      if (res.delivered) {
+        setNotice(`已向${petName}发出 ${selectedDate} 规划邀请（推荐日型：${res.dayType}），她想好后会自动写回。`);
+      } else {
+        setError(`未能送达 ${selectedDate} 规划邀请（宿主未确认投递），请检查实例是否在线后重试。`);
+      }
+      await Promise.all([loadDay(selectedDate), loadMonth(month)]);
+    } catch (err) {
+      setError(toErrorMessage(err));
+    } finally {
+      setBusyAction(false);
+    }
+  };
+
+  const handleCreateQuickMilestone = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!msTitle.trim()) return;
+    setBusyAction(true);
+    setError('');
+    setNotice('');
+    try {
+      await ctx.invoke('milestones_save', [{
+        date: selectedDate,
+        title: msTitle.trim(),
+        kind: msKind,
+        repeatYearly: msRepeat,
+        theme: msTheme,
+        userNote: msNote.trim(),
+        remember: msRemember,
+      }]);
+      setMsTitle('');
+      setMsNote('');
+      setQuickMilestoneOpen(false);
+      setNotice(`已为 ${selectedDate} 珍藏一张纪念卡片。`);
+      await Promise.all([loadDay(selectedDate), loadMonth(month), refreshDashboard()]);
+    } catch (err) {
+      setError(toErrorMessage(err));
+    } finally {
+      setBusyAction(false);
+    }
+  };
+
+  const handleInviteMilestone = async (opts: { cardId?: string; title?: string }) => {
+    setBusyAction(true);
+    setError('');
+    setNotice('');
+    try {
+      const res = await ctx.invoke<{ delivered: boolean }>('milestones_invite', [{
+        date: selectedDate,
+        ...opts,
+      }]);
+      if (res.delivered) {
+        setNotice(
+          opts.cardId
+            ? `已邀请${petName}为「${opts.title || '这张纪念卡'}」写下她的寄语。`
+            : `已邀请${petName}为 ${selectedDate} 写一张纪念卡片。`,
+        );
+      } else {
+        setError(`邀请未能送达${petName}（宿主未确认投递），请检查实例状态后重试。`);
+      }
+    } catch (err) {
+      setError(toErrorMessage(err));
+    } finally {
+      setBusyAction(false);
+    }
+  };
+
+  const layoutClass = showGrid && showDetail ? 'cw-cal-layout' : 'cw-cal-layout is-single';
+
+  return (
+    <div className="cw-stack-sm">
+      {/* 顶栏子页签 + 独立收起/展开开关 */}
+      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+        <div className="cw-subtabs" role="tablist">
+          <button
+            type="button"
+            role="tab"
+            aria-selected={subTab === 'month'}
+            className={`cw-subtab${subTab === 'month' ? ' is-active' : ''}`}
+            onClick={() => setSubTab('month')}
+          >
+            <CalendarDays size={14} /> 时光月历
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={subTab === 'wall'}
+            className={`cw-subtab${subTab === 'wall' ? ' is-active' : ''}`}
+            onClick={() => setSubTab('wall')}
+          >
+            <CalendarHeart size={14} /> 纪念墙
+            {(monthData?.upcomingMilestones?.length ?? 0) > 0 && (
+              <span className="cw-chip-count">{monthData?.upcomingMilestones.length}</span>
+            )}
+          </button>
+        </div>
+
+        {subTab === 'month' && (
+          <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+            <button
+              type="button"
+              className={`cw-btn is-sm${showGrid ? '' : ' is-primary'}`}
+              onClick={toggleShowGrid}
+            >
+              {showGrid ? <EyeOff size={13} /> : <Eye size={13} />}
+              {showGrid ? '收起月历块' : '展开月历块'}
+            </button>
+            <button
+              type="button"
+              className={`cw-btn is-sm${showDetail ? '' : ' is-primary'}`}
+              onClick={toggleShowDetail}
+            >
+              {showDetail ? <EyeOff size={13} /> : <Eye size={13} />}
+              {showDetail ? '收起当日详情' : '展开当日详情'}
+            </button>
+          </div>
+        )}
+      </div>
+
+      {error && <div className="cw-banner is-error">{error}</div>}
+      {notice && <div className="cw-banner">{notice}</div>}
+
+      {/* 子页签 2：纪念墙 */}
+      {subTab === 'wall' ? (
+        <MilestoneWall
+          ctx={ctx}
+          petName={petName}
+          defaultDate={selectedDate}
+          onJumpDate={(date) => {
+            setSelectedDate(date);
+            setMonth(date.slice(0, 7));
+            setSubTab('month');
+            setShowDetail(true);
+          }}
+          onChanged={() => {
+            void Promise.all([loadMonth(month), loadDay(selectedDate), refreshDashboard()]);
+          }}
+        />
+      ) : !showGrid && !showDetail ? (
+        <div className="cw-empty">
+          月历块和当日详情块都收起来啦；点右上角的按钮就能随时展开任意一块。
+        </div>
+      ) : (
+        <div className={layoutClass}>
+          {/* 左侧月历网格 */}
+          {showGrid && (
+            <section className="cw-card cw-stack-sm">
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10, flexWrap: 'wrap' }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                  <button
+                    type="button"
+                    className="cw-icon-btn"
+                    title="上个月"
+                    onClick={() => setMonth((m) => shiftMonth(m, -1))}
+                  >
+                    <ChevronLeft size={15} />
+                  </button>
+                  <h3 style={{ margin: 0, fontSize: 17, fontWeight: 600, minWidth: 112, textAlign: 'center' }}>
+                    {yearNum} 年 {monthNum} 月
+                  </h3>
+                  <button
+                    type="button"
+                    className="cw-icon-btn"
+                    title="下个月"
+                    onClick={() => setMonth((m) => shiftMonth(m, 1))}
+                  >
+                    <ChevronRight size={15} />
+                  </button>
+                  <button
+                    type="button"
+                    className="cw-btn is-sm is-ghost"
+                    onClick={() => {
+                      const t = monthData?.today || initialToday;
+                      setMonth(t.slice(0, 7));
+                      setSelectedDate(t);
+                    }}
+                  >
+                    回到今天
+                  </button>
+                  <button
+                    type="button"
+                    className="cw-btn is-sm is-ghost"
+                    disabled={syncingStatutory}
+                    onClick={() => void handleSyncStatutory()}
+                    title={`联网同步 ${yearNum} 年国务院法定放假与调休数据`}
+                  >
+                    <RefreshCw size={12} /> {syncingStatutory ? '同步中…' : '同步休班'}
+                  </button>
+                </div>
+
+                <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap', fontSize: 11.5, color: 'var(--cw-ink-3)' }}>
+                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+                    <span className="cw-cal-badge is-off">休</span> 放假
+                  </span>
+                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+                    <span className="cw-cal-badge is-work">班</span> 调休
+                  </span>
+                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+                    <span className="cw-cal-dot" style={{ background: 'var(--cw-sage)' }} /> 实录
+                  </span>
+                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+                    <span className="cw-cal-dot" style={{ background: 'var(--cw-plum)' }} /> 记忆
+                  </span>
+                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+                    <span className="cw-cal-dot" style={{ background: 'var(--cw-amber)' }} /> 手记
+                  </span>
+                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+                    <span className="cw-cal-dot" style={{ background: 'var(--cw-rose)' }} /> 待办/纪念
+                  </span>
+                </div>
+              </div>
+
+              <div className="cw-cal-weekdays">
+                {WEEKDAYS_MON.map((w) => (
+                  <div key={w}>周{w}</div>
+                ))}
+              </div>
+
+              {loadingMonth && !monthData ? (
+                <div className="cw-empty">正在铺开时光月历…</div>
+              ) : (
+                <div className="cw-cal-grid">
+                  {Array.from({ length: leadingBlanks }).map((_, i) => (
+                    <div key={`blank-${i}`} className="cw-cal-cell is-empty" />
+                  ))}
+                  {(monthData?.days ?? []).map((cell) => {
+                    const isToday = cell.date === monthData?.today;
+                    const isSelected = cell.date === selectedDate;
+                    const dayNum = Number(cell.date.slice(8, 10));
+                    const emoColor = cell.dominantEmotion ? EMO_COLOR[cell.dominantEmotion] : undefined;
+                    const subText = cell.milestoneLabel || cell.specialLabel || cell.holidayName || cell.solarTerm || cell.lunarShort;
+                    const subTone =
+                      cell.milestoneLabel || cell.specialLabel
+                        ? 'var(--cw-rose)'
+                        : cell.holidayName
+                          ? 'var(--cw-accent)'
+                          : cell.solarTerm
+                            ? 'var(--cw-sage)'
+                            : 'var(--cw-ink-3)';
+
+                    return (
+                      <button
+                        key={cell.date}
+                        type="button"
+                        className={`cw-cal-cell${isToday ? ' is-today' : ''}${isSelected ? ' is-selected' : ''}`}
+                        onClick={() => {
+                          setSelectedDate(cell.date);
+                          if (!showDetail) setShowDetail(true);
+                        }}
+                      >
+                        <div className="cw-cal-cell-top">
+                          <span className="cw-cal-daynum">{dayNum}</span>
+                          <div style={{ display: 'inline-flex', alignItems: 'center', gap: 3 }}>
+                            {cell.weather && (
+                              <span
+                                className="cw-cal-weather-mini"
+                                title={`${cell.weather.city} ${cell.weather.text} ${cell.weather.minTemp}~${cell.weather.maxTemp}℃${cell.weather.isForecast ? '（预报）' : ''}`}
+                              >
+                                <WeatherGlyph code={cell.weather.code} size={11} />
+                              </span>
+                            )}
+                            {cell.statutoryType && (
+                              <span
+                                className={`cw-cal-badge ${cell.statutoryType === 'off' ? 'is-off' : 'is-work'}`}
+                                title={cell.statutoryName || (cell.statutoryType === 'off' ? '法定放假' : '调休补班')}
+                              >
+                                {cell.statutoryType === 'off' ? '休' : '班'}
+                              </span>
+                            )}
+                          </div>
+                        </div>
+
+                        {subText && (
+                          <div
+                            className="cw-cal-sublabel"
+                            style={{ color: subTone }}
+                            title={
+                              [cell.milestoneLabel, cell.specialLabel, cell.holidayName, cell.solarTerm, cell.lunarFull]
+                                .filter(Boolean)
+                                .join(' · ')
+                            }
+                          >
+                            {subText}
+                          </div>
+                        )}
+
+                        {cell.dayTypeName && (
+                          <div className="cw-cal-daytype" title={cell.dayTypeName}>
+                            {cell.dayTypeName}
+                          </div>
+                        )}
+
+                        <div className="cw-cal-dots">
+                          {cell.actualCount > 0 && (
+                            <span
+                              className="cw-cal-dot"
+                              style={{ background: 'var(--cw-sage)' }}
+                              title={`实录 ${cell.actualCount} 条`}
+                            />
+                          )}
+                          {cell.memoryCount > 0 && (
+                            <span
+                              className="cw-cal-dot"
+                              style={{ background: emoColor || 'var(--cw-plum)' }}
+                              title={`记忆 ${cell.memoryCount} 条${cell.dominantEmotion ? `（${cell.dominantEmotion}）` : ''}`}
+                            />
+                          )}
+                          {cell.journalCount > 0 && (
+                            <span
+                              className="cw-cal-dot"
+                              style={{ background: 'var(--cw-amber)' }}
+                              title={`手记 ${cell.journalCount} 篇`}
+                            />
+                          )}
+                          {(cell.todoDueCount > 0 || cell.milestoneCount > 0) && (
+                            <span
+                              className="cw-cal-dot"
+                              style={{ background: 'var(--cw-rose)' }}
+                              title={`${cell.milestoneCount > 0 ? `纪念卡片 ${cell.milestoneCount} 张 ` : ''}${cell.todoDueCount > 0 ? `到期待办 ${cell.todoDueCount} 条` : ''}`}
+                            />
+                          )}
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+            </section>
+          )}
+
+          {/* 右侧「那一天」全景详情栏 */}
+          {showDetail && (
+            <aside className="cw-cal-detail">
+              <div style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap' }}>
+                <div>
+                  <div style={{ fontWeight: 600, fontSize: 15.5 }}>{formatFriendlyDay(selectedDate)}</div>
+                  <div className="cw-time">
+                    {selectedDate}
+                    {dayDetail?.lunarFull ? ` · 农历${dayDetail.lunarFull}` : ''}
+                    {dayDetail?.solarTerm ? ` · ${dayDetail.solarTerm}` : ''}
+                  </div>
+                </div>
+                <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                  <button
+                    type="button"
+                    className="cw-btn is-sm is-ghost"
+                    disabled={busyAction}
+                    onClick={() => void handleRequestPlan()}
+                    title={`让${petName}重新规划这一天`}
+                  >
+                    <Wand2 size={13} /> 规划
+                  </button>
+                  <button
+                    type="button"
+                    className="cw-btn is-sm"
+                    onClick={() => navigate('schedule', { date: selectedDate })}
+                  >
+                    去日程
+                  </button>
+                </div>
+              </div>
+
+              {/* 节日 / 法定休班 / 自动纪念日标签 */}
+              {dayDetail && (dayDetail.specialLabel || dayDetail.holidayName || dayDetail.statutoryType) && (
+                <div className="cw-chips">
+                  {dayDetail.statutoryType && (
+                    <span className={`cw-pill ${dayDetail.statutoryType === 'off' ? 'tone-ok' : 'tone-warn'}`}>
+                      {dayDetail.statutoryType === 'off' ? '休' : '班'} · {dayDetail.statutoryName || (dayDetail.statutoryType === 'off' ? '法定假日' : '调休补班')}
+                    </span>
+                  )}
+                  {dayDetail.specialLabel && <span className="cw-pill tone-danger">{dayDetail.specialLabel}</span>}
+                  {dayDetail.holidayName && <span className="cw-pill tone-accent">{dayDetail.holidayName}</span>}
+                </div>
+              )}
+
+              {/* 一键展开 / 收起所有分区 */}
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
+                <span style={{ fontSize: 11.5, color: 'var(--cw-ink-3)' }}>点击各小节标题可单独折叠</span>
+                <div style={{ display: 'flex', gap: 6 }}>
+                  <button type="button" className="cw-btn is-sm is-ghost" onClick={() => setAllSections(true)}>
+                    全部展开
+                  </button>
+                  <button type="button" className="cw-btn is-sm is-ghost" onClick={() => setAllSections(false)}>
+                    全部收起
+                  </button>
+                </div>
+              </div>
+
+              {loadingDay && !dayDetail ? (
+                <div className="cw-empty" style={{ padding: '28px 12px' }}>正在翻开这一天…</div>
+              ) : dayDetail && (
+                <>
+                  {/* 快速给这一天加待办 */}
+                  <form onSubmit={(e) => void handleQuickAddTodo(e)} style={{ display: 'flex', gap: 6 }}>
+                    <input
+                      type="text"
+                      className="cw-input"
+                      placeholder={`给 ${selectedDate.slice(5)} 记一条待办…`}
+                      value={quickTodo}
+                      onChange={(e) => setQuickTodo(e.target.value)}
+                    />
+                    <button type="submit" className="cw-btn is-sm is-primary" disabled={!quickTodo.trim()}>
+                      <Plus size={13} />
+                    </button>
+                  </form>
+
+                  {/* 1. 今日天气与变化 */}
+                  <CollapsibleSection
+                    compact
+                    title={dayDetail.weather?.isForecast ? '明日天气预报' : '当日天气与变化'}
+                    icon={<WeatherGlyph code={dayDetail.weather?.dominantCode ?? 2} size={13} />}
+                    count={
+                      dayDetail.weather
+                        ? `${dayDetail.weather.dominantText} ${dayDetail.weather.minTemp}~${dayDetail.weather.maxTemp}℃`
+                        : '无记录'
+                    }
+                    open={isSectionOpen('weather')}
+                    onToggle={(next) => setSectionOpenMap((prev) => ({ ...prev, weather: next }))}
+                  >
+                    {!dayDetail.weather ? (
+                      <div style={{ fontSize: 12.5, color: 'var(--cw-ink-3)' }}>
+                        这一天没有留存天气记录（在配置中心开启天气并填好城市后会自动按天归档）。
+                      </div>
+                    ) : (
+                      <div className="cw-stack-sm" style={{ gap: 8 }}>
+                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 6, fontSize: 13 }}>
+                          <span>
+                            <b>{dayDetail.weather.city}</b> · {dayDetail.weather.dominantText}
+                            {dayDetail.weather.latestTemp !== undefined && !dayDetail.weather.isForecast
+                              ? `（最新 ${dayDetail.weather.latestTemp}℃）`
+                              : ''}
+                          </span>
+                          <span className="cw-pill tone-accent">
+                            {dayDetail.weather.minTemp}℃ ~ {dayDetail.weather.maxTemp}℃
+                            {typeof dayDetail.weather.precipProb === 'number' ? ` · 降水 ${dayDetail.weather.precipProb}%` : ''}
+                          </span>
+                        </div>
+                        {dayDetail.weather.changes.length > 0 && (
+                          <div className="cw-weather-timeline">
+                            {dayDetail.weather.changes.map((pt, i) => (
+                              <span key={`${pt.hm}-${i}`} className="cw-weather-node">
+                                <span className="cw-time">{pt.hm}</span>
+                                <WeatherGlyph code={pt.code} size={11} />
+                                <span>{pt.text} {pt.temp}℃</span>
+                              </span>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                    )}
+                  </CollapsibleSection>
+
+                  {/* 2. 纪念卡片 */}
+                  <CollapsibleSection
+                    compact
+                    title="纪念卡片"
+                    icon={<CalendarHeart size={13} />}
+                    count={dayDetail.milestones.length}
+                    open={isSectionOpen('milestones')}
+                    onToggle={(next) => setSectionOpenMap((prev) => ({ ...prev, milestones: next }))}
+                    actions={(
+                      <div style={{ display: 'flex', gap: 4 }}>
+                        <button
+                          type="button"
+                          className="cw-btn is-sm is-ghost"
+                          onClick={() => {
+                            setQuickMilestoneOpen((v) => !v);
+                            setSectionOpenMap((prev) => ({ ...prev, milestones: true }));
+                          }}
+                        >
+                          <Plus size={12} /> 写一张
+                        </button>
+                        <button
+                          type="button"
+                          className="cw-btn is-sm is-ghost"
+                          disabled={busyAction}
+                          onClick={() => void handleInviteMilestone({})}
+                          title={`邀请${petName}为这一天写一张纪念卡片`}
+                        >
+                          <Send size={12} /> 邀请她写
+                        </button>
+                      </div>
+                    )}
+                  >
+                    {quickMilestoneOpen && (
+                      <form
+                        onSubmit={(e) => void handleCreateQuickMilestone(e)}
+                        className="cw-stack-sm"
+                        style={{
+                          padding: 10,
+                          borderRadius: 'var(--cw-radius-sm)',
+                          background: 'var(--cw-surface-muted)',
+                          border: '1px solid var(--cw-border)',
+                          marginBottom: 8,
+                        }}
+                      >
+                        <input
+                          type="text"
+                          className="cw-input"
+                          placeholder="纪念卡片标题，例如：一起熬夜打磨工作台…"
+                          value={msTitle}
+                          onChange={(e) => setMsTitle(e.target.value)}
+                          required
+                        />
+                        <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                          <select
+                            className="cw-select"
+                            style={{ flex: 1, minWidth: 110 }}
+                            value={msKind}
+                            onChange={(e) => {
+                              const k = e.target.value as MilestoneKind;
+                              setMsKind(k);
+                              setMsRepeat(k === 'anniversary');
+                            }}
+                          >
+                            <option value="moment">纪念卡片</option>
+                            <option value="anniversary">每年纪念日</option>
+                            <option value="countdown">倒数日</option>
+                          </select>
+                          <select
+                            className="cw-select"
+                            style={{ flex: 1, minWidth: 100 }}
+                            value={msTheme}
+                            onChange={(e) => setMsTheme(e.target.value as MilestoneTheme)}
+                          >
+                            <option value="rose">玫瑰火漆</option>
+                            <option value="amber">琥珀暖灯</option>
+                            <option value="sage">青苔手账</option>
+                            <option value="plum">丁香夜读</option>
+                          </select>
+                        </div>
+                        <textarea
+                          className="cw-textarea"
+                          rows={2}
+                          placeholder="写下你的寄语（可选）…"
+                          value={msNote}
+                          onChange={(e) => setMsNote(e.target.value)}
+                        />
+                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                          <div style={{ display: 'flex', gap: 10, fontSize: 12, color: 'var(--cw-ink-2)' }}>
+                            <label style={{ display: 'inline-flex', alignItems: 'center', gap: 4, cursor: 'pointer' }}>
+                              <input type="checkbox" checked={msRepeat} onChange={(e) => setMsRepeat(e.target.checked)} />
+                              每年循环
+                            </label>
+                            <label style={{ display: 'inline-flex', alignItems: 'center', gap: 4, cursor: 'pointer' }}>
+                              <input type="checkbox" checked={msRemember} onChange={(e) => setMsRemember(e.target.checked)} />
+                              记入记忆
+                            </label>
+                          </div>
+                          <button type="submit" className="cw-btn is-sm is-primary" disabled={busyAction || !msTitle.trim()}>
+                            保存卡片
+                          </button>
+                        </div>
+                      </form>
+                    )}
+
+                    {dayDetail.milestones.length === 0 ? (
+                      <div style={{ fontSize: 12.5, color: 'var(--cw-ink-3)' }}>这一天还没有纪念卡片。</div>
+                    ) : (
+                      <div className="cw-stack-sm" style={{ gap: 8 }}>
+                        {dayDetail.milestones.map((card) => (
+                          <div key={card.id} className={`cw-milestone-card is-compact tone-${card.theme}`}>
+                            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6 }}>
+                              <b style={{ fontSize: 13.5 }}>{card.occurrenceLabel || card.title}</b>
+                              <button
+                                type="button"
+                                className="cw-btn is-sm is-ghost"
+                                disabled={busyAction}
+                                onClick={() => void handleInviteMilestone({ cardId: card.id, title: card.title })}
+                              >
+                                <Send size={11} /> {card.companionNote ? '请她续写' : '请她补一句'}
+                              </button>
+                            </div>
+                            {card.userNote && (
+                              <div className="cw-milestone-note">
+                                <div className="cw-milestone-note-label"><Heart size={10} /> 你的寄语</div>
+                                <div style={{ fontSize: 12.5 }}>{card.userNote}</div>
+                              </div>
+                            )}
+                            {card.companionNote && (
+                              <div className="cw-milestone-note is-companion">
+                                <div className="cw-milestone-note-label">
+                                  <Sparkles size={10} /> {petName}的寄语{card.companionMood ? ` · ${card.companionMood}` : ''}
+                                </div>
+                                <div style={{ fontSize: 12.5 }}>{card.companionNote}</div>
+                              </div>
+                            )}
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </CollapsibleSection>
+
+                  {/* 3. 当日待办与约定 */}
+                  <CollapsibleSection
+                    compact
+                    title="当日待办与约定"
+                    icon={<CheckCircle2 size={13} />}
+                    count={dayDetail.todos.length}
+                    open={isSectionOpen('todos')}
+                    onToggle={(next) => setSectionOpenMap((prev) => ({ ...prev, todos: next }))}
+                  >
+                    {dayDetail.todos.length === 0 ? (
+                      <div style={{ fontSize: 12.5, color: 'var(--cw-ink-3)' }}>这一天没有到期待办或约定。</div>
+                    ) : (
+                      <div className="cw-stack-sm" style={{ gap: 6 }}>
+                        {dayDetail.todos.map((t) => (
+                          <div
+                            key={t.id}
+                            style={{
+                              padding: '8px 10px',
+                              borderRadius: 'var(--cw-radius-sm)',
+                              background: 'var(--cw-surface-muted)',
+                              border: '1px solid var(--cw-border)',
+                              fontSize: 13,
+                            }}
+                          >
+                            <span className="cw-pill tone-accent" style={{ marginRight: 6 }}>
+                              {t.track === 'promise' ? '约定' : t.track === 'whisper' ? '小事' : '待办'}
+                            </span>
+                            <span style={{ textDecoration: t.status === 'done' ? 'line-through' : undefined }}>
+                              {t.text}
+                            </span>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </CollapsibleSection>
+
+                  {/* 4. 真实发生过 */}
+                  <CollapsibleSection
+                    compact
+                    title="真实发生过"
+                    icon={<CalendarDays size={13} />}
+                    count={dayDetail.actual.done.length}
+                    open={isSectionOpen('actual')}
+                    onToggle={(next) => setSectionOpenMap((prev) => ({ ...prev, actual: next }))}
+                  >
+                    {dayDetail.actual.done.length === 0 ? (
+                      <div style={{ fontSize: 12.5, color: 'var(--cw-ink-3)' }}>这一天没有记录实录。</div>
+                    ) : (
+                      <div className="cw-stack-sm" style={{ gap: 6 }}>
+                        {dayDetail.actual.done.map((a) => (
+                          <div
+                            key={a.id}
+                            style={{
+                              padding: '8px 10px',
+                              borderRadius: 'var(--cw-radius-sm)',
+                              background: 'var(--cw-surface-muted)',
+                              border: '1px solid var(--cw-border)',
+                              fontSize: 13,
+                            }}
+                          >
+                            <span className="cw-time" style={{ marginRight: 7 }}>{a.hm}</span>
+                            <b>{a.activity}</b>
+                            {a.note && <div style={{ color: 'var(--cw-ink-2)', marginTop: 2 }}>{a.note}</div>}
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </CollapsibleSection>
+
+                  {/* 5. 当日计划 */}
+                  <CollapsibleSection
+                    compact
+                    title={`当日计划${dayDetail.plan ? `（${dayDetail.plan.dayType.name}）` : ''}`}
+                    icon={<Sparkles size={13} />}
+                    count={dayDetail.plan?.items.length ?? 0}
+                    open={isSectionOpen('plan')}
+                    onToggle={(next) => setSectionOpenMap((prev) => ({ ...prev, plan: next }))}
+                  >
+                    {!dayDetail.plan || dayDetail.plan.items.length === 0 ? (
+                      <div style={{ fontSize: 12.5, color: 'var(--cw-ink-3)' }}>这一天还没有分段日程。</div>
+                    ) : (
+                      <div className="cw-stack-sm" style={{ gap: 5 }}>
+                        {dayDetail.plan.items.map((it, i) => (
+                          <div key={i} style={{ fontSize: 12.5, color: 'var(--cw-ink-2)' }}>
+                            <span className="cw-time" style={{ marginRight: 6 }}>{it.start}–{it.end}</span>
+                            <b>{it.activity}</b>
+                            {it.location ? ` · ${it.location}` : ''}
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </CollapsibleSection>
+
+                  {/* 6. 当日生活手记 */}
+                  <CollapsibleSection
+                    compact
+                    title="当日生活手记"
+                    icon={<BookOpen size={13} />}
+                    count={dayDetail.journal.length}
+                    open={isSectionOpen('journal')}
+                    onToggle={(next) => setSectionOpenMap((prev) => ({ ...prev, journal: next }))}
+                  >
+                    {dayDetail.journal.length === 0 ? (
+                      <div style={{ fontSize: 12.5, color: 'var(--cw-ink-3)' }}>这一天没有写生活手记。</div>
+                    ) : (
+                      <div className="cw-stack-sm" style={{ gap: 6 }}>
+                        {dayDetail.journal.map((j, idx) => (
+                          <div
+                            key={idx}
+                            style={{
+                              padding: '10px 12px',
+                              borderRadius: 'var(--cw-radius-sm)',
+                              background: 'var(--cw-surface-muted)',
+                              border: '1px solid var(--cw-border)',
+                            }}
+                          >
+                            <div className="cw-time" style={{ marginBottom: 4 }}>
+                              {formatLocalClock(j.ts)} · {j.kind}
+                            </div>
+                            <p className="cw-prose" style={{ fontSize: 13 }}>{j.text}</p>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </CollapsibleSection>
+
+                  {/* 7. 当日记忆 */}
+                  <CollapsibleSection
+                    compact
+                    title="当日记忆"
+                    icon={<Sparkles size={13} />}
+                    count={dayDetail.memories.length}
+                    open={isSectionOpen('memories')}
+                    onToggle={(next) => setSectionOpenMap((prev) => ({ ...prev, memories: next }))}
+                  >
+                    {dayDetail.memories.length === 0 ? (
+                      <div style={{ fontSize: 12.5, color: 'var(--cw-ink-3)' }}>这一天没有写入长期记忆。</div>
+                    ) : (
+                      <div className="cw-stack-sm" style={{ gap: 8 }}>
+                        {dayDetail.memories.map((mem) => (
+                          <MemoryCard key={mem.id} record={mem} compact />
+                        ))}
+                      </div>
+                    )}
+                  </CollapsibleSection>
+                </>
+              )}
+            </aside>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}

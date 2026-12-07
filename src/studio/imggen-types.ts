@@ -1,0 +1,244 @@
+/**
+ * 朝暮温-夕拾温 · 内置生图工坊核心类型定义。
+ * 支持多档案（云端多协议 + 预留本地 ComfyUI）、独立密钥存储、关键词词表、本地相册与可选 QQ 发送通道。
+ */
+
+export type StudioBackendKind = 'cloud' | 'comfyui';
+
+export type CloudRequestStyle = 'auto' | 'openai' | 'chat' | 'gemini' | 'siliconflow' | 'task' | 'template';
+
+export type CloudRefMode = 'auto' | 'edits' | 'json' | 'none';
+
+export type QqSendMode = 'off' | 'mirror' | 'onebot';
+
+export type ComfyArchKind = 'illustrious' | 'anima' | 'krea2' | 'moss' | 'qwen' | 'custom';
+
+export type ComfyPromptMode = 'direct' | 'append_desc';
+
+export interface ComfyLoraItem {
+  file: string;
+  strength?: number;
+  trigger?: string;
+}
+
+export interface StudioComfyWorkflowSummary {
+  nodeCount: number;
+  loras: string[];
+  hasPositive: boolean;
+  hasNegative: boolean;
+  hasImageInput: boolean;
+  placeholders: string[];
+}
+
+export interface StudioComfyWorkflowItem {
+  id: string;
+  name: string;
+  arch: ComfyArchKind;
+  updatedAt: number;
+  summary: StudioComfyWorkflowSummary;
+  graph: Record<string, unknown>;
+}
+
+export interface ComfyProbeResult {
+  online: boolean;
+  url: string;
+  comfyVersion?: string;
+  gpuName?: string;
+  vramTotal?: number;
+  vramFree?: number;
+  queueRunning?: number;
+  queuePending?: number;
+  checkpoints: string[];
+  unets: string[];
+  ggufUnets: string[];
+  clips: string[];
+  clipTypes: string[];
+  vaes: string[];
+  loras: string[];
+  samplers: string[];
+  schedulers: string[];
+  hasQwenImage21?: boolean;
+  error?: string;
+}
+
+export interface ComfyQueueJobView {
+  id: string;
+  status: 'queued' | 'running' | 'done' | 'error' | 'cancelled';
+  profileId: string;
+  profileName: string;
+  arch: string;
+  prompt: string;
+  source: 'tool' | 'panel';
+  isRedraw?: boolean;
+  createdAt: number;
+  startedAt?: number;
+  finishedAt?: number;
+  progressText?: string;
+  error?: string;
+  recordIds?: string[];
+  filenames?: string[];
+}
+
+export interface ComfyQueueSnapshot {
+  running: ComfyQueueJobView | null;
+  queued: ComfyQueueJobView[];
+  recent: ComfyQueueJobView[];
+}
+
+export interface StudioProfile {
+  id: string;
+  name: string;
+  backend: StudioBackendKind;
+  /** 云端接口地址（支持短名如 ark/openai/dashscope/siliconflow 或完整 URL）。 */
+  endpoint: string;
+  model: string;
+  requestStyle: CloudRequestStyle;
+  refMode: CloudRefMode;
+  size: string;
+  maxRefs: number;
+  timeoutSec: number;
+  /** 额外 JSON 请求体参数（template 模式下作为完整请求体模板）。 */
+  extraBody: string;
+  /** 额外自定义请求头 JSON（如 {"X-Custom-Header":"value"}）。 */
+  extraHeaders: string;
+  /** 可选：该档案未单独保存密钥时回退读取的环境变量名（如 ARK_API_KEY / OPENAI_API_KEY）。 */
+  apiKeyEnv?: string;
+  /** 是否保留服务商水印（默认 false 尽量关闭水印）。 */
+  watermark: boolean;
+  /** 本地 ComfyUI 服务地址（默认 http://127.0.0.1:8188）。 */
+  comfyUrl?: string;
+  /** 本地 ComfyUI 架构（illustrious / anima / krea2 / moss / qwen / custom）。 */
+  comfyArch?: string;
+  /** 可选：绑定已导入的自定义工作流 ID 或本地 JSON 文件路径（留空则走内置架构管线）。 */
+  comfyWorkflow?: string;
+  /** 主模型文件名（Checkpoint 或 UNET/Diffusion Model）。 */
+  comfyDefaultModel?: string;
+  /** 文本编码器 CLIP 文件名（Anima / Krea2 / MOSS / Qwen 必填）。 */
+  comfyClip?: string;
+  /** 可选 CLIP 类型覆盖（如 cosmos / krea2 / moss_image / qwen_image；留空按架构自动匹配）。 */
+  comfyClipType?: string;
+  /** VAE 文件名（留空时 Illustrious 沿用 Checkpoint 自带 VAE）。 */
+  comfyVae?: string;
+  comfySteps?: number;
+  comfyCfg?: number;
+  comfySampler?: string;
+  comfyScheduler?: string;
+  /** 可选：AuraFlow/SD3 偏移参数 shift（高级采样微调）。 */
+  comfyShift?: number;
+  /** 可选：档案默认正面质量/画风词前缀。 */
+  comfyPositivePrefix?: string;
+  /** 可选：档案默认负面提示词。 */
+  comfyNegative?: string;
+  /** 是否允许向本地工作流传入素材库参考图（Qwen-Image 2.1 或带 LoadImage 槽位的自定义工作流有效）。 */
+  comfyUseRefs?: boolean;
+  /** 本地提示词组装方式：direct=仅自动补 LoRA 激活词与前缀、正文全由角色/用户自由直写；append_desc=自动附带素材库人物/服饰外观描述。 */
+  comfyPromptMode?: ComfyPromptMode;
+  /** 可选：给对话角色看的当前档案写词风格指引（留空按架构自动提供默认指引）。 */
+  comfyPromptGuide?: string;
+  /** 可选：该档案常驻叠加的画风/辅助 LoRA 列表（人物与服饰 LoRA 由素材库自动按架构联动）。 */
+  comfyDefaultLoras?: ComfyLoraItem[];
+}
+
+export interface StudioQqConfig {
+  mode: QqSendMode;
+  onebotUrl: string;
+  autoDiscoverSnowluma: boolean;
+  snowlumaConfigDir: string;
+  defaultTarget: string;
+  autoSend: boolean;
+  qqImageDir: string;
+}
+
+export interface StudioImggenSettings {
+  activeProfileId: string;
+  profiles: StudioProfile[];
+  qq: StudioQqConfig;
+  /** 工具回执是否把成图直接返给模型审看（默认关闭以省看图 token）。 */
+  returnBlobToSession: boolean;
+  /** 云端参考图是否附加防照搬姿势/构图的纪律说明（默认开启）。 */
+  redrawDiscipline: boolean;
+  /** 未显式指定服饰时，是否优先沿用内置衣柜「此刻正在穿的服饰」（默认开启）。 */
+  autoWearFromWardrobe: boolean;
+  /** 云端发图前是否在内存中轻压大参考图（本地原图不动，防上传慢与 Cloudflare 524 超时，默认开启）。 */
+  compressRefs: boolean;
+  /** 云端参考图轻压长边上限像素（768–2048，默认 1280）。 */
+  compressRefMaxEdge: number;
+  /** 自定义相册图片保存文件夹（留空则默认存 <dataDir>/studio/gallery）。 */
+  galleryDir: string;
+  /** 猫猫调用工具走本地 ComfyUI 时是否默认后台入队（画完再事件通知，不卡聊天，默认开启）。 */
+  comfyAsyncTool: boolean;
+  /** 本地跨架构切换前是否自动调用 ComfyUI POST /free 温和释放显存（默认开启）。 */
+  comfyFreeBeforeArchSwitch: boolean;
+  /** 跨架构切换时是否使用配置的启动命令重启 ComfyUI（默认关闭；留空启动命令时不生效）。 */
+  comfyRestartOnArchSwitch: boolean;
+  /** 可选：ComfyUI 启动命令（仅开启跨架构重启时使用，例如 "D:\\ComfyUI\\venv\\Scripts\\python.exe" "D:\\ComfyUI\\main.py" --port 8188）。 */
+  comfyLaunchCommand: string;
+}
+
+/** 独立密钥文件结构（仅存本地 studio/imggen-secrets.json，绝不写入 config.json）。 */
+export interface StudioImggenSecrets {
+  profileKeys: Record<string, string>;
+  onebotToken: string;
+}
+
+export const PRESET_GROUPS = ['situations', 'expressions', 'poses', 'shots', 'lights'] as const;
+export type PresetGroup = (typeof PRESET_GROUPS)[number];
+
+export const PRESET_GROUP_LABELS: Record<PresetGroup, string> = {
+  situations: '情境',
+  expressions: '神态',
+  poses: '动作',
+  shots: '镜头',
+  lights: '光线',
+};
+
+export interface StudioPresetItem {
+  id: string;
+  name: string;
+  /** 展开后的具体描写（神态/动作/镜头/光线使用）。 */
+  text?: string;
+  /** 情境专用：默认场景正名。 */
+  scene?: string;
+  /** 情境专用：默认服饰正名。 */
+  outfit?: string;
+  /** 情境专用：默认光线词名。 */
+  light?: string;
+  /** 情境专用：整体氛围描写。 */
+  desc?: string;
+  aliases?: string[];
+}
+
+export type StudioPresets = Record<PresetGroup, StudioPresetItem[]>;
+
+export interface StudioGalleryRecord {
+  id: string;
+  createdAt: number;
+  date: string;
+  filename: string;
+  /** 相对保存根目录的 POSIX 路径（如 2026-12-07/img-xxx.png）。 */
+  relPath: string;
+  /** 该图落盘时的根目录（自定义目录时记录，切目录后旧图仍可读取）。 */
+  dir?: string;
+  bytes: number;
+  ext: string;
+  width?: number;
+  height?: number;
+  profileId: string;
+  profileName: string;
+  backend: StudioBackendKind;
+  model: string;
+  prompt: string;
+  composedPrompt: string;
+  characters: string[];
+  outfits: string[];
+  scene: string;
+  props: string[];
+  keywords: Record<string, string>;
+  refCount: number;
+  qqNote?: string;
+  seed?: number;
+  arch?: string;
+  loras?: string[];
+  denoise?: number;
+  source: 'tool' | 'panel';
+}

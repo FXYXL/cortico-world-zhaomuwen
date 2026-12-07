@@ -13,22 +13,22 @@ test('世界层：捕获情绪 → 上下文出现“今天”和情绪回声', 
   const past = memory.add({
     kind: 'episode',
     text: '他说连续加班三天，回家累得不想说话',
-    scope: 'qq:1021036873',
+    scope: 'main',
     importance: 0.8,
     details: { userEmotion: { label: '疲惫', cause: '连续加班', intensity: 0.8 } },
   });
   const record = memory.entries().find((item) => item.id === past.id)!;
   record.ts = new Date(Date.now() - 3 * 86_400_000).toISOString();
-  memory.add({ kind: 'episode', text: '今天一起看了海', scope: 'qq:1021036873', importance: 0.7 });
+  memory.add({ kind: 'episode', text: '今天一起看了海', scope: 'main', importance: 0.7 });
 
   const event = {
-    type: 'message',
+    type: 'chat.message',
     ts: new Date().toISOString(),
     origin: 'external',
-    source: 'onebot',
-    senderKey: '1021036873',
+    source: 'another-world',
+    senderKey: 'owner',
     text: '今天累死了，又加班',
-    meta: {},
+    meta: { role: 'user' },
   };
   const pushed: Array<{ type: string; text: string }> = [];
   let cursor = 0;
@@ -54,7 +54,7 @@ test('世界层：捕获情绪 → 上下文出现“今天”和情绪回声', 
   };
 
   const world = create({
-    id: 'companion',
+    id: 'chaomuwen-xishuwen',
     cfg: { ...defaults(), enabled: true, memoryCapture: true },
     timezone: 'Asia/Shanghai',
     botName: 'coo',
@@ -130,13 +130,13 @@ test('世界层：空闲超过阈值会触发一次 musing（白天）', async (
   }
   const dataDir = mkdtempSync(join(tmpdir(), 'companion-world-muse-'));
   const event = {
-    type: 'message',
+    type: 'chat.message',
     ts: new Date(Date.now() - 10 * 3_600_000).toISOString(),
     origin: 'external',
-    source: 'onebot',
-    senderKey: '1021036873',
+    source: 'another-world',
+    senderKey: 'owner',
     text: '先去忙了',
-    meta: {},
+    meta: { role: 'user' },
   };
   const pushed: Array<{ type: string; text: string }> = [];
   let cursor = 0;
@@ -161,7 +161,7 @@ test('世界层：空闲超过阈值会触发一次 musing（白天）', async (
     log: { info: () => {}, warn: () => {}, error: () => {} },
   };
   const world = create({
-    id: 'companion',
+    id: 'chaomuwen-xishuwen',
     cfg: { ...defaults(), enabled: true, memoryCapture: false, proactiveEnabled: false },
     timezone: 'Asia/Shanghai',
     botName: 'coo',

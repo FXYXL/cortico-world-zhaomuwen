@@ -14,6 +14,7 @@ import {
   readdirSync, renameSync, rmSync, statSync, writeFileSync, writeSync,
 } from 'node:fs';
 import { join } from 'node:path';
+import { expandQueryAliases } from './memory-aliases.ts';
 import { formatLocal } from './time.ts';
 
 export const MEMORY_SCHEMA = 'companion-memory/2';
@@ -303,13 +304,13 @@ export function inferSubjectKey(
 ): string | undefined {
   if (kind === 'thread') {
     const raw = String(details?.what ?? text ?? '');
-    const first = raw.split(/[（(；;，,。!?！？\n]/)[0] ?? raw;
-    const topic = first
+    const full = raw
+      .replace(/[（(；;，,。!?！？\n]/g, ' ')
       .replace(SUBJECT_STOP, ' ')
       .replace(/[「」“”"'`]/g, '')
       .replace(/\s+/g, ' ')
-      .trim()
-      .slice(0, 36);
+      .trim();
+    const topic = full.slice(0, 48);
     if (topic.length >= 2) return `thread:${topic.toLowerCase()}`;
   }
   if (kind === 'fact' && details?.subject) {
@@ -391,6 +392,7 @@ function cleanDetails(kind: MemoryKind, raw: unknown): MemoryDetails | undefined
     put('mergedInto', shortStr(d.mergedInto, 64));
     put('mergedCount', numOr(d.mergedCount));
     put('merged', d.merged === true ? true : undefined);
+    put('pinned', d.pinned === true ? true : undefined);
   } else if (kind === 'fact') {
     put('subject', shortStr(d.subject, 60));
     put('predicate', shortStr(d.predicate, 60));
@@ -398,6 +400,7 @@ function cleanDetails(kind: MemoryKind, raw: unknown): MemoryDetails | undefined
     put('validFrom', shortStr(d.validFrom, 40));
     put('validTo', shortStr(d.validTo, 40));
     put('sourceQuote', shortStr(d.sourceQuote, 200));
+    put('pinned', d.pinned === true ? true : undefined);
   } else if (kind === 'person') {
     put('personId', shortStr(d.personId, 64));
     put('aliases', strArray(d.aliases, 8, 40));
@@ -406,6 +409,7 @@ function cleanDetails(kind: MemoryKind, raw: unknown): MemoryDetails | undefined
     put('preferences', strArray(d.preferences, 12, 200));
     put('boundaries', strArray(d.boundaries, 12, 200));
     put('nameHistory', strArray(d.nameHistory, 8, 40));
+    put('pinned', d.pinned === true ? true : undefined);
   } else if (kind === 'thread') {
     put('status', d.status === 'done' || d.status === 'dropped' ? d.status : 'open');
     put('what', shortStr(d.what, 160));
@@ -413,11 +417,13 @@ function cleanDetails(kind: MemoryKind, raw: unknown): MemoryDetails | undefined
     put('due', shortStr(d.due, 40));
     put('lastTouchedAt', shortStr(d.lastTouchedAt, 40));
     put('evidence', strArray(d.evidence, 6, 120));
+    put('pinned', d.pinned === true ? true : undefined);
   } else if (kind === 'self') {
     put('topic', shortStr(d.topic, 60));
     put('belief', shortStr(d.belief, 200));
     put('evidenceRefs', strArray(d.evidenceRefs, 8, 64));
     put('since', shortStr(d.since, 40));
+    put('pinned', d.pinned === true ? true : undefined);
   } else if (kind === 'rule') {
     out.pinned = true;
   }
@@ -433,6 +439,7 @@ export class MemoryStore {
   private lastCursor = 0;
   private lastPruneDay = '';
   private readonly tokenCache = new Map<string, string[]>();
+  private readonly eventTokenCache = new Map<string, string[]>();
   private byHash = new Map<string, string>();
   /** 正式文件损坏且没有可回退备份时的说明；非空期间拒绝写入。 */
   private loadError: string | null = null;
@@ -732,6 +739,7 @@ export class MemoryStore {
     existing.importance = Math.max(existing.importance, incoming.importance);
     existing.tags = cleanTags([...existing.tags, ...incoming.tags]);
     existing.archived = false;
+    this.tokenCache.delete(existing.id);
     this.rebuildHashIndex();
     this.saveRecords();
     return { added: true, id: existing.id, updated: true };
@@ -777,7 +785,7 @@ export class MemoryStore {
     const list = this.prepare([input]);
     if (!list.records.length) return { added: false, id: '' };
     const record = list.records[0];
-    if (record.subjectKey && ['fact', 'thread', 'person'].includes(record.kind)) {
+    if (record.subjectKey && ['fact', 'thread', 'person', 'self', 'rule'].includes(record.kind)) {
       const sameSubject = this.records
         .filter((item) => item.subjectKey === record.subjectKey
           && item.kind === record.kind && !item.archived
@@ -794,13 +802,30 @@ export class MemoryStore {
     const exact = this.byHash.get(hashText(record.kind, record.scope, record.text));
     if (exact) return { added: false, id: exact, duplicateOf: exact };
     const tokens = tokenize(record.text);
+    const incomingTs = Date.parse(record.ts);
     for (const existing of this.records) {
       if (existing.archived) continue;
       if (existing.kind !== record.kind || scopeKey(existing.scope) !== scopeKey(record.scope)) continue;
+      const existingTokens = tokenize(existing.text);
       const size = Math.max(existing.text.length, record.text.length);
-      if (Math.abs(existing.text.length - record.text.length) > size * 0.5) continue;
-      if (jaccard(tokens, this.tokensOf(existing)) >= NEAR_DUP) {
-        return { added: false, id: existing.id, duplicateOf: existing.id };
+      if (Math.abs(existing.text.length - record.text.length) <= size * 0.5) {
+        if (jaccard(tokens, existingTokens) >= NEAR_DUP) {
+          return { added: false, id: existing.id, duplicateOf: existing.id };
+        }
+      } else if (record.kind === 'episode' && existing.details?.merged !== true && Number.isFinite(incomingTs)) {
+        // 36 小时内短句实录与长句整理若高度重叠（较短方 >= 78% token 被较长方覆盖），视为同一件事（跳过合并摘要）
+        const diffMs = Math.abs(incomingTs - Date.parse(existing.ts));
+        if (Number.isFinite(diffMs) && diffMs <= 36 * 3_600_000) {
+          const small = tokens.length <= existingTokens.length ? new Set(tokens) : new Set(existingTokens);
+          const large = tokens.length <= existingTokens.length ? new Set(existingTokens) : new Set(tokens);
+          if (small.size >= 6) {
+            let overlap = 0;
+            for (const tk of small) if (large.has(tk)) overlap += 1;
+            if (overlap / small.size >= 0.78) {
+              return { added: false, id: existing.id, duplicateOf: existing.id };
+            }
+          }
+        }
       }
     }
     const result = this.addMany([record], { nearDup: false });
@@ -953,11 +978,36 @@ export class MemoryStore {
     return fresh.length;
   }
 
+  /** 多字段分词索引：覆盖正文、标签、主语与结构化细节，提升跨角度召回能力。 */
   private tokensOf(record: MemoryRecord): string[] {
     const cached = this.tokenCache.get(record.id);
     if (cached) return cached;
-    const tokens = tokenize(record.text);
+    const d = record.details;
+    const extras = [
+      record.tags.join(' '),
+      record.subjectKey ?? '',
+      d?.howIFelt ?? '',
+      d?.what ?? '',
+      d?.subject ?? '',
+      d?.topic ?? '',
+      d?.belief ?? '',
+      d?.relationLabel ?? '',
+      ...(d?.aliases ?? []),
+      ...(d?.preferences ?? []),
+      ...(d?.boundaries ?? []),
+      d?.userEmotion?.label ?? '',
+      d?.userEmotion?.cause ?? '',
+    ].filter(Boolean).join(' ');
+    const tokens = tokenize(extras ? `${record.text} ${extras}` : record.text);
     this.tokenCache.set(record.id, tokens);
+    return tokens;
+  }
+
+  private eventTokensOf(event: RawEvent): string[] {
+    const cached = this.eventTokenCache.get(event.id);
+    if (cached) return cached;
+    const tokens = tokenize(event.text);
+    this.eventTokenCache.set(event.id, tokens);
     return tokens;
   }
 
@@ -978,18 +1028,42 @@ export class MemoryStore {
   }
 
   search(query: string, opts: {
-    limit?: number; scope?: string; kinds?: MemoryKind[]; retentionDays?: number; includeArchived?: boolean;
+    limit?: number;
+    scope?: string;
+    kinds?: MemoryKind[];
+    retentionDays?: number;
+    includeArchived?: boolean;
+    includeRawEvents?: boolean;
   } = {}): MemoryHit[] {
     const raw = normalize(query);
     if (!raw) return [];
     const limit = Math.max(1, Math.min(50, opts.limit ?? 6));
-    const qTokens = [...new Set(tokenize(raw))];
+    const baseTokens = [...new Set(tokenize(raw))];
+    const aliasTerms = expandQueryAliases(raw);
+    const aliasTokenSet = new Set<string>();
+    for (const term of aliasTerms) {
+      for (const tk of tokenize(term)) {
+        if (!baseTokens.includes(tk)) aliasTokenSet.add(tk);
+      }
+    }
+    const qTokens = [...baseTokens, ...aliasTokenSet];
+    const baseTokenSet = new Set(baseTokens);
     const lowerRaw = raw.toLowerCase();
     const days = Math.max(1, opts.retentionDays ?? 45);
     const cutoff = Date.now() - days * 86_400_000;
 
     const docs: Array<{
-      id?: string; kind: MemoryKind; text: string; ts: string; scope: string; source: string; importance: number; tags: string[]; tokens: string[];
+      id?: string;
+      kind: MemoryKind;
+      text: string;
+      ts: string;
+      scope: string;
+      source: string;
+      importance: number;
+      pinned?: boolean;
+      isRawEvent?: boolean;
+      tags: string[];
+      tokens: string[];
     }> = [];
     const allowed = opts.kinds ?? MEMORY_KINDS.filter((kind) => kind !== 'rule');
     for (const record of this.records) {
@@ -998,18 +1072,33 @@ export class MemoryStore {
       if (opts.scope && scopeKey(record.scope) !== scopeKey(opts.scope)) continue;
       if (!allowed.includes(record.kind)) continue;
       docs.push({
-        id: record.id, kind: record.kind, text: record.text, ts: record.ts, scope: record.scope,
-        source: record.source, importance: record.importance, tags: record.tags, tokens: this.tokensOf(record),
+        id: record.id,
+        kind: record.kind,
+        text: record.text,
+        ts: record.ts,
+        scope: record.scope,
+        source: record.source,
+        importance: record.importance,
+        pinned: record.details?.pinned === true,
+        tags: record.tags,
+        tokens: this.tokensOf(record),
       });
     }
-    if (allowed.includes('episode')) {
+    if (opts.includeRawEvents !== false && allowed.includes('episode')) {
       for (const event of this.events) {
         const t = Date.parse(event.ts);
         if (Number.isFinite(t) && t < cutoff) continue;
         if (opts.scope && scopeKey(event.scope) !== scopeKey(opts.scope)) continue;
         docs.push({
-          kind: 'episode', text: event.text, ts: event.ts, scope: event.scope,
-          source: event.source, importance: 0.45, tags: ['raw-event'], tokens: tokenize(event.text),
+          kind: 'episode',
+          text: event.text,
+          ts: event.ts,
+          scope: event.scope,
+          source: event.source,
+          importance: 0.45,
+          isRawEvent: true,
+          tags: ['raw-event'],
+          tokens: this.eventTokensOf(event),
         });
       }
     }
@@ -1036,20 +1125,26 @@ export class MemoryStore {
         if (!f) continue;
         const n = df.get(token) ?? 0;
         const idf = Math.log(1 + (N - n + 0.5) / (n + 0.5));
-        score += idf * (f * (K1 + 1)) / (f + K1 * (1 - B + (B * doc.tokens.length) / avgdl));
+        const weight = baseTokenSet.has(token) ? 1 : 0.45;
+        score += weight * idf * (f * (K1 + 1)) / (f + K1 * (1 - B + (B * doc.tokens.length) / avgdl));
       }
-      const contains = doc.text.toLowerCase().includes(lowerRaw);
-      if (!score && !contains) continue;
+      const lowerText = doc.text.toLowerCase();
+      const contains = lowerText.includes(lowerRaw);
+      const aliasContains = !contains && aliasTerms.some((term) => lowerText.includes(term));
+      if (!score && !contains && !aliasContains) continue;
       if (contains) score += 2.5 * Math.min(1, raw.length / 4);
+      else if (aliasContains) score += 1.1;
       const ageDays = Math.max(0, (Date.now() - Date.parse(doc.ts)) / 86_400_000) || 0;
       const recency = Math.exp(-ageDays / RECENCY_DAYS);
-      const final = score * (0.65 + 0.35 * recency) * (0.6 + 0.4 * doc.importance);
+      const rawFactor = doc.isRawEvent ? 0.72 : 1;
+      const pinBoost = doc.pinned ? 1.08 : 1;
+      const final = score * (0.65 + 0.35 * recency) * (0.6 + 0.4 * doc.importance) * rawFactor * pinBoost;
       if (final <= 0) continue;
       hits.push({
         id: doc.id,
         kind: doc.kind,
         text: doc.text,
-        snippet: this.snippetOf(doc.text, qTokens, raw),
+        snippet: this.snippetOf(doc.text, baseTokens, raw),
         ts: doc.ts,
         scope: doc.scope,
         score: final,
@@ -1119,12 +1214,13 @@ export class MemoryStore {
     return changed;
   }
 
-  /** 衰减扫描：低强度且长期未用的非规则记录标记 archived（不删）。 */
+  /** 衰减扫描：低强度且长期未用的非保护记录标记 archived（不删）；已锁定与纪念日永久豁免。 */
   decaySweep(): number {
     const now = Date.now();
     let marked = 0;
     for (const record of this.records) {
       if (record.kind === 'rule' || record.kind === 'self' || record.kind === 'person') continue;
+      if (record.details?.pinned === true || record.tags.includes('milestone')) continue;
       if (record.archived) continue;
       const last = Date.parse(record.lastUsedAt ?? record.ts);
       const idleDays = (now - last) / 86_400_000;
@@ -1141,9 +1237,22 @@ export class MemoryStore {
     return marked;
   }
 
-  private strengthOf(record: MemoryRecord, now = Date.now()): number {
+  /** 情感加权记忆强度：高情绪浓度、有真实感受、重要回忆与间隔回想拥有更长半衰期。 */
+  strengthOf(record: MemoryRecord, now = Date.now()): number {
+    if (record.details?.pinned === true || record.tags.includes('milestone')) return 1;
     const ageDays = Math.max(0, (now - Date.parse(record.ts)) / 86_400_000) || 0;
-    const base = record.kind === 'episode' ? 21 : record.kind === 'fact' ? 240 : record.kind === 'person' ? 540 : 3650;
+    let base = 3650;
+    if (record.kind === 'episode') {
+      const intensity = record.details?.intensity ?? 0;
+      const hasFelt = Boolean(record.details?.howIFelt?.trim());
+      if (intensity >= 0.75) base = 75;
+      else if (hasFelt && intensity >= 0.5) base = 42;
+      else base = 21;
+    } else if (record.kind === 'fact') {
+      base = 240;
+    } else if (record.kind === 'person') {
+      base = 540;
+    }
     // 间隔效应：被想起/用过的记忆，半衰期更长（最多 4.6 倍）。
     const half = base * (1 + 0.6 * Math.min(record.useCount, 6));
     const use = 0.6 + 0.4 * Math.min(record.useCount, 5) / 5;
@@ -1257,89 +1366,119 @@ export class MemoryStore {
     return best;
   }
 
-  /**
-   * 合并式遗忘：把同一 scope 下相似的 episode 聚成一条摘要，原文归档但保留 mergedFrom。
-   * 高权重（importance>0.8）、rule/person/thread、legacy/recap/musing 不参与。
-   */
-  mergeSimilarEpisodes(limit = 2, minCluster = 3, threshold = 0.5): number {
-    if (minCluster < 2 || minCluster > 6) return 0;
+  /** 寻找可合并的相似琐事候选簇（供夜间整理交由模型提炼，或供规则模式合并）。 */
+  findMergeCandidates(limit = 2, minCluster = 3, threshold = 0.5): MemoryRecord[][] {
+    if (minCluster < 2 || minCluster > 6) return [];
     const sim = Math.min(0.95, Math.max(0.2, Number(threshold) || 0.5));
     const candidates = this.records.filter((record) => record.kind === 'episode'
       && record.reviewStatus === 'approved' && !record.archived
       && record.importance <= 0.8
+      && record.details?.pinned !== true
+      && !record.tags.includes('milestone')
       && !record.tags.includes('legacy-chat') && !record.tags.includes('recap')
       && !record.tags.includes('musing') && record.details?.merged !== true)
       .sort((a, b) => Date.parse(b.ts) - Date.parse(a.ts))
       .slice(0, MAX_MERGE_CANDIDATES);
     const used = new Set<string>();
-    let merged = 0;
+    const clusters: MemoryRecord[][] = [];
     for (const seed of candidates) {
-      if (merged >= limit) break;
+      if (clusters.length >= limit) break;
       if (used.has(seed.id)) continue;
       const cluster = [seed];
-      const seedTokens = this.tokensOf(seed);
+      const seedTokens = tokenize(seed.text);
       for (const other of candidates) {
         if (other.id === seed.id || used.has(other.id) || cluster.length >= 6) continue;
         if (scopeKey(other.scope) !== scopeKey(seed.scope)) continue;
-        if (jaccard(seedTokens, this.tokensOf(other)) < sim) continue;
+        if (jaccard(seedTokens, tokenize(other.text)) < sim) continue;
         cluster.push(other);
       }
       if (cluster.length < minCluster) continue;
-      const ids = cluster.map((record) => record.id);
-      for (const id of ids) used.add(id);
+      for (const rec of cluster) used.add(rec.id);
+      clusters.push(cluster);
+    }
+    return clusters;
+  }
+
+  /** 将一组已选相似经历合并为模型提炼的人话摘要；原文归档保留 mergedFrom，支持随时 unmerge。 */
+  applyModelMerge(fromIds: string[], summaryText: string, howIFelt?: string): string | null {
+    this.assertWritable();
+    const cleanText = normalize(summaryText).slice(0, 600);
+    if (!cleanText) return null;
+    const uniqueIds = [...new Set(fromIds.map((id) => String(id).trim()).filter(Boolean))];
+    if (uniqueIds.length < 2) return null;
+    const cluster = uniqueIds
+      .map((id) => this.records.find((r) => (r.id === id || (id.length >= 8 && r.id.startsWith(id)))
+        && r.kind === 'episode' && !r.archived && r.details?.pinned !== true && !r.tags.includes('milestone')))
+      .filter((r): r is MemoryRecord => Boolean(r));
+    if (cluster.length < 2) return null;
+    const ids = cluster.map((record) => record.id);
+    const last = cluster.reduce((a, b) => (Date.parse(a.ts) >= Date.parse(b.ts) ? a : b));
+    const emotions = cluster.map((record) => record.details?.userEmotion?.label).filter(Boolean) as string[];
+    const maxUse = Math.max(...cluster.map((record) => record.useCount));
+    const lastUsed = cluster.map((record) => record.lastUsedAt).filter(Boolean).sort().at(-1) ?? last.ts;
+    const trust = cluster.some((record) => record.trust === 'untrusted') ? 'untrusted'
+      : cluster.some((record) => record.trust === 'external') ? 'external'
+        : cluster.some((record) => record.trust === 'trusted') ? 'trusted' : 'owner';
+    const summary: MemoryRecord = {
+      id: `merge-${createHash('sha256').update([...ids].sort().join('|')).digest('hex').slice(0, 16)}`,
+      kind: 'episode',
+      text: cleanText,
+      scope: cluster[0].scope,
+      ts: last.ts,
+      createdAt: new Date().toISOString(),
+      confidence: 0.85,
+      importance: Math.max(...cluster.map((record) => record.importance)),
+      source: 'merge',
+      tags: ['merged', ...new Set(cluster.flatMap((record) => record.tags))].slice(0, 8),
+      trust,
+      reviewStatus: 'approved',
+      useCount: maxUse,
+      lastUsedAt: lastUsed,
+      archived: false,
+      details: {
+        merged: true,
+        mergedFrom: ids,
+        mergedCount: cluster.length,
+        intensity: Math.max(...cluster.map((record) => record.details?.intensity ?? 0)),
+        howIFelt: shortStr(howIFelt, 200) ?? cluster.find((record) => record.details?.howIFelt)?.details?.howIFelt,
+        userEmotion: emotions.length ? { label: emotions[0] } : undefined,
+      },
+    };
+    const added = this.addMany([summary], { nearDup: false });
+    const summaryId = added.added
+      ? summary.id
+      : this.byHash.get(hashText(summary.kind, summary.scope, summary.text));
+    if (!summaryId) return null;
+    for (const record of cluster) {
+      record.archived = true;
+      record.tags = cleanTags(['merged-source', ...record.tags]);
+      record.details = { ...record.details, mergedInto: summaryId };
+    }
+    this.rebuildHashIndex();
+    this.saveRecords();
+    return summaryId;
+  }
+
+  /**
+   * 合并式遗忘（离线规则模式）：把同一 scope 下相似的 episode 聚成一条摘要，原文归档但保留 mergedFrom。
+   * 高权重（importance>0.8）、已锁定/纪念日、rule/person/thread、legacy/recap/musing 不参与。
+   */
+  mergeSimilarEpisodes(limit = 2, minCluster = 3, threshold = 0.5): number {
+    const clusters = this.findMergeCandidates(limit, minCluster, threshold);
+    let merged = 0;
+    for (const cluster of clusters) {
       const first = cluster.reduce((a, b) => (Date.parse(a.ts) <= Date.parse(b.ts) ? a : b));
       const last = cluster.reduce((a, b) => (Date.parse(a.ts) >= Date.parse(b.ts) ? a : b));
-      const emotions = cluster.map((record) => record.details?.userEmotion?.label).filter(Boolean) as string[];
-      const maxUse = Math.max(...cluster.map((record) => record.useCount));
-      const lastUsed = cluster
-        .map((record) => record.lastUsedAt)
-        .filter(Boolean)
-        .sort()
-        .at(-1) ?? last.ts;
-      const trust = cluster.some((record) => record.trust === 'untrusted') ? 'untrusted'
-        : cluster.some((record) => record.trust === 'external') ? 'external'
-          : cluster.some((record) => record.trust === 'trusted') ? 'trusted' : 'owner';
-      const summary = {
-        id: `merge-${createHash('sha256').update(ids.sort().join('|')).digest('hex').slice(0, 16)}`,
-        kind: 'episode' as MemoryKind,
-        text: normalize(
-          `【合并】${first.ts.slice(0, 10)}~${last.ts.slice(0, 10)} 共 ${cluster.length} 次相似的经历：`
-          + cluster.map((record) => record.text.slice(0, 70)).join('；'),
-        ).slice(0, 500),
-        scope: seed.scope,
-        ts: last.ts,
-        createdAt: new Date().toISOString(),
-        confidence: 0.8,
-        importance: Math.max(...cluster.map((record) => record.importance)),
-        source: 'merge',
-        tags: ['merged', ...new Set(cluster.flatMap((record) => record.tags))].slice(0, 8),
-        trust: trust as MemoryRecord['trust'],
-        reviewStatus: 'approved' as const,
-        useCount: maxUse,
-        lastUsedAt: lastUsed,
-        archived: false,
-        details: {
-          merged: true,
-          mergedFrom: ids,
-          mergedCount: cluster.length,
-          intensity: Math.max(...cluster.map((record) => record.details?.intensity ?? 0)),
-          howIFelt: cluster.find((record) => record.details?.howIFelt)?.details?.howIFelt,
-          userEmotion: emotions.length ? { label: emotions[0] } : undefined,
-        },
-      };
-      const added = this.addMany([summary], { nearDup: false });
-      const summaryId = added.added
-        ? summary.id
-        : this.byHash.get(hashText(summary.kind, summary.scope, summary.text));
-      if (!summaryId) continue;
-      for (const record of cluster) {
-        record.archived = true;
-        record.tags = cleanTags(['merged-source', ...record.tags]);
-        record.details = { ...record.details, mergedInto: summaryId };
-      }
-      this.rebuildHashIndex();
-      this.saveRecords();
-      merged += 1;
+      const text = normalize(
+        `【合并】${first.ts.slice(0, 10)}~${last.ts.slice(0, 10)} 共 ${cluster.length} 次相似的经历：`
+        + cluster.map((record) => record.text.slice(0, 70)).join('；'),
+      ).slice(0, 500);
+      const id = this.applyModelMerge(
+        cluster.map((r) => r.id),
+        text,
+        cluster.find((record) => record.details?.howIFelt)?.details?.howIFelt,
+      );
+      if (id) merged += 1;
     }
     return merged;
   }
@@ -1373,6 +1512,91 @@ export class MemoryStore {
   removeIds(ids: string[]): number {
     const set = new Set(ids);
     return this.removeWhere((record) => set.has(record.id));
+  }
+
+  /** 人工编辑既有记忆记录（改正文/类型/日期/重要度/标签/感受/锁定状态）。 */
+  updateRecord(
+    id: string,
+    patch: {
+      text?: string;
+      kind?: MemoryKind;
+      ts?: string;
+      importance?: number;
+      tags?: string[];
+      howIFelt?: string;
+      pinned?: boolean;
+      archived?: boolean;
+    },
+  ): MemoryRecord | null {
+    this.assertWritable();
+    const record = this.records.find((item) => item.id === id);
+    if (!record) return null;
+    const prevText = record.text;
+    if (typeof patch.text === 'string') {
+      const clean = normalize(patch.text).slice(0, MAX_TEXT);
+      if (!clean) throw new Error('记忆正文不能为空');
+      record.text = clean;
+    }
+    if (patch.kind && MEMORY_KINDS.includes(patch.kind)) {
+      record.kind = patch.kind;
+    }
+    if (typeof patch.ts === 'string' && patch.ts.trim()) {
+      const normalizedTs = /^\d{4}-\d{2}-\d{2}$/.test(patch.ts.trim())
+        ? `${patch.ts.trim()}T12:00:00.000Z`
+        : patch.ts.trim();
+      record.ts = isoOr(normalizedTs, record.ts);
+    }
+    if (typeof patch.importance === 'number' && Number.isFinite(patch.importance)) {
+      record.importance = clamp01(patch.importance, record.importance);
+    }
+    if (Array.isArray(patch.tags)) {
+      record.tags = cleanTags(patch.tags);
+    }
+    if (typeof patch.archived === 'boolean') {
+      record.archived = patch.archived;
+    }
+    const nextDetails: Record<string, unknown> = { ...(record.details ?? {}) };
+    if (patch.howIFelt !== undefined) {
+      const felt = shortStr(patch.howIFelt, 200);
+      if (felt) nextDetails.howIFelt = felt;
+      else delete nextDetails.howIFelt;
+    }
+    if (typeof patch.pinned === 'boolean') {
+      if (patch.pinned) nextDetails.pinned = true;
+      else delete nextDetails.pinned;
+    }
+    record.details = cleanDetails(record.kind, nextDetails);
+    if (record.text !== prevText) {
+      const current = record.version ?? 1;
+      const versions = record.versions?.length ? [...record.versions] : [{
+        version: current,
+        text: prevText,
+        observedAt: record.ts,
+      }];
+      versions.push({
+        version: current + 1,
+        text: record.text,
+        observedAt: nowIso(),
+        reason: '面板手工修订',
+      });
+      record.version = current + 1;
+      record.versions = versions.slice(-20);
+    }
+    record.updatedAt = nowIso();
+    this.tokenCache.delete(record.id);
+    this.rebuildHashIndex();
+    this.saveRecords();
+    return record;
+  }
+
+  /** 一键锁定或解锁记忆（锁定后豁免自动衰减与合并）。 */
+  setPinned(id: string, pinned: boolean): MemoryRecord | null {
+    return this.updateRecord(id, { pinned });
+  }
+
+  /** 一键手动归档或从归档恢复。 */
+  setArchived(id: string, archived: boolean): MemoryRecord | null {
+    return this.updateRecord(id, { archived });
   }
 
   /** 按 id 收尾/更新一个 thread；供 companion_thread 工具使用。 */

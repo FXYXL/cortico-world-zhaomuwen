@@ -20,8 +20,18 @@ export interface ContextInput {
   tz: string;
   now: Date;
   memory?: {
-    rules: string[]; person?: string; model?: string; working?: string; echo?: string;
-    recent: string[]; stableModel?: string; followup?: string; conversationStats?: string;
+    rules: string[];
+    person?: string;
+    model?: string;
+    selfBeliefs?: string[];
+    working?: string;
+    echo?: string;
+    recalled?: string[];
+    recalledIds?: string[];
+    recent: string[];
+    stableModel?: string;
+    followup?: string;
+    conversationStats?: string;
   };
 }
 
@@ -37,17 +47,27 @@ export function buildContextText(input: ContextInput): string {
   const rel = profileText(profile, input.profileKey ?? MAIN_KEY);
   if (rel) lines.push(`关系：${rel}`);
   if (input.memory) {
+    const snippetMax = Math.max(60, Math.min(400, Math.round(Number(input.cfg.memorySnippetChars) || 160)));
     if (input.memory.rules.length) lines.push(`规则（必须遵守）：${input.memory.rules.join('；')}`);
     if (input.memory.model) lines.push(input.memory.model);
     else if (input.memory.person) lines.push(input.memory.person);
+    if (input.memory.selfBeliefs?.length) {
+      lines.push(`心底默契：${input.memory.selfBeliefs.map((s) => (s.length > snippetMax ? `${s.slice(0, snippetMax)}…` : s)).join('；')}`);
+    }
     const today = input.memory.working || input.memory.conversationStats;
     if (today) lines.push(`今天：${today}`);
     if (input.memory.echo) lines.push(`情绪回声（只是提示，不一定说）：${input.memory.echo}`);
+    if (input.memory.recalled?.length) {
+      lines.push(`相关旧事（随当前话题浮现，自然衔接即可，不必硬提）：${input.memory.recalled.map((n) => (n.length > snippetMax ? `${n.slice(0, snippetMax)}…` : n)).join('；')}`);
+    }
     if (input.memory.followup) lines.push(`待复核话头（判断完成/取消/更新，不要重复追问）：${input.memory.followup}`);
-    if (input.memory.recent.length) lines.push(`最近（按时间，可能跨天）：${input.memory.recent.map((n) => n.slice(0, 80)).join('；')}`);
+    if (input.memory.recent.length) {
+      lines.push(`最近（按时间，可能跨天）：${input.memory.recent.map((n) => (n.length > snippetMax ? `${n.slice(0, snippetMax)}…` : n)).join('；')}`);
+    }
   }
   if (input.journal.length) {
-    lines.push(`最近日记：${input.journal.map((entry) => { const short = entry.text.length > 80 ? `${entry.text.slice(0, 80)}…` : entry.text; return `${formatLocal(entry.ts, tz)} ${entry.kind}：${short}`; }).join('；')}`);
+    const maxPreview = Math.max(40, Math.min(800, Math.round(Number(input.cfg.lifeJournalContextChars) || 160)));
+    lines.push(`最近日记：${input.journal.map((entry) => { const short = entry.text.length > maxPreview ? `${entry.text.slice(0, maxPreview)}…` : entry.text; return `${formatLocal(entry.ts, tz)} ${entry.kind}：${short}`; }).join('；')}`);
   }
   return lines.join('\n');
 }
@@ -55,8 +75,9 @@ export function buildContextText(input: ContextInput): string {
 export function contextSignature(input: ContextInput): string {
   const { state, profile, memory, tz, now } = input;
   const p = localParts(now, tz);
-  // 只在跨过低精力、可做闲时活动、精力充沛这些已有的行为阈值时更新。
-  const energyBand = state.energy < 25 ? 'low' : state.energy < 35 ? 'tired' : state.energy < 80 ? 'normal' : 'high';
+  // 先取整再分档，避免 80.02 掉到 79.98 时面板显示不变却误判跨档重推。
+  const roundedEnergy = Math.round(state.energy);
+  const energyBand = roundedEnergy < 25 ? 'low' : roundedEnergy < 35 ? 'tired' : roundedEnergy < 80 ? 'normal' : 'high';
   return JSON.stringify([
     p.date,
     energyBand,
@@ -65,13 +86,22 @@ export function contextSignature(input: ContextInput): string {
     Date.parse(state.restUntil) > now.getTime(),
     agendaText(state.agenda, p),
     profileText(profile, input.profileKey),
-    input.journal.map(entry => [entry.ts, entry.kind, entry.text.slice(0, 80)]),
+    input.journal.map((entry) => {
+      const maxPreview = Math.max(40, Math.min(800, Math.round(Number(input.cfg.lifeJournalContextChars) || 160)));
+      return [entry.ts, entry.kind, entry.text.slice(0, maxPreview)];
+    }),
     memory?.rules.slice().sort(),
-    // 滚动摘要、派生近况与渠道切换只影响下一份正文，不单独投递。
+    // 滚动摘要、派生近况、心底默契、话题联想与渠道切换只影响下一份正文，不单独投递。
     memory?.stableModel || memory?.person,
-    memory?.echo,
-    memory?.followup,
   ]);
+}
+
+/** 一次性上下文提示指纹（情绪回声、待复核话头）：仅出现新内容时触发推送，退场变空时不重推。 */
+export function contextTransientKey(input: ContextInput): string {
+  const echo = input.memory?.echo?.trim() ?? '';
+  const followup = input.memory?.followup?.trim() ?? '';
+  if (!echo && !followup) return '';
+  return JSON.stringify([echo, followup]);
 }
 
 /** 主动消息正文：给模型看的一小段“为什么现在想开口”，不给用户看。 */

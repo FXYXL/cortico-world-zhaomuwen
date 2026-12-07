@@ -13,21 +13,6 @@ const obj = (properties: Record<string, unknown>, required: string[]): Record<st
 
 export const TOOL_SPECS: ToolSpec[] = [
   {
-    name: 'companion_idle_decide',
-    description: '收到闲时活动邀请时选一次。视频填新片或重看、确切 BV 和观看方式。手记或好友可见的 QQ 动态填正文。也可以什么都不做。',
-    parameters: obj({
-      opportunity: { type: 'string', description: '本次活动编号' },
-      query: { type: 'string', description: 'find_old 按标题找旧片，find_new 按兴趣找新片，找到后再选' },
-      action: { type: 'string', enum: ['skip', 'journal', 'qzone', 'discover', 'rewatch', 'find_old', 'find_new'] },
-      bvid: { type: 'string', description: '想看的那条视频' },
-      mode: { type: 'string', enum: ['text', 'frames'] },
-      allow_text_fallback: { type: 'boolean', description: '抽帧失败时是否愿意只看文字' },
-      reason: { type: 'string', description: '自己此刻为什么想这样做' },
-      text: { type: 'string', description: '生活手记或空间说说的正文' },
-    }, ['opportunity', 'action']),
-    tags: ['write'],
-  },
-  {
     name: 'companion_state',
     description:
       '查看或修改你自己此刻的状态：精力、心情、正在做什么、在哪。'
@@ -135,7 +120,7 @@ export const TOOL_SPECS: ToolSpec[] = [
         query: { type: 'string', description: '关键词，中文直接写，例如「生日」「水群」' },
         limit: { type: 'number', minimum: 1, maximum: 10, description: '最多几条，缺省 5' },
         includeArchived: { type: 'boolean', description: '是否连已归档的原文一起查' },
-        scope: { type: 'string', description: '只查某个记忆域，例如 main 或 qq:<号>；默认当前会话，* 表示全库' },
+        scope: { type: 'string', description: '只查某个记忆域；默认当前会话，* 表示全库' },
       },
       ['query'],
     ),
@@ -157,7 +142,7 @@ export const TOOL_SPECS: ToolSpec[] = [
           description: '记忆类型',
         },
         text: { type: 'string', description: '一条完整、可独立读懂的话' },
-        scope: { type: 'string', description: '记忆域，缺省 main；按人分域时用 qq:<号>' },
+        scope: { type: 'string', description: '记忆域，缺省 main' },
         confidence: { type: 'number', minimum: 0, maximum: 1, description: '把握多大，缺省 0.75' },
         importance: { type: 'number', minimum: 0, maximum: 1, description: '有多重要，缺省 0.55' },
         tags: { type: 'array', items: { type: 'string' }, description: '可选标签；musing 表示这是自己胡思乱想的' },
@@ -246,10 +231,36 @@ export const TOOL_SPECS: ToolSpec[] = [
                 type: 'string',
                 description: '你自己当时的感受（episode 必填）：一句心里实际泛起的滋味，不是评价也不是总结；写不具体就写「说不上来，就是有点……」',
               },
+              occurredAt: {
+                type: 'string',
+                description: '事件实际发生的日期或时间（YYYY-MM-DD 或 ISO），凌晨整理昨天的事时请填昨天的日期',
+              },
+              subjectKey: {
+                type: 'string',
+                description: '可选稳定主语键，用于更新已有同类记忆的新版本',
+              },
+              tags: {
+                type: 'array',
+                items: { type: 'string' },
+                description: '可选 1–4 个简短主题标签',
+              },
               details: { type: 'object' },
               importance: { type: 'number', minimum: 0, maximum: 1 },
             },
             required: ['kind', 'text'],
+          },
+        },
+        merges: {
+          type: 'array',
+          description: '可选：对 plan 里给出的相似琐事候选簇，提交用自然语气提炼后的合并摘要（原文保留归档可撤销）',
+          items: {
+            type: 'object',
+            properties: {
+              fromIds: { type: 'array', items: { type: 'string' }, description: '要合并的原记录 ID 列表（至少 2 条）' },
+              summary: { type: 'string', description: '提炼后的自然回忆摘要' },
+              howIFelt: { type: 'string', description: '可选：合并后保留的整体感受' },
+            },
+            required: ['fromIds', 'summary'],
           },
         },
       },
@@ -257,6 +268,18 @@ export const TOOL_SPECS: ToolSpec[] = [
     ),
     tags: ['read', 'write', 'flow'],
     usage: '通常由夜间提醒触发；对方没要求时不要主动整理。提交前先看 plan。',
+  },
+  {
+    name: 'companion_idle_decide',
+    description: '回应一次自己的空闲邀请：写一条生活手记，或选择休息。决定和理由留在工具里，不用向主人汇报。',
+    parameters: obj({
+      opportunity: { type: 'string', description: '空闲邀请中的活动编号' },
+      action: { type: 'string', enum: ['journal', 'skip'], description: 'journal=写生活手记；skip=休息' },
+      reason: { type: 'string', description: '自己此刻为什么想这样做，可选' },
+      text: { type: 'string', description: '生活手记正文；journal 时必填' },
+    }, ['opportunity', 'action']),
+    tags: ['write'],
+    usage: '只回应当前有效的空闲邀请；不想写就选 skip。',
   },
   {
     name: 'companion_memory_read',
@@ -278,479 +301,234 @@ export const TOOL_SPECS: ToolSpec[] = [
     tags: ['read'],
     usage: '查“这件事之前是什么状态”时用；时间线不等于事实，注意版本时间。',
   },
-
   {
-    name: 'qq_status',
-    description: '查看原生 QQ 通道的连接状态、账号、最近错误和事件数；只读。',
-    parameters: obj({}, []),
-    tags: ['read'],
-    usage: '用户问「QQ 连上了吗」时用；连接/断开由面板负责，不在工具里改。',
-  },
-  {
-    name: 'qq_recent',
-    description: '读取最近收到的 QQ 消息（昵称、私聊/群、文本、图片地址），只读。',
-    parameters: obj({ limit: { type: 'integer', minimum: 1, maximum: 20, description: '返回几条，默认 8' } }, []),
-    tags: ['read'],
-    usage: '用户问「刚才谁找我」「QQ 上说了什么」时用；不要把整段聊天念出来。',
-  },
-  {
-    name: 'qq_send',
-    description: '通过原生 QQ 通道发一条文本消息。target_type=private 用 QQ 号，group 用群号。',
+    name: 'companion_life_plan',
+    description:
+      '查看、规划、局部调整或拆细 00:00–24:00 连续分段日程。action=now 查此刻与前后安排；view 查某日计划；'
+      + 'plan 提交全天计划（items 连续覆盖 00:00–24:00）；adjust 覆盖或取消某段时间（支持 target="current" 直接定位当前时段，fromNow=true 保留已过去前半段）；'
+      + 'split 将某一大段原地拆细为多个连续小段（传 segments）；day_toggle 切换某天是否上班。计划只是想法，不是完成证明。',
     parameters: obj(
       {
-        target_type: { type: 'string', enum: ['private', 'group'], description: '私聊或群聊' },
-        target_id: { type: 'string', description: 'QQ 号或群号' },
-        text: { type: 'string', description: '要发的内容' },
+        action: { type: 'string', enum: ['now', 'view', 'plan', 'adjust', 'split', 'day_toggle'] },
+        date: { type: 'string', description: 'today / tomorrow / YYYY-MM-DD' },
+        target: { type: 'string', enum: ['range', 'current'], description: 'adjust/split 时填 current 自动定位此刻正在进行的时段，无需手算 start/end' },
+        fromNow: { type: 'boolean', description: '配合 target=current 使用；true 时保留当前段已过去的前半段，只从此刻起改后半段' },
+        dayType: { type: 'string', description: '日型名称或 ID' },
+        work: { type: 'boolean', description: '是否工作日' },
+        title: { type: 'string', description: '这一天的小标题' },
+        mood: { type: 'string', description: '当天的整体心情底色' },
+        start: { type: 'string', description: 'adjust/split 时的开始时刻 HH:MM（target=current 时可省略）' },
+        end: { type: 'string', description: 'adjust/split 时的结束时刻 HH:MM（target=current 时可省略）' },
+        activity: { type: 'string', description: 'adjust 时的活动名；留空表示取消该时段' },
+        category: { type: 'string', description: '事件分类 ID（支持内置 sleep/work/commute/meal/outing/entertainment/personal 或任意自建分类 ID）' },
+        location: { type: 'string' },
+        detail: { type: 'string' },
+        outfit: { type: 'string', description: '该时段穿着正名或描述' },
+        scene: { type: 'string', description: '该时段场景正名' },
+        situation: { type: 'string', description: '可选穿搭情境标签' },
+        roomPose: { type: 'string', description: '可选房间姿势映射' },
+        props: { type: 'array', items: { type: 'string' }, description: '可选随身或场景道具列表' },
+        with: { type: 'array', items: { type: 'string' }, description: '可选同行对象列表' },
+        segments: {
+          type: 'array',
+          description: 'split 拆细时段时的连续子段列表（每个子段需落在目标 start–end 区间内）',
+          items: {
+            type: 'object',
+            properties: {
+              start: { type: 'string' },
+              end: { type: 'string' },
+              activity: { type: 'string' },
+              category: { type: 'string', description: '事件分类 ID（支持内置 sleep/work/commute/meal/outing/entertainment/personal 或任意自建分类 ID）' },
+              location: { type: 'string' },
+              detail: { type: 'string' },
+              outfit: { type: 'string' },
+              scene: { type: 'string' },
+              situation: { type: 'string' },
+              roomPose: { type: 'string' },
+              props: { type: 'array', items: { type: 'string' } },
+              with: { type: 'array', items: { type: 'string' } },
+            },
+            required: ['start', 'end', 'activity'],
+          },
+        },
+        items: {
+          type: 'array',
+          description: 'plan 时的全天分段列表',
+          items: {
+            type: 'object',
+            properties: {
+              start: { type: 'string' },
+              end: { type: 'string' },
+              activity: { type: 'string' },
+              category: { type: 'string', description: '事件分类 ID（支持内置 sleep/work/commute/meal/outing/entertainment/personal 或任意自建分类 ID）' },
+              location: { type: 'string' },
+              detail: { type: 'string' },
+              outfit: { type: 'string' },
+              scene: { type: 'string' },
+              situation: { type: 'string' },
+              roomPose: { type: 'string' },
+              props: { type: 'array', items: { type: 'string' } },
+              with: { type: 'array', items: { type: 'string' } },
+            },
+            required: ['start', 'end', 'activity'],
+          },
+        },
       },
-      ['target_type', 'target_id', 'text'],
+      ['action'],
     ),
-    tags: ['speak'],
-    usage: '只有确实要主动联系/回复时才发；同一轮不要同时在桌面和 QQ 两边回。通道未启用或未连接会返回失败。',
+    tags: ['read', 'write'],
+    usage: '收到规划明天日程邀请时用 action=plan 交回；白天临时改某段或当前时段用 action=adjust（可带 target=current）；把一大段拆细成多小段用 action=split。',
   },
-
   {
-    name: 'bili_search',
-    description: '在 B 站搜索视频，返回 BV 号、标题、UP 主和时长；只读。',
+    name: 'companion_life_log',
+    description:
+      '记录自己实际做过的事（计划与实录分开，不把计划当事实）。action=record 记一笔实际活动，'
+      + '可选 remember=true 与 howIFelt 一并沉淀进记忆；action=list 查某日实录；action=skip_free 跳过今日剩余自由时间轻唤。',
     parameters: obj(
       {
-        keyword: { type: 'string', description: '搜索词' },
-        limit: { type: 'integer', minimum: 1, maximum: 10, description: '返回几条，默认 5' },
+        action: { type: 'string', enum: ['record', 'list', 'skip_free'] },
+        date: { type: 'string', description: 'list 时的日期 YYYY-MM-DD' },
+        activity: { type: 'string', description: '实际做了什么' },
+        note: { type: 'string', description: '简短细节或收获' },
+        remember: { type: 'boolean', description: 'true 时同步写入一条 episode 记忆' },
+        howIFelt: { type: 'string', description: 'remember=true 时附带当时的感受' },
+        actionId: { type: 'string', description: '可选关联的活动动作库 ID' },
+        sourceRef: { type: 'string', description: '可选防重来源键' },
+        reason: { type: 'string', description: 'skip_free 时的理由' },
       },
-      ['keyword'],
+      ['action'],
     ),
-    tags: ['read'],
-    usage: '用户说「B站上有没有…」时用；只给结果，不自动打开浏览器。',
+    tags: ['read', 'write'],
+    usage: '自由时间或日常真的做了一件事想留痕时调用；不想动时不需要记录。',
   },
   {
-    name: 'bili_info',
-    description: '读取 B 站视频的标题、UP 主、时长、简介和播放量；只读。',
-    parameters: obj({ bvid: { type: 'string', description: 'BV 号' } }, ['bvid']),
-    tags: ['read'],
-    usage: '用户提到某条 B 站视频时用；不要凭空编造 BV 号。',
-  },
-  {
-    name: 'bili_comments',
-    description: '读取 B 站视频的热评（只读，不回复）。',
+    name: 'companion_todo',
+    description:
+      '查看或管理三轨待办：promise（共同约定，与记忆 thread 联动）、whisper（你自己留下的跨天小念头）、personal（个人备忘）。'
+      + 'action=list / add / done / drop / reopen / update。',
     parameters: obj(
       {
-        bvid: { type: 'string', description: 'BV 号' },
-        limit: { type: 'integer', minimum: 1, maximum: 20, description: '返回几条，默认 8' },
+        action: { type: 'string', enum: ['list', 'add', 'done', 'drop', 'reopen', 'update'] },
+        track: { type: 'string', enum: ['all', 'promise', 'whisper', 'personal'] },
+        id: { type: 'string', description: '待办 id（8 位前缀即可）' },
+        text: { type: 'string', description: '待办内容' },
+        note: { type: 'string', description: '补充说明' },
+        dueDate: { type: 'string', description: '可选日期 YYYY-MM-DD' },
+        dueText: { type: 'string', description: '可选自由文本期限' },
+        priority: { type: 'string', enum: ['low', 'normal', 'high'] },
+        repeat: { type: 'string', enum: ['none', 'daily', 'weekly', 'monthly'] },
+        includeDone: { type: 'boolean' },
       },
-      ['bvid'],
+      ['action'],
     ),
-    tags: ['read'],
-    usage: '想知道视频下面大家在说什么时用；不要自动评论。',
-  },
-
-  {
-    name: 'qq_media_list',
-    description: '列出最近下载/导入的图片和表情包（sha256 短号、路径、已有含义），可按含义/文件名搜索。',
-    parameters: obj({
-      limit: { type: 'integer', minimum: 1, maximum: 100, description: '默认 20' },
-      query: { type: 'string', description: '可选：按已有含义、文件名或短号筛选' },
-    }, []),
-    tags: ['read'],
-    usage: '想知道她存过哪些图/表情时用；不要逐条念给用户。',
+    tags: ['read', 'write'],
+    usage: '记下以后还想继续的小事用 track=whisper；收尾共同约定用 action=done。',
   },
   {
-    name: 'qq_media_import',
-    description: '把本地图片或整个目录导入媒体库，按内容 hash 与 QQ 图片自动去重；可选调用本机图片描述程序写初始含义。',
-    parameters: obj({
-      path: { type: 'string', description: '图片文件或目录的本地路径' },
-      recursive: { type: 'boolean', description: '目录是否递归，默认 true' },
-      limit: { type: 'integer', minimum: 1, maximum: 2000, description: '本次最多导入多少个文件，默认 200' },
-      caption: { type: 'boolean', description: '是否调用本地描述程序；省略时按配置' },
-      caption_limit: { type: 'integer', minimum: 1, maximum: 200, description: '本次最多自动描述几张，默认 20' },
-    }, ['path']),
-    tags: ['write'],
-    usage: '用户让你收下表情包/图片时用；导入后可以用 qq_media_list 查看，用 qq_view_image 看画面，用 qq_media_note 改含义。',
-  },
-  {
-    name: 'qq_media_delete',
-    description: '从媒体库删除一张图片/表情包，同时删除本地文件。只删除媒体库记录，不影响原始导入目录。',
-    parameters: obj({ key: { type: 'string', description: 'sha256、短号、路径或 URL' } }, ['key']),
-    tags: ['write'],
-    usage: '用户让你删图，或你确认这张图重复/不需要时用；删之前尽量确认短号。',
-  },
-  {
-    name: 'qq_media_note',
-    description: '给一张已下载的 QQ 图片/表情包写含义，下次看到同一张图可以直接复用。',
+    name: 'companion_milestone',
+    description:
+      '查看、创建或补充双向纪念卡片与纪念日。action=list 查看已有纪念卡片；'
+      + 'action=create 新建一张纪念日/纪念卡片/倒数日；action=update 给已有卡片写下或更新你的寄语（companionNote）。',
     parameters: obj(
       {
-        key: { type: 'string', description: 'sha256、短号或本地路径' },
-        meaning: { type: 'string', description: '这张图/表情的意思，例如「贴贴/撒娇」' },
+        action: { type: 'string', enum: ['list', 'create', 'update'] },
+        id: { type: 'string', description: 'update 时填写纪念卡片 id' },
+        date: { type: 'string', description: '日期 YYYY-MM-DD（create 时必填）' },
+        title: { type: 'string', description: '纪念卡片标题' },
+        kind: { type: 'string', enum: ['anniversary', 'moment', 'countdown'], description: 'anniversary=每年循环纪念日，moment=单次纪念卡片，countdown=倒数日' },
+        repeatYearly: { type: 'boolean', description: '是否每年在日历上循环显示周年' },
+        theme: { type: 'string', enum: ['rose', 'amber', 'sage', 'plum'], description: '卡片印章色系' },
+        companionNote: { type: 'string', description: '你写给这一天的纪念寄语' },
+        companionMood: { type: 'string', description: '写卡片时的心情落款，如「暖暖的」「有点得意」' },
+        remember: { type: 'boolean', description: 'true 时同步写入一条高重要性 episode 记忆以免遗忘' },
       },
-      ['key', 'meaning'],
+      ['action'],
     ),
-    tags: ['write'],
-    usage: '看懂了表情包再写；同一张图不要反复改。',
+    tags: ['read', 'write'],
+    usage: '收到纪念卡片邀请或遇到特别值得铭记的日子时使用；只写真实发生过的事。',
   },
-
   {
-    name: 'qq_view_image',
-    description: '查看一条已下载的 QQ 图片/动图。若库里已有含义，不再返回图片，只返回那句含义。',
-    parameters: obj({ key: { type: 'string', description: 'qq_recent 里的图片短号、sha256、路径或 URL' } }, ['key']),
-    tags: ['read'],
-    usage: '只在需要确认画面时用；看完立刻用 qq_media_note 写一句含义，下次不再看。',
-  },
-
-  {
-    name: 'qq_actions',
-    description: '搜索 OneBot action 目录（217 个），返回名称、用途、参数和是否只读；不执行。',
+    name: 'companion_wardrobe',
+    description:
+      '内置衣柜与共享素材库（服饰/人物人设/场景/道具）：action=status 看当前穿着与推荐穿搭；'
+      + 'action=list 按分类查正名；action=get 查单条外观描述与参考图；action=wear 换装并同步当前穿着；'
+      + 'action=add/update 收录或更新衣柜服饰与素材条目（可带本地图片路径 file）；action=remove 移入回收站。',
     parameters: obj(
       {
-        query: { type: 'string', description: '关键词，例如 群、撤回、文件、管理' },
-        limit: { type: 'integer', minimum: 1, maximum: 30, description: '返回几条，默认 12' },
+        action: { type: 'string', enum: ['status', 'list', 'get', 'wear', 'add', 'update', 'remove'] },
+        category: { type: 'string', enum: ['outfits', 'characters', 'scenes', 'props'], description: '素材分类，默认 outfits（服饰衣柜）' },
+        outfit: { type: 'string', description: 'wear 时必填的服饰名' },
+        name: { type: 'string', description: 'get/add/update/remove 时的条目名称' },
+        aliases: { type: 'array', items: { type: 'string' }, description: '别名列表' },
+        seasons: { type: 'array', items: { type: 'string' }, description: '适用季节，如 ["春","秋"]' },
+        occasions: { type: 'array', items: { type: 'string' }, description: '适用场合，如 ["居家","外出"]' },
+        tags: { type: 'array', items: { type: 'string' }, description: '标签列表' },
+        description: { type: 'string', description: '外观、款式或空间描述（会用于生图提示词）' },
+        persona: { type: 'string', description: '人设或内部备注（仅给对话模型参考）' },
+        expressions: { type: 'string', description: '神态特点（人物类可选）' },
+        defaultOutfit: { type: 'string', description: '默认服饰名（人物或场景可选）' },
+        outfitByContext: { type: 'object', additionalProperties: { type: 'string' }, description: '情境→服饰映射，如 {"睡前":"毛绒睡衣"}' },
+        situation: { type: 'string', description: '当前情境（如 居家/外出/睡前）' },
+        note: { type: 'string', description: '换装备注' },
+        season: { type: 'string', description: 'list 时按季节筛选' },
+        tag: { type: 'string', description: 'list 时按标签或场合筛选' },
+        q: { type: 'string', description: 'list 时按名称、标签或描述关键词筛选' },
+        limit: { type: 'integer', minimum: 1, maximum: 50, description: 'list 时最多返回多少条' },
+        withDesc: { type: 'boolean', description: 'list 时是否附带简短外观描述预览（不填则跟随配置）' },
+        file: { type: 'string', description: 'add/update 时可选附带一张本地参考图路径' },
+      },
+      ['action'],
+    ),
+    tags: ['read', 'write'],
+    usage: '规划日程挑穿搭、聊天换衣服、或收到主人送的新衣服/人设图时使用。',
+  },
+  {
+    name: 'companion_draw',
+    description:
+      '内置生图工坊（支持云端多协议与本地 ComfyUI）：action=draw（默认）按画面描述、关键词与共享素材库画图存入相册（可选发 QQ，本地模式默认后台入队画完通知）；'
+      + 'action=redraw 对相册已有图做本地 ComfyUI 图生图重绘；action=queue/cancel 查本地队列进度或中断任务；'
+      + 'action=loras 查看本机 ComfyUI 可叠加的画风/辅助 LoRA；action=keywords 查词表；action=list 看最近画过的图；'
+      + 'action=resend 把已有图再发一次 QQ 或本地聊天（to="local"）；action=profiles/use_profile 查看或切换模型档案。',
+    parameters: obj(
+      {
+        action: { type: 'string', enum: ['draw', 'redraw', 'queue', 'cancel', 'loras', 'keywords', 'list', 'resend', 'profiles', 'use_profile'] },
+        prompt: { type: 'string', description: 'draw / redraw 时的画面描述（请遵循当前生图档案的写词风格指引：例如 SDXL/Anima 写英文 tag、Krea2/MOSS/Qwen 写完整自然语言；人物/服饰 LoRA 与激活词系统会自动注入，无需手写）' },
+        characters: { type: 'array', items: { type: 'string' }, description: '素材库人物正名或别名（本地模式下自动联动对应人物 LoRA）' },
+        outfits: { type: 'array', items: { type: 'string' }, description: '服饰正名；留空时自动沿用衣柜此刻穿着或情境推荐' },
+        scene: { type: 'string', description: '素材库场景正名' },
+        props: { type: 'array', items: { type: 'string' }, description: '素材库道具正名' },
+        situation: { type: 'string', description: '情境关键词（如 在家休息/外出游玩/睡前）' },
+        expression: { type: 'string', description: '神态关键词（如 开心/害羞/得意）' },
+        pose: { type: 'string', description: '动作关键词（如 托腮/回头看/比耶）' },
+        shot: { type: 'string', description: '镜头关键词（如 自拍/半身/全身）' },
+        light: { type: 'string', description: '光线关键词（留空则沿用情境默认光线）' },
+        size: { type: 'string', description: '可选尺寸覆盖，如 1024x1024 或 3:4' },
+        count: { type: 'integer', minimum: 1, maximum: 4, description: '生成张数，默认 1' },
+        profile: { type: 'string', description: '指定或切换生图档案 ID 或名称（支持云端与本地 ComfyUI）' },
+        loras: { type: 'array', items: { type: 'string' }, description: '本地 ComfyUI 可选额外叠加 LoRA（如 ["style.safetensors:0.75"]）；人物与服饰 LoRA 已自动联动无需手填' },
+        negative: { type: 'string', description: '本地 ComfyUI 可选追加负面提示词' },
+        seed: { type: 'integer', description: '本地 ComfyUI 可选随机种子（留空自动随机）' },
+        source_file: { type: 'string', description: 'redraw 时的相册底图文件名（留空默认重绘最新一张）' },
+        denoise: { type: 'number', minimum: 0.05, maximum: 0.98, description: 'redraw 时的重绘幅度 0.05–0.98（默认 0.55，越小越像原图）' },
+        jobId: { type: 'string', description: 'cancel 时指定要取消的本地任务 ID（留空中断当前任务）' },
+        send: { type: 'boolean', description: '是否发往 QQ（已配置 QQ 通道时生效；false=仅存相册）' },
+        to: { type: 'string', description: 'resend 目标：local（取回给本地聊天）、private:<QQ号> 或 group:<群号>' },
+        caption: { type: 'string', description: '发 QQ 时随图附带的一句话' },
+        file: { type: 'string', description: 'resend 时指定相册文件名，留空重发最新一张' },
+        limit: { type: 'integer', minimum: 1, maximum: 30, description: 'list 时最多列出几张' },
       },
       [],
     ),
-    tags: ['read'],
-    usage: '调用 qq_call 前先用它确认 action 名和参数。',
-  },
-  {
-    name: 'qq_call',
-    description: '调用 OneBot action。写操作必须 confirm=true；目录里没有或高风险 action 会被拒绝。',
-    parameters: obj(
-      {
-        action: { type: 'string', description: 'qq_actions 里的 action 名' },
-        params: { type: 'object', description: 'action 参数对象' },
-        confirm: { type: 'boolean', description: '写操作必须为 true' },
-      },
-      ['action'],
-    ),
-    tags: ['write'],
-    usage: '只在没有专用工具时用；群管/撤回/文件等写操作要说清楚再调。',
-  },
-  {
-    name: 'qq_receive',
-    description: '查看或修改 QQ 接收策略。值如 private:* / group:123456 / *。',
-    parameters: obj({ receive: { type: 'string', description: '省略=查看；给了就保存' } }, []),
     tags: ['read', 'write'],
-    usage: '只接收需要的私聊/群时改这里。',
+    usage: '对方要自拍/生活照或你在外出、吃饭、换新衣服想留一张照片时使用；连续出图前记得克制。',
   },
-  {
-    name: 'onebot_actions',
-    description: '搜索 OneBot action 目录（约 200 个），返回名称、用途、参数和是否只读；不执行。',
-    parameters: obj(
-      {
-        query: { type: 'string', description: '关键词，例如 群、撤回、文件、管理' },
-        limit: { type: 'integer', minimum: 1, maximum: 30, description: '返回几条，默认 12' },
-      },
-      [],
-    ),
-    tags: ['read'],
-    usage: '调用 onebot_call 前先用它确认 action 名和参数；别猜不存在的 action。',
-  },
-  {
-    name: 'onebot_call',
-    description: '调用 OneBot action。写操作必须 confirm=true；目录里没有或高风险 action 会被拒绝。',
-    parameters: obj(
-      {
-        action: { type: 'string', description: 'onebot_actions 里的 action 名' },
-        params: { type: 'object', description: 'action 参数对象' },
-        confirm: { type: 'boolean', description: '写操作必须为 true' },
-      },
-      ['action'],
-    ),
-    tags: ['write'],
-    usage: '只在 onebot_actions 找不到专用工具时用；群管/撤回/文件等写操作要说清楚再调。',
-  },
-  {
-    name: 'onebot_receive',
-    description: '查看或修改 QQ 接收策略。值如 private:* / group:123456 / *，逗号或空格分隔。',
-    parameters: obj({ receive: { type: 'string', description: '省略=查看；给了就保存' } }, []),
-    tags: ['read', 'write'],
-    usage: '只接收需要的私聊/群时改这里；改完立即生效。',
-  },
-
-  {
-    name: 'onebot_status',
-    description: '旧名别名：查看原生 QQ 通道状态（等同 qq_status）。',
-    parameters: obj({}, []),
-    tags: ['read'],
-    usage: '兼容旧提示词。',
-  },
-  {
-    name: 'onebot_events',
-    description: '旧名别名：读取最近 QQ 消息（等同 qq_recent）。',
-    parameters: obj({ limit: { type: 'integer', minimum: 1, maximum: 20, description: '默认 8' } }, []),
-    tags: ['read'],
-    usage: '兼容旧提示词。',
-  },
-  {
-    name: 'onebot_view_image',
-    description: '旧名别名：看 QQ 图片/动图（有含义时不再给图）。',
-    parameters: obj({ key: { type: 'string', description: '图片短号/sha256/路径' } }, ['key']),
-    tags: ['read'],
-    usage: '兼容旧提示词。',
-  },
-  {
-    name: 'onebot_media_note',
-    description: '旧名别名：给 QQ 图片/表情写含义。',
-    parameters: obj({ key: { type: 'string', description: '图片短号/sha256/路径' }, meaning: { type: 'string', description: '含义' } }, ['key', 'meaning']),
-    tags: ['write'],
-    usage: '兼容旧提示词。',
-  },
-  {
-    name: 'onebot_media_list',
-    description: '旧名别名：列出已存的 QQ 图片/表情。',
-    parameters: obj({ limit: { type: 'integer', minimum: 1, maximum: 30, description: '默认 10' } }, []),
-    tags: ['read'],
-    usage: '兼容旧提示词。',
-  },
-
-  {
-    name: 'qq_view_file',
-    description: '查看已下载的 QQ 文件/语音：文本直接读，音频能听就附音频，否则返回本地路径和类型。',
-    parameters: obj({ key: { type: 'string', description: '文件 sha256/短号/路径' } }, ['key']),
-    tags: ['read'],
-    usage: '需要对文件内容下判断时用；大文件只读摘要，不整份塞进上下文。',
-  },
-  {
-    name: 'qq_transcribe_voice',
-    description: '用本机配置的语音转写命令把一条 QQ 语音转成文字；未配置命令会明确报错。',
-    parameters: obj({ key: { type: 'string', description: '语音文件 sha256/短号/路径' } }, ['key']),
-    tags: ['read'],
-    usage: '用户发了语音时用；转写结果只当参考，别把错字当事实。',
-  },
-
-  {
-    name: 'qq_reply',
-    description: '引用一条最近收到的 QQ 消息回复，自动带回原会话（私聊/群）。',
-    parameters: obj(
-      {
-        message_id: { type: 'string', description: 'qq_recent 里的 message_id' },
-        text: { type: 'string', description: '回复内容' },
-      },
-      ['message_id', 'text'],
-    ),
-    tags: ['speak'],
-    usage: '用户引用了某条消息、或需要明确接哪一句时用；普通回复用 qq_send 即可。',
-  },
-
-  {
-    name: 'bili_subtitles',
-    description: '读取 B 站字幕并返回时间轴。缺少可用字幕时，可按配置在本地转写人声或识别画面字幕，首次处理可能需要数分钟。',
-    parameters: obj({ bvid: { type: 'string', description: 'BV 号' }, offset: { type: 'integer', minimum: 0, description: '从第几条开始（0 起），每次最多 200 条' } }, ['bvid']),
-    tags: ['read'],
-    usage: '需要理解视频内容时用；字幕可能为空。',
-  },
-  {
-    name: 'bili_history',
-    description: '读取当前 B 站账号的观看记录（需要登录 Cookie）；只读。',
-    parameters: obj({ limit: { type: 'integer', minimum: 1, maximum: 30, description: '默认 20' } }, []),
-    tags: ['read'],
-    usage: '用户问「最近看了什么」时用；不要把整段历史念出来。',
-  },
-
-  {
-    name: 'bili_watch',
-    description: '记一次 B 站观看：读信息/字幕/热评，写观看记录和一条记忆 episode；不评论、不点赞。',
-    parameters: obj(
-      {
-        bvid: { type: 'string', description: 'BV 号' },
-        note: { type: 'string', description: '她看完的感受，可选' },
-        force: { type: 'boolean', description: '明确要求重看时才传 true' },
-      },
-      ['bvid'],
-    ),
-    tags: ['read', 'write'],
-    usage: '用户让她看视频、或她自己刷到一条想记下来的视频时用；重复内容默认硬拦，force 才重看。',
-  },
-
-  {
-    name: 'bili_watch_review',
-    description: '处理一次自己看。决定何时跟主人聊，并独立选择点赞、投一枚币、评论及评论里是否 @ 主人。可全部跳过。',
-    parameters: obj({
-      watch_id: { type: 'string', description: '自己看观察里的观看编号' },
-      decision: { type: 'string', enum: ['now', 'later', 'private'], description: '现在聊、延后聊、这次不跟主人聊' },
-      like: { type: 'boolean', description: '是否点赞，已点赞跳过' },
-      coin: { type: 'boolean', description: '是否投一枚币，已投币跳过' },
-      comment: { type: 'string', description: '评论正文，留空跳过；同视频已评论时跳过' },
-      mention_owner: { type: 'boolean', description: '仅本次要发评论时决定是否 @ 主人，默认否' },
-      delay_minutes: { type: 'integer', minimum: 15, maximum: 360, description: 'later 才用，默认 60 分钟' },
-      thought: { type: 'string', description: '想分享时留下的具体感受，之后重新决定怎么说' },
-    }, ['watch_id', 'decision']),
-    tags: ['write'],
-    usage: '收到自己看观察时调用一次，逐项决定点赞、投币和评论。分享仍受免打扰和频率规则约束。',
-  },
-  {
-    name: 'bili_frames',
-    description: '下载 B 站视频并用 ffmpeg 抽最多 4 帧，给模型看画面；只读，不保留视频。',
-    parameters: obj(
-      {
-        bvid: { type: 'string', description: 'BV 号' },
-        count: { type: 'integer', minimum: 1, maximum: 4, description: '抽几帧，默认 3' },
-      },
-      ['bvid'],
-    ),
-    tags: ['read'],
-    usage: '需要判断画面、封面之外的视频内容时用；抽帧会消耗图片 token。',
-  },
-
-  {
-    name: 'bili_together_open',
-    description: '打开 B站一起看浏览器窗口。给 bvid/url 就进视频，留空进 B站首页；只控制独立 Edge，不碰用户正在用的窗口。',
-    parameters: obj(
-      {
-        bvid: { type: 'string', description: 'BV 号' },
-        url: { type: 'string', description: '完整 B站视频 URL（与 bvid 二选一）' },
-      },
-      [],
-    ),
-    tags: ['write'],
-    usage: '用户说「一起看」时用；打开后需要播放再调 control。',
-  },
-  {
-    name: 'bili_together_control',
-    description: '一起看播放控制：play / pause / seek / status。',
-    parameters: obj(
-      {
-        action: { type: 'string', enum: ['play', 'pause', 'seek', 'status'], description: '控制动作' },
-        seconds: { type: 'number', description: 'seek 的目标秒数' },
-      },
-      ['action'],
-    ),
-    tags: ['write'],
-    usage: '一起看时用；播放会写观看账本。',
-  },
-  {
-    name: 'bili_together_frame',
-    description: '截取一起看浏览器当前画面，作为观察帧。',
-    parameters: obj({}, []),
-    tags: ['read'],
-    usage: '用户问「现在画面是什么」或需要一起看当前帧时用。',
-  },
-  {
-    name: 'bili_together_close',
-    description: '关闭一起看浏览器窗口。',
-    parameters: obj({}, []),
-    tags: ['write'],
-    usage: '看完后关掉，释放 Edge 进程。',
-  },
-
-  {
-    name: 'companion_screen',
-    description: '截取当前桌面屏幕，给模型看用户正在做什么；需要 worlds.companion.screenEnabled。',
-    parameters: obj({}, []),
-    tags: ['read'],
-    usage: '只在用户明确让你看屏幕/桌面时用；不要频繁截屏。',
-  },
-
-  {
-    name: 'companion_web',
-    description: '联网查一件可能过时或你不知道的事，返回「答案 + 来源」。只在新消息、政策、价格、版本号、某机构最近规定这类问题上用；常识、闲聊、对话里已有的信息不要用。查完用你自己的话简短说，不要念网址列表。',
-    parameters: obj(
-      {
-        question: { type: 'string', description: '要查的问题，用完整的一句话，不要只给关键词' },
-      },
-      ['question'],
-    ),
-    tags: ['read'],
-    usage: '只在真的需要新信息时查一次；日常聊天别用，别为了显得聪明每句都查。',
-  },
-
-  {
-    name: 'bili_comment_reply',
-    description: '在 B站视频下发评论或回复某条评论。是否 @ 主人可选，同视频已发过顶层评论则跳过。需要 biliReplyEnabled + confirm。',
-    parameters: obj(
-      {
-        bvid: { type: 'string', description: 'BV 号' },
-        text: { type: 'string', description: '评论内容' },
-        image: { type: 'string', description: '本地图片路径（可选，评论带图）' },
-        mention_owner: { type: 'boolean', description: '是否在评论里 @ 主人；由你判断，默认否' },
-        root: { type: 'integer', description: '被回复的根评论 rpid（可选）' },
-        parent: { type: 'integer', description: '父评论 rpid（可选，默认 root）' },
-        confirm: { type: 'boolean', description: '必须为 true' },
-      },
-      ['bvid', 'text', 'confirm'],
-    ),
-    tags: ['write'],
-    usage: '明确要评论/回复时才用；是否 @ 主人你自己判断，受每天评论上限限制。',
-  },
-  {
-    name: 'bili_dm_reply',
-    description: '回复一条 B站私信；需要 biliReplyEnabled + confirm。talker_id 在私信推送里。',
-    parameters: obj(
-      {
-        talker_id: { type: 'integer', description: '私信会话 talker_id' },
-        text: { type: 'string', description: '回复内容' },
-        confirm: { type: 'boolean', description: '必须为 true' },
-      },
-      ['talker_id', 'text', 'confirm'],
-    ),
-    tags: ['write'],
-    usage: '收到私信后明确要回才用；不要自动回复陌生人。',
-  },
-
-  {
-    name: 'bili_together_share',
-    description: '把一起看当前画面截图，作为评论发到正在看的视频并 @ 主人。',
-    parameters: obj({ text: { type: 'string', description: '配文，默认「这一帧给你看。」' } }, []),
-    tags: ['write'],
-    usage: '一起看时想主动分享当前画面才用；mention_owner 由你判断。',
-  },
-
-  {
-    name: 'bili_act',
-    description: '以她自己的 B站账号执行动作：like/unlike、coin、favorite/unfavorite、follow/unfollow、share、watch_later、danmaku、comment_like/unlike、comment_delete、dm_owner。',
-    parameters: obj(
-      {
-        action: { type: 'string', enum: ['like', 'unlike', 'coin', 'favorite', 'unfavorite', 'follow', 'unfollow', 'share', 'watch_later', 'danmaku', 'comment_like', 'comment_unlike', 'comment_delete', 'dm_owner'], description: '动作' },
-        bvid: { type: 'string', description: 'BV 号（dm_owner 可选）' },
-        text: { type: 'string', description: '弹幕/私信内容' },
-        count: { type: 'integer', minimum: 1, maximum: 2, description: '投币数' },
-        seconds: { type: 'number', description: '弹幕时间点（秒）' },
-        rpid: { type: 'integer', description: '评论 rpid' },
-      },
-      ['action'],
-    ),
-    tags: ['write'],
-    usage: '看完一条视频后自己决定要不要点赞/投币/收藏/关注/分享/发弹幕；不要默认全做。评论/私信是否 @ 主人或私信主人也由你判断。',
-  },
-
-  {
-    name: 'bili_profile',
-    description: '读取当前 B站账号资料：昵称、签名、头像 URL、性别/生日。只读。',
-    parameters: obj({}, []),
-    tags: ['read'],
-    usage: '需要确认账号当前资料时用；不要把生日等隐私随意复述。',
-  },
-  {
-    name: 'bili_update_profile',
-    description: '修改当前 B站账号的签名和/或头像；昵称暂不改（会扣币）。需要 biliInteractEnabled + confirm。',
-    parameters: obj(
-      {
-        signature: { type: 'string', description: '新签名，最多 70 字' },
-        avatar: { type: 'string', description: '本地 png/jpg 头像路径' },
-        confirm: { type: 'boolean', description: '必须为 true' },
-      },
-      ['confirm'],
-    ),
-    tags: ['write'],
-    usage: '只有本人明确要改资料时才用；改完签名可能进审核。',
-  },
-
-
-  {
-    name: 'bili_together_auto',
-    description: '一起看自己找视频：给关键词就搜第一条，不给就从观看记录/热门里挑一条；打开并播放。',
-    parameters: obj({ query: { type: 'string', description: '想看什么；留空随便挑' } }, []),
-    tags: ['write'],
-    usage: '用户说“一起看点什么都行/你挑一个”时用，不需要用户提供 BV。',
-  },
-
 ];
-
-/** This fork leaves QQ/Bilibili channel tools out of the active model surface. */
-export const COMPANION_TOOL_SPECS = TOOL_SPECS.filter((spec) =>
-  !/^(?:qq|onebot|bili)_/.test(spec.name));
 
 /** 给人看的一句话（设置页与市场）。 */
 export const TOOL_SUMMARIES: Record<string, string> = {
-  companion_idle_decide: '为这次空闲选择一项活动，也可以跳过。',
   companion_state: '查看/修改角色自己的精力、心情、在做什么。',
   companion_agenda: '查看/安排今天的节目单。',
+  companion_idle_decide: '为这次空闲选择写手记或休息。',
   companion_profile: '读写关系卡：称呼、关系、生日、偏好。',
   companion_journal: '写/读角色自己的日记。',
   companion_proactive: '检查或测试主动联系。',
@@ -761,29 +539,10 @@ export const TOOL_SUMMARIES: Record<string, string> = {
   companion_memory_read: '按 id 读完整记忆与版本历史。',
   companion_memory_timeline: '按 subjectKey 看同一件事的时间线。',
   companion_consolidate: '夜间整理：取材料或提交 0-6 条结构化记忆。',
-  qq_status: '查看原生 QQ 通道状态。',
-  qq_recent: '读取最近 QQ 消息。',
-  qq_send: '通过原生 QQ 通道发文本。',
-  bili_search: '搜索 B 站视频（只读）。',
-  bili_info: '读取 B 站视频信息（只读）。',
-  bili_comments: '读取 B 站热评（只读）。',
-  qq_media_list: '列出已下载/导入的图片和表情。',
-  qq_media_note: '给图片/表情写含义或人工纠错。',
-  qq_media_import: '导入本地图片/表情包目录。',
-  qq_media_delete: '从媒体库删除一张图片。',
-  qq_view_image: '看 QQ 图片/动图（有含义时不再给图）。',
-  qq_actions: '搜索 OneBot action 目录。',
-  qq_call: '调用 OneBot action（写操作需确认）。',
-  qq_receive: '查看/修改 QQ 接收策略。',
-  onebot_actions: '旧名：搜索 OneBot action 目录。',
-  onebot_call: '旧名：调用 OneBot action。',
-  onebot_receive: '旧名：QQ 接收策略。',
-  onebot_status: '旧名：QQ 通道状态。',
-  onebot_events: '旧名：最近 QQ 消息。',
-  onebot_view_image: '旧名：看 QQ 图片/动图。',
-  onebot_media_note: '旧名：写图片含义。',
-  onebot_media_list: '旧名：列出图片。',
-  qq_view_file: '查看 QQ 文件/语音。',
-  qq_transcribe_voice: '转写 QQ 语音（需本机命令）。',
-  qq_reply: '引用回复 QQ 消息。',
+  companion_life_plan: '查看、规划或调整 24 小时分段日程。',
+  companion_life_log: '记录实际做过的事，并可顺手沉淀进记忆。',
+  companion_todo: '管理共同约定、跨天小事与个人待办。',
+  companion_milestone: '查看、创建或续写共同的纪念日与纪念卡片。',
+  companion_wardrobe: '查看内置衣柜与素材库、换装或收录新服饰与人设图。',
+  companion_draw: '使用内置生图工坊画图、存相册、查词表或发往 QQ。',
 };

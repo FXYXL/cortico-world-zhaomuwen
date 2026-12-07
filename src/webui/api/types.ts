@@ -1,0 +1,965 @@
+/**
+ * 朝暮温-夕拾温 WebUI 前后端共享类型与宿主上下文契约。
+ */
+
+export interface Disposable {
+  dispose(): void;
+}
+
+export interface WebUiMemo {
+  get<T>(key: string, fallback: T): T;
+  set(key: string, value: unknown): void;
+}
+
+export interface PathPickerOptions {
+  kind?: 'file' | 'directory';
+  title?: string;
+  currentPath?: string;
+}
+
+export interface WebUiToast {
+  toast(text: string, tone?: 'ok' | 'bad'): Disposable;
+  confirm(opts: { title: string; body?: string; danger?: boolean }): Promise<boolean>;
+}
+
+/** 宿主 Coopanion 传给面板 mount(ctx) 的运行时上下文子集。 */
+export interface WebUiPanelContext {
+  readonly pageId: string;
+  readonly panelId: string;
+  readonly language?: string;
+  readonly root: HTMLElement;
+  readonly signal: AbortSignal;
+  invoke<T = unknown>(method: string, args?: unknown[]): Promise<T>;
+  pickPath?(options: PathPickerOptions): Promise<string | null>;
+  own<T extends Disposable>(d: T): T;
+  readonly memo?: WebUiMemo;
+  guardLeave?(fn: () => string | null): Disposable;
+  readonly ui?: WebUiToast;
+  refresh?(): Promise<void>;
+}
+
+export interface WebUiPanel {
+  mount(ctx: WebUiPanelContext): void | Disposable | Promise<void | Disposable>;
+}
+
+export interface WebUiClientBundle {
+  panels: Record<string, WebUiPanel>;
+}
+
+/** 记忆类型枚举。 */
+export type MemoryKind = 'episode' | 'fact' | 'thread' | 'person' | 'self' | 'rule';
+
+export interface UserEmotionDetail {
+  label?: string;
+  intensity?: number;
+  cause?: string;
+}
+
+export interface MemoryDetails {
+  howIFelt?: string;
+  userEmotion?: UserEmotionDetail;
+  intensity?: number;
+  status?: 'open' | 'done' | 'dropped' | string;
+  due?: string;
+  what?: string;
+  lastTouchedAt?: string;
+  pinned?: boolean;
+  topic?: string;
+  belief?: string;
+  evidence?: string[];
+  evidenceRefs?: string[];
+  subject?: string;
+  threadId?: string;
+  personId?: string;
+  merged?: boolean;
+  mergedCount?: number;
+  mergedFrom?: string[];
+  [key: string]: unknown;
+}
+
+export interface MemoryRecordItem {
+  id: string;
+  kind: MemoryKind;
+  scope: string;
+  ts: string;
+  date: string;
+  text: string;
+  importance: number;
+  confidence?: number;
+  source?: string;
+  tags: string[];
+  archived?: boolean;
+  details: MemoryDetails;
+}
+
+export interface MemoryRecordsResponse {
+  records: MemoryRecordItem[];
+  total: number;
+  offset: number;
+  hasMore: boolean;
+}
+
+export interface MemoryOverview {
+  records: number;
+  events: number;
+  byKind: Record<string, number>;
+  byScope?: Record<string, number>;
+  archived: number;
+  merged: number;
+  musing: number;
+  feelings: number;
+  userEmotions: number;
+  rules: number;
+  people: number;
+  threads: number;
+  quarantine: number;
+  lastConsolidateDay?: string;
+  lastMergeDay?: string;
+  lastReflectWeek?: string;
+  surfacedMemories: number;
+  surfacedReviews: number;
+  bytes: number;
+  error: string | null;
+  mood: number;
+  energy: number;
+  activity: string;
+  sleeping: boolean;
+  proactiveToday: number;
+  proactiveCap: number;
+  musingToday: number;
+  musingCap: number;
+  cognitionMode?: string;
+  mindLogLevel?: string;
+}
+
+export interface ConstellationNode {
+  id: string;
+  kind: MemoryKind;
+  text: string;
+  ts: string;
+  date: string;
+  importance: number;
+  confidence?: number;
+  scope: string;
+  tags: string[];
+  evidence: string[];
+  subjectKey: string;
+}
+
+export type ConstellationEdgeType = 'subject' | 'tag' | 'day' | 'thread' | 'person' | 'evidence';
+
+export interface ConstellationEdge {
+  a: string;
+  b: string;
+  type: ConstellationEdgeType;
+}
+
+export interface ConstellationData {
+  nodes: ConstellationNode[];
+  edges: ConstellationEdge[];
+  total: number;
+  shown: number;
+  generatedAt: string;
+}
+
+export interface SearchHitItem {
+  id: string;
+  kind: MemoryKind;
+  scope: string;
+  ts: string;
+  date: string;
+  score: number;
+  text: string;
+  snippet?: string;
+  importance: number;
+  tags: string[];
+  details: MemoryDetails;
+  evidence?: string[];
+}
+
+export interface SearchResponse {
+  hits: SearchHitItem[];
+}
+
+export interface MergeSummaryItem {
+  id: string;
+  text: string;
+  ts: string;
+  date: string;
+  scope: string;
+  count: number;
+  from: string[];
+}
+
+export interface MergesResponse {
+  merges: MergeSummaryItem[];
+}
+
+export interface UnmergeResponse {
+  found: boolean;
+  restored: number;
+  overview: MemoryOverview;
+}
+
+export interface MindEventItem {
+  ts: string;
+  at?: string;
+  time?: string;
+  type: string;
+  summary: string;
+  text?: string;
+  refs: Record<string, string | number | undefined>;
+  memoryText?: string;
+  memoryKind?: MemoryKind;
+}
+
+export interface MindResponse {
+  events: MindEventItem[];
+}
+
+export interface JournalEntry {
+  ts: string;
+  kind: string;
+  text: string;
+}
+
+export interface AgendaItem {
+  time: string;
+  title: string;
+  place?: string;
+  done?: boolean;
+  source?: string;
+  kind?: string;
+}
+
+export interface DecisionTerm {
+  label: string;
+  value: number;
+}
+
+export interface ProactiveDecision {
+  at: string;
+  code?: string;
+  score: number;
+  threshold: number;
+  source?: string;
+  reason?: string;
+  terms?: DecisionTerm[];
+}
+
+export interface EvidenceRecordItem {
+  id: string;
+  kind: MemoryKind;
+  date: string;
+  text: string;
+}
+
+export interface UserModelItem {
+  key: string;
+  kind: string;
+  text: string;
+  confidence: number;
+  evidence: number;
+  evidenceRefs: string[];
+  evidenceRecords: EvidenceRecordItem[];
+  scope?: string;
+}
+
+export interface ProfileSnapshot {
+  name: string;
+  relation: string;
+  birthday: string;
+  notes: string[];
+  updatedAt?: string;
+}
+
+export interface LifeNowDashboardPayload {
+  date: string;
+  dayTypeName: string;
+  title: string;
+  mood: string;
+  source: 'model' | 'template' | 'manual' | 'pending';
+  currentSegment: LifePlanItem | null;
+  nextSegment: LifePlanItem | null;
+  items: LifePlanItem[];
+  actualCount: number;
+}
+
+export interface DashboardData {
+  name: string;
+  customName?: string;
+  journal: JournalEntry[];
+  now: {
+    date: string;
+    weekday: string;
+    time: string;
+    mood: number;
+    moodLabel: string;
+    energy: number;
+    activity: string;
+    location: string;
+    sleeping: boolean;
+  };
+  agenda: AgendaItem[];
+  profile: ProfileSnapshot | null;
+  counts: {
+    proactiveToday: number;
+    proactiveCap: number;
+    musingToday: number;
+    musingCap: number;
+    unanswered: number;
+  };
+  relationship: {
+    name: string;
+    relation: string;
+    birthday: string;
+    closeness: number;
+    daysTogether: number | null;
+    memories: number;
+    promises: number;
+    surfaced: number;
+    latestJournal: string;
+    notes: string[];
+  };
+  model: UserModelItem[];
+  decision: ProactiveDecision | null;
+  lifeNow?: LifeNowDashboardPayload | null;
+  upcomingMilestones?: UpcomingMilestone[];
+  journalConfig?: JournalConfigPayload;
+  builtins?: {
+    wardrobe?: boolean;
+    imggen?: boolean;
+  };
+  wardrobeNow?: WardrobeState | null;
+  timeline: Array<{ at: string; kind: string; text: string }>;
+  mind: MindEventItem[];
+  memory: {
+    records: number;
+    events: number;
+    threads: number;
+    rules: number;
+    people: number;
+    archived: number;
+    merged: number;
+    bytes: number;
+  };
+}
+
+export interface SettingFieldSchema {
+  type: 'boolean' | 'string' | 'number' | 'integer' | string;
+  title: string;
+  description?: string;
+  enum?: string[];
+  minimum?: number;
+  maximum?: number;
+  step?: number;
+  multipleOf?: number;
+  'x-hot'?: boolean;
+  'x-suffix'?: string;
+  'x-path'?: PathPickerOptions;
+}
+
+export interface SettingFieldItem {
+  group: string;
+  path: string;
+  key: string;
+  schema: SettingFieldSchema;
+  value: unknown;
+}
+
+export type ThemeMode = 'system' | 'light' | 'dark';
+
+/* ==================== 生活引擎 / 日程 / 日历 / 待办 / 能力口子类型 ==================== */
+
+export type DayTypeGroup = 'daily' | 'creative' | 'rest' | 'outdoor' | 'work';
+export type DayWeekAffinity = 'any' | 'weekday' | 'weekend';
+
+export interface DayTypeDef {
+  id: string;
+  name: string;
+  group: DayTypeGroup;
+  enabled: boolean;
+  baseWeight: number;
+  weekAffinity: DayWeekAffinity;
+  guide: string;
+  isWork?: boolean;
+}
+
+export interface WeightFactorReason {
+  label: string;
+  multiplier: number;
+}
+
+export interface DynamicWeightEntry {
+  dayType: DayTypeDef;
+  baseWeight: number;
+  effectiveWeight: number;
+  probability: number;
+  reasons: WeightFactorReason[];
+}
+
+export type PlanItemCategory = string;
+
+export type CategoryBehavior = 'free' | 'busy' | 'asleep';
+export type CategoryColorToken = 'accent' | 'amber' | 'sage' | 'plum' | 'rose' | 'slate' | 'teal';
+
+export interface PlanCategoryDef {
+  id: string;
+  label: string;
+  color: CategoryColorToken;
+  behavior: CategoryBehavior;
+  allowFreeWake: boolean;
+  keywords: string[];
+  momentIntro?: string;
+  builtin?: boolean;
+}
+
+export interface LifePlanItem {
+  start: string;
+  end: string;
+  activity: string;
+  category: PlanItemCategory;
+  location: string;
+  detail?: string;
+  outfit?: string;
+  scene?: string;
+  props?: string[];
+  situation?: string;
+  with?: string[];
+  roomPose?: string;
+  actionId?: string;
+  linkedTodoId?: string;
+}
+
+export interface DayPlan {
+  date: string;
+  dayType: { id: string; name: string; group?: DayTypeGroup };
+  work: boolean;
+  lockedDayType?: boolean;
+  title: string;
+  mood: string;
+  items: LifePlanItem[];
+  source: 'model' | 'template' | 'manual' | 'pending';
+  by: string;
+  generatedAt: number;
+  changes: Array<{ at: number; by: string; note: string }>;
+}
+
+export interface ActualActivityRecord {
+  id: string;
+  at: number;
+  hm: string;
+  activity: string;
+  note: string;
+  rememberedId?: string;
+}
+
+export interface DayActual {
+  date: string;
+  done: ActualActivityRecord[];
+  firedSlots: Record<string, number>;
+  skippedSlots: Record<string, { at: number; doing: string }>;
+  skippedFreeToday: boolean;
+}
+
+export type CapabilitySlotId = string;
+export type CapabilityProviderMode = 'off' | 'external' | 'builtin';
+export type CapabilityTriggerStage = 'plan' | 'moment' | 'free' | 'env';
+export type CapabilitySlotPriority = 'primary' | 'secondary';
+
+export interface ToolStepSpec {
+  toolName: string;
+  purpose: string;
+  argsHint?: string;
+}
+
+export interface CapabilitySlotConfig {
+  slot: CapabilitySlotId;
+  label: string;
+  description: string;
+  provider: CapabilityProviderMode;
+  builtin?: boolean;
+  builtinAvailable?: boolean;
+  triggerStages: CapabilityTriggerStage[];
+  triggerCategories: string[];
+  priority: CapabilitySlotPriority;
+  prepareTools: ToolStepSpec[];
+  executeTools: ToolStepSpec[];
+  promptNote: string;
+}
+
+export type ActionCategory = 'entertainment' | 'meal' | 'outing' | 'creative' | 'social' | 'other';
+export type TimeWindowTag = 'morning' | 'noon' | 'afternoon' | 'evening' | 'night';
+
+export interface CustomActivityAction {
+  id: string;
+  name: string;
+  category: ActionCategory;
+  enabled: boolean;
+  dayTypes: string[];
+  timeWindows: TimeWindowTag[];
+  description: string;
+  tools: ToolStepSpec[];
+  roomPose?: string;
+  cooldownHours: number;
+  weight: number;
+}
+
+export interface LifeCapabilitiesConfig {
+  categories: PlanCategoryDef[];
+  slots: CapabilitySlotConfig[];
+  actions: CustomActivityAction[];
+}
+
+export type ReminderStylePreset = 'quiet' | 'daily' | 'lively';
+
+export interface LifeOverviewPayload {
+  today: string;
+  todayWeekday: string;
+  nowTime: string;
+  tomorrow: string;
+  todayPlan: DayPlan | null;
+  tomorrowPlan: DayPlan | null;
+  todayActual: DayActual;
+  dayTypes: DayTypeDef[];
+  todayWeights: DynamicWeightEntry[];
+  tomorrowWeights: DynamicWeightEntry[];
+  capabilities: LifeCapabilitiesConfig;
+  builtinFlags?: {
+    wardrobe?: boolean;
+    imggen?: boolean;
+  };
+  rhythmConfig: {
+    lifeEngineEnabled: boolean;
+    lifePlanTime: string;
+    lifeReminderPreset: ReminderStylePreset;
+    lifeFreeSlots: string;
+    lifeFreeBusyCall: boolean;
+    lifeSegmentNotifyMode: 'flush' | 'debounce' | 'off';
+  };
+  presets: Record<ReminderStylePreset, { label: string; description: string; freeSlots: string; planTime: string; busyCall: boolean }>;
+}
+
+export type TodoTrack = 'promise' | 'whisper' | 'personal';
+export type TodoStatus = 'open' | 'done' | 'dropped';
+export type TodoRepeat = 'none' | 'daily' | 'weekly' | 'monthly';
+export type TodoPriority = 'low' | 'normal' | 'high';
+
+export interface UnifiedTodoItem {
+  id: string;
+  track: TodoTrack;
+  text: string;
+  note?: string;
+  status: TodoStatus;
+  dueDate?: string;
+  dueText?: string;
+  priority: TodoPriority;
+  repeat: TodoRepeat;
+  shareWithCompanion: boolean;
+  source: 'owner' | 'companion' | 'memory';
+  createdAt: string;
+  updatedAt: string;
+  memoryId?: string;
+}
+
+export interface TodosListPayload {
+  items: UnifiedTodoItem[];
+  today: string;
+}
+
+export interface WeatherChangePoint {
+  hm: string;
+  code: number;
+  text: string;
+  temp: number;
+}
+
+export interface DayWeatherRecord {
+  date: string;
+  city: string;
+  minTemp: number;
+  maxTemp: number;
+  dominantCode: number;
+  dominantText: string;
+  latestTemp?: number;
+  latestAt?: string;
+  precipProb?: number;
+  changes: WeatherChangePoint[];
+  isForecast?: boolean;
+}
+
+export type MilestoneKind = 'anniversary' | 'moment' | 'countdown';
+export type MilestoneTheme = 'rose' | 'amber' | 'sage' | 'plum';
+
+export interface MilestoneCard {
+  id: string;
+  date: string;
+  title: string;
+  kind: MilestoneKind;
+  repeatYearly: boolean;
+  theme: MilestoneTheme;
+  userNote: string;
+  companionNote: string;
+  companionMood?: string;
+  companionUpdatedAt?: string;
+  author: 'user' | 'companion' | 'both';
+  memoryId?: string;
+  createdAt: string;
+  updatedAt: string;
+  years?: number;
+  occurrenceLabel?: string;
+}
+
+export interface UpcomingMilestone {
+  id: string;
+  title: string;
+  kind: MilestoneKind;
+  theme: MilestoneTheme;
+  originDate: string;
+  nextDate: string;
+  daysLeft: number;
+  years?: number;
+  label: string;
+}
+
+export interface MilestonesListPayload {
+  items: MilestoneCard[];
+  upcoming: UpcomingMilestone[];
+  today: string;
+}
+
+export interface JournalConfigPayload {
+  reminderEnabled: boolean;
+  reminderTime: string;
+  reminderPrompt: string;
+  maxChars: number;
+  contextChars: number;
+}
+
+export interface CalendarDaySummary {
+  date: string;
+  dayTypeName: string;
+  dayTypeId: string;
+  planSource: 'model' | 'template' | 'manual' | 'pending' | 'none';
+  planCount: number;
+  actualCount: number;
+  memoryCount: number;
+  journalCount: number;
+  dominantEmotion: string | null;
+  todoDueCount: number;
+  holidayName: string;
+  specialLabel: string;
+  lunarShort: string;
+  lunarFull: string;
+  solarTerm: string;
+  statutoryType?: 'off' | 'work';
+  statutoryName?: string;
+  weather?: {
+    city: string;
+    code: number;
+    text: string;
+    minTemp: number;
+    maxTemp: number;
+    latestTemp?: number;
+    isForecast?: boolean;
+  } | null;
+  milestoneCount: number;
+  milestoneLabel: string;
+}
+
+export interface CalendarMonthPayload {
+  month: string;
+  today: string;
+  days: CalendarDaySummary[];
+  upcomingMilestones: UpcomingMilestone[];
+}
+
+export interface CalendarDayDetailPayload {
+  date: string;
+  plan: DayPlan | null;
+  actual: DayActual;
+  memories: MemoryRecordItem[];
+  journal: JournalEntry[];
+  todos: UnifiedTodoItem[];
+  holidayName: string;
+  specialLabel: string;
+  lunarFull: string;
+  solarTerm: string;
+  statutoryType?: 'off' | 'work';
+  statutoryName?: string;
+  weather: DayWeatherRecord | null;
+  milestones: MilestoneCard[];
+}
+
+export type StudioLibraryCategory = 'outfits' | 'characters' | 'scenes' | 'props';
+
+export interface StudioLoraBinding {
+  file: string;
+  strength?: number;
+  trigger?: string;
+}
+
+export interface StudioLibraryEntry {
+  id: string;
+  category: StudioLibraryCategory;
+  name: string;
+  aliases: string[];
+  tags: string[];
+  seasons: string[];
+  occasions: string[];
+  desc: string;
+  persona: string;
+  expressions: string;
+  defaultOutfit: string;
+  outfitByContext: Record<string, string>;
+  loras: Record<string, StudioLoraBinding>;
+  cover: string;
+  images: string[];
+  loose: boolean;
+  updatedAt: number;
+}
+
+export interface WardrobeHistoryItem {
+  at: number;
+  outfit: string;
+  by: 'owner' | 'companion' | 'schedule';
+  note?: string;
+}
+
+export interface WardrobeState {
+  currentOutfit: string;
+  currentOutfitId?: string;
+  situation?: string;
+  note?: string;
+  changedAt: number;
+  changedBy: 'owner' | 'companion' | 'schedule';
+  history: WardrobeHistoryItem[];
+}
+
+export interface WardrobeListConfigPayload {
+  includeTags: boolean;
+  includeSeasonsOccasions: boolean;
+  includeDesc: boolean;
+  limit: number;
+}
+
+export interface StudioLibraryOverviewPayload {
+  root: string;
+  byCategory: Record<StudioLibraryCategory, StudioLibraryEntry[]>;
+  problems: string[];
+  wardrobe: WardrobeState;
+  listConfig?: WardrobeListConfigPayload;
+}
+
+export type StudioBackendKind = 'cloud' | 'comfyui';
+export type CloudRequestStyle = 'auto' | 'openai' | 'chat' | 'gemini' | 'siliconflow' | 'task' | 'template';
+export type CloudRefMode = 'auto' | 'edits' | 'json' | 'none';
+export type QqSendMode = 'off' | 'mirror' | 'onebot';
+export type ComfyArchKind = 'illustrious' | 'anima' | 'krea2' | 'moss' | 'qwen' | 'custom';
+export type ComfyPromptMode = 'direct' | 'append_desc';
+
+export interface ComfyLoraItem {
+  file: string;
+  strength?: number;
+  trigger?: string;
+}
+
+export interface StudioComfyWorkflowSummary {
+  nodeCount: number;
+  loras: string[];
+  hasPositive: boolean;
+  hasNegative: boolean;
+  hasImageInput: boolean;
+  placeholders: string[];
+}
+
+export interface StudioComfyWorkflowMeta {
+  id: string;
+  name: string;
+  arch: ComfyArchKind;
+  updatedAt: number;
+  summary: StudioComfyWorkflowSummary;
+}
+
+export interface StudioLoraCatalogEntry {
+  trigger?: string;
+  strength?: number;
+  note?: string;
+}
+
+export type StudioLoraCatalog = Record<string, StudioLoraCatalogEntry>;
+
+export interface ComfyLoraMetaResolved {
+  trigger: string;
+  strength?: number;
+  note?: string;
+  source: 'catalog' | 'auto' | 'none';
+}
+
+export interface ComfyProbeResult {
+  online: boolean;
+  url: string;
+  comfyVersion?: string;
+  gpuName?: string;
+  vramTotal?: number;
+  vramFree?: number;
+  queueRunning?: number;
+  queuePending?: number;
+  checkpoints: string[];
+  unets: string[];
+  ggufUnets: string[];
+  clips: string[];
+  clipTypes: string[];
+  vaes: string[];
+  loras: string[];
+  loraMeta?: Record<string, ComfyLoraMetaResolved>;
+  samplers: string[];
+  schedulers: string[];
+  hasQwenImage21?: boolean;
+  error?: string;
+}
+
+export interface ComfyQueueJobView {
+  id: string;
+  status: 'queued' | 'running' | 'done' | 'error' | 'cancelled';
+  profileId: string;
+  profileName: string;
+  arch: string;
+  prompt: string;
+  source: 'tool' | 'panel';
+  isRedraw?: boolean;
+  createdAt: number;
+  startedAt?: number;
+  finishedAt?: number;
+  progressText?: string;
+  error?: string;
+  recordIds?: string[];
+  filenames?: string[];
+}
+
+export interface ComfyQueueSnapshot {
+  running: ComfyQueueJobView | null;
+  queued: ComfyQueueJobView[];
+  recent: ComfyQueueJobView[];
+}
+
+export interface StudioProfile {
+  id: string;
+  name: string;
+  backend: StudioBackendKind;
+  endpoint: string;
+  model: string;
+  requestStyle: CloudRequestStyle;
+  refMode: CloudRefMode;
+  size: string;
+  maxRefs: number;
+  timeoutSec: number;
+  extraBody: string;
+  extraHeaders: string;
+  apiKeyEnv?: string;
+  watermark: boolean;
+  comfyUrl?: string;
+  comfyArch?: string;
+  comfyWorkflow?: string;
+  comfyDefaultModel?: string;
+  comfyClip?: string;
+  comfyClipType?: string;
+  comfyVae?: string;
+  comfySteps?: number;
+  comfyCfg?: number;
+  comfySampler?: string;
+  comfyScheduler?: string;
+  comfyShift?: number;
+  comfyPositivePrefix?: string;
+  comfyNegative?: string;
+  comfyUseRefs?: boolean;
+  comfyPromptMode?: ComfyPromptMode;
+  comfyPromptGuide?: string;
+  comfyDefaultLoras?: ComfyLoraItem[];
+}
+
+export interface StudioQqConfig {
+  mode: QqSendMode;
+  onebotUrl: string;
+  autoDiscoverSnowluma: boolean;
+  snowlumaConfigDir: string;
+  defaultTarget: string;
+  autoSend: boolean;
+  qqImageDir: string;
+}
+
+export interface StudioImggenSettings {
+  activeProfileId: string;
+  profiles: StudioProfile[];
+  qq: StudioQqConfig;
+  returnBlobToSession: boolean;
+  redrawDiscipline: boolean;
+  autoWearFromWardrobe: boolean;
+  compressRefs: boolean;
+  compressRefMaxEdge: number;
+  galleryDir: string;
+  comfyAsyncTool: boolean;
+  comfyFreeBeforeArchSwitch: boolean;
+  comfyRestartOnArchSwitch: boolean;
+  comfyLaunchCommand: string;
+}
+
+export type PresetGroup = 'situations' | 'expressions' | 'poses' | 'shots' | 'lights';
+
+export interface StudioPresetItem {
+  id: string;
+  name: string;
+  text?: string;
+  scene?: string;
+  outfit?: string;
+  light?: string;
+  desc?: string;
+  aliases?: string[];
+}
+
+export type StudioPresets = Record<PresetGroup, StudioPresetItem[]>;
+
+export interface StudioGalleryRecord {
+  id: string;
+  createdAt: number;
+  date: string;
+  filename: string;
+  relPath: string;
+  bytes: number;
+  ext: string;
+  width?: number;
+  height?: number;
+  profileId: string;
+  profileName: string;
+  backend: StudioBackendKind;
+  model: string;
+  prompt: string;
+  composedPrompt: string;
+  characters: string[];
+  outfits: string[];
+  scene: string;
+  props: string[];
+  keywords: Record<string, string>;
+  refCount: number;
+  qqNote?: string;
+  seed?: number;
+  arch?: string;
+  loras?: string[];
+  denoise?: number;
+  source: 'tool' | 'panel';
+}
+
+export interface StudioImggenOverviewPayload {
+  settings: StudioImggenSettings;
+  profileKeyMasks: Record<string, string>;
+  profileKeyStatuses?: Record<string, { source: 'local' | 'env' | 'none'; label: string }>;
+  onebotTokenMask: string;
+  presets: StudioPresets;
+  gallery: StudioGalleryRecord[];
+  currentOutfit: string;
+  defaultGalleryDir?: string;
+  comfyWorkflows?: StudioComfyWorkflowMeta[];
+  comfyQueue?: ComfyQueueSnapshot;
+  loraCatalog?: StudioLoraCatalog;
+  libraryOptions: Record<StudioLibraryCategory, Array<{ id: string; name: string; hasImage: boolean }>>;
+}
