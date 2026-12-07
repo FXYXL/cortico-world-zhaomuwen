@@ -34,6 +34,7 @@ import {
 } from './planner.ts';
 import { buildWardrobeEnvLine } from '../studio/wardrobe.ts';
 import { buildImggenEnvLine } from '../studio/imggen-service.ts';
+import { readGalleryRecords } from '../studio/imggen-store.ts';
 import {
   ensureStatutoryYear,
   getStatutoryYearDays,
@@ -1720,6 +1721,7 @@ export class LifeService {
         liveWeather: this.host.state().weather,
         statutoryDays: getStatutoryYearDays(this.host.dataDir, year),
         milestones: readMilestones(this.host.dataDir),
+        gallery: readGalleryRecords(this.host.dataDir),
       });
     }
 
@@ -1738,6 +1740,7 @@ export class LifeService {
         liveWeather: this.host.state().weather,
         statutoryDays: getStatutoryYearDays(this.host.dataDir, year),
         milestones: readMilestones(this.host.dataDir),
+        gallery: readGalleryRecords(this.host.dataDir),
       });
     }
 
@@ -1768,6 +1771,7 @@ export class LifeService {
         userNote: typeof payload.userNote === 'string' ? payload.userNote : undefined,
         companionNote: typeof payload.companionNote === 'string' ? payload.companionNote : undefined,
         companionMood: typeof payload.companionMood === 'string' ? payload.companionMood : undefined,
+        coverGalleryId: typeof payload.coverGalleryId === 'string' ? payload.coverGalleryId : undefined,
       });
       if (payload.remember === true && !saved.memoryId) {
         const added = this.host.memoryStore.add({

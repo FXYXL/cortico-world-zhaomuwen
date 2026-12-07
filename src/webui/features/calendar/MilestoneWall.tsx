@@ -7,6 +7,7 @@ import {
   CalendarHeart,
   Edit3,
   Heart,
+  Image as ImageIcon,
   Plus,
   Send,
   Sparkles,
@@ -18,6 +19,8 @@ import type {
   MilestoneKind,
   MilestoneTheme,
   MilestonesListPayload,
+  StudioGalleryRecord,
+  StudioImggenOverview,
   WebUiPanelContext,
 } from '../../api/types';
 import { PaginationBar } from '../../components/PaginationBar';
@@ -76,6 +79,11 @@ export function MilestoneWall({
   const [themeInput, setThemeInput] = useState<MilestoneTheme>('rose');
   const [userNoteInput, setUserNoteInput] = useState<string>('');
   const [rememberInput, setRememberInput] = useState<boolean>(true);
+  const [coverGalleryIdInput, setCoverGalleryIdInput] = useState<string>('');
+  const [galleryList, setGalleryList] = useState<StudioGalleryRecord[]>([]);
+  const [galleryThumbs, setGalleryThumbs] = useState<Record<string, string>>({});
+  const [coverPickerOpen, setCoverPickerOpen] = useState<boolean>(false);
+  const [lightbox, setLightbox] = useState<{ url: string; title: string; subtitle?: string } | null>(null);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -99,6 +107,53 @@ export function MilestoneWall({
     void load();
   }, [load]);
 
+  const ensureGalleryThumb = useCallback(async (id: string) => {
+    if (!id) return '';
+    try {
+      const res = await ctx.invoke<{ ok: boolean; dataUrl?: string }>('studio_gallery_image', [id]);
+      if (!ctx.signal.aborted && res?.ok && res.dataUrl) {
+        setGalleryThumbs((prev) => (prev[id] ? prev : { ...prev, [id]: res.dataUrl! }));
+        return res.dataUrl;
+      }
+    } catch {
+      // 忽略单张加载失败
+    }
+    return '';
+  }, [ctx]);
+
+  const loadGalleryChoices = useCallback(async () => {
+    try {
+      const ov = await ctx.invoke<StudioImggenOverview>('studio_imggen_overview');
+      if (!ctx.signal.aborted && Array.isArray(ov?.gallery)) {
+        setGalleryList(ov.gallery);
+      }
+    } catch {
+      // 未开启生图工坊时静默忽略
+    }
+  }, [ctx]);
+
+  useEffect(() => {
+    if (!data?.items) return;
+    for (const card of data.items) {
+      if (card.coverGalleryId && !galleryThumbs[card.coverGalleryId]) {
+        void ensureGalleryThumb(card.coverGalleryId);
+      }
+    }
+  }, [data, galleryThumbs, ensureGalleryThumb]);
+
+  useEffect(() => {
+    if (!coverPickerOpen) return;
+    const prioritized = [
+      ...galleryList.filter((g) => g.date === dateInput),
+      ...galleryList.filter((g) => g.date !== dateInput),
+    ].slice(0, 16);
+    for (const g of prioritized) {
+      if (!galleryThumbs[g.id]) {
+        void ensureGalleryThumb(g.id);
+      }
+    }
+  }, [coverPickerOpen, galleryList, dateInput, galleryThumbs, ensureGalleryThumb]);
+
   const openCreate = (seedDate?: string) => {
     setEditingId('');
     setDateInput(seedDate || defaultDate || data?.today || new Date().toISOString().slice(0, 10));
@@ -108,7 +163,10 @@ export function MilestoneWall({
     setThemeInput('rose');
     setUserNoteInput('');
     setRememberInput(true);
+    setCoverGalleryIdInput('');
+    setCoverPickerOpen(false);
     setEditorOpen(true);
+    void loadGalleryChoices();
     setNotice('');
     setError('');
   };
@@ -122,7 +180,10 @@ export function MilestoneWall({
     setThemeInput(card.theme);
     setUserNoteInput(card.userNote || '');
     setRememberInput(Boolean(card.memoryId));
+    setCoverGalleryIdInput(card.coverGalleryId || '');
+    setCoverPickerOpen(false);
     setEditorOpen(true);
+    void loadGalleryChoices();
     setNotice('');
     setError('');
   };
@@ -143,6 +204,7 @@ export function MilestoneWall({
         theme: themeInput,
         userNote: userNoteInput.trim(),
         remember: rememberInput,
+        coverGalleryId: coverGalleryIdInput,
       }]);
       setData((prev) => ({
         items: res.items,
@@ -397,6 +459,111 @@ export function MilestoneWall({
             />
           </label>
 
+          {/* 可选相册封面联动 */}
+          <div className="cw-stack-sm" style={{ gap: 6 }}>
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap' }}>
+              <span style={{ fontSize: 12.5, color: 'var(--cw-ink-2)', display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+                <ImageIcon size={13} /> 纪念卡片封面图（可选，从生图相册挑选）
+              </span>
+              <div style={{ display: 'flex', gap: 6 }}>
+                {coverGalleryIdInput && (
+                  <button
+                    type="button"
+                    className="cw-btn is-sm is-ghost"
+                    onClick={() => setCoverGalleryIdInput('')}
+                  >
+                    清除封面
+                  </button>
+                )}
+                <button
+                  type="button"
+                  className="cw-btn is-sm is-ghost"
+                  onClick={() => setCoverPickerOpen((v) => !v)}
+                >
+                  {coverPickerOpen ? '收起相册' : galleryList.length ? `从相册挑选（${galleryList.length}）` : '暂未发现相册图'}
+                </button>
+              </div>
+            </div>
+            {coverGalleryIdInput && galleryThumbs[coverGalleryIdInput] && (
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                <img
+                  src={galleryThumbs[coverGalleryIdInput]}
+                  alt="已选封面"
+                  style={{ width: 64, height: 64, objectFit: 'cover', borderRadius: 8, border: '1px solid var(--cw-accent)' }}
+                />
+                <span className="cw-time">已选中封面图</span>
+              </div>
+            )}
+            {coverPickerOpen && galleryList.length > 0 && (
+              <div
+                style={{
+                  display: 'grid',
+                  gridTemplateColumns: 'repeat(auto-fill, minmax(64px, 1fr))',
+                  gap: 6,
+                  padding: 8,
+                  borderRadius: 'var(--cw-radius-sm)',
+                  background: 'var(--cw-surface-muted)',
+                  border: '1px solid var(--cw-border)',
+                  maxHeight: 170,
+                  overflowY: 'auto',
+                }}
+              >
+                {[
+                  ...galleryList.filter((g) => g.date === dateInput),
+                  ...galleryList.filter((g) => g.date !== dateInput),
+                ]
+                  .slice(0, 16)
+                  .map((g) => {
+                    const thumb = galleryThumbs[g.id];
+                    const active = coverGalleryIdInput === g.id;
+                    return (
+                      <button
+                        key={g.id}
+                        type="button"
+                        onClick={() => {
+                          setCoverGalleryIdInput(active ? '' : g.id);
+                          setCoverPickerOpen(false);
+                        }}
+                        title={`${g.date} · ${g.prompt}`}
+                        style={{
+                          padding: 0,
+                          aspectRatio: '1 / 1',
+                          borderRadius: 6,
+                          overflow: 'hidden',
+                          cursor: 'pointer',
+                          border: active ? '2px solid var(--cw-accent)' : '1px solid var(--cw-border)',
+                          background: 'var(--cw-surface)',
+                          position: 'relative',
+                        }}
+                      >
+                        {thumb ? (
+                          <img src={thumb} alt={g.filename} style={{ width: '100%', height: '100%', objectFit: 'cover' }} />
+                        ) : (
+                          <ImageIcon size={16} />
+                        )}
+                        {g.date === dateInput && (
+                          <span
+                            style={{
+                              position: 'absolute',
+                              bottom: 2,
+                              right: 2,
+                              fontSize: 9.5,
+                              padding: '1px 4px',
+                              borderRadius: 4,
+                              background: 'var(--cw-accent)',
+                              color: '#fff',
+                            }}
+                          >
+                            当日
+                          </span>
+                        )}
+                      </button>
+                    );
+                  })}
+              </div>
+            )}
+          </div>
+
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
             <div style={{ display: 'flex', gap: 14, flexWrap: 'wrap', fontSize: 12.5, color: 'var(--cw-ink-2)' }}>
               <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6, cursor: 'pointer' }}>
@@ -453,6 +620,29 @@ export function MilestoneWall({
                   {card.repeatYearly && <span className="cw-pill">每年</span>}
                 </div>
               </div>
+
+              {card.coverGalleryId && galleryThumbs[card.coverGalleryId] && (
+                <div
+                  style={{
+                    borderRadius: 10,
+                    overflow: 'hidden',
+                    maxHeight: 200,
+                    cursor: 'pointer',
+                    border: '1px solid var(--cw-border)',
+                  }}
+                  onClick={() => setLightbox({
+                    url: galleryThumbs[card.coverGalleryId!],
+                    title: `${card.title}（${card.date}）`,
+                    subtitle: card.userNote || card.companionNote || undefined,
+                  })}
+                >
+                  <img
+                    src={galleryThumbs[card.coverGalleryId]}
+                    alt={card.title}
+                    style={{ width: '100%', maxHeight: 200, objectFit: 'cover', display: 'block' }}
+                  />
+                </div>
+              )}
 
               {card.userNote && (
                 <div className="cw-milestone-note">
@@ -524,6 +714,38 @@ export function MilestoneWall({
             setPage(1);
           }}
         />
+      )}
+      {lightbox && (
+        <div className="cw-studio-lightbox" onClick={() => setLightbox(null)}>
+          <div
+            style={{
+              display: 'flex',
+              flexDirection: 'column',
+              gap: 10,
+              alignItems: 'center',
+              maxWidth: 'min(92vw, 960px)',
+              maxHeight: '90vh',
+            }}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <img src={lightbox.url} alt={lightbox.title} style={{ maxHeight: '76vh' }} />
+            <div
+              style={{
+                width: '100%',
+                padding: '8px 12px',
+                borderRadius: 'var(--cw-radius-md)',
+                background: 'var(--cw-surface)',
+                color: 'var(--cw-ink)',
+                fontSize: 12,
+              }}
+            >
+              <div style={{ fontWeight: 600 }}>{lightbox.title}</div>
+              {lightbox.subtitle && (
+                <div style={{ color: 'var(--cw-ink-2)', marginTop: 3, whiteSpace: 'pre-wrap' }}>{lightbox.subtitle}</div>
+              )}
+            </div>
+          </div>
+        </div>
       )}
     </div>
   );

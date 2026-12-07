@@ -3,15 +3,20 @@
  * 支持手动邀请猫猫写手记、配置每日定时提醒（含可选提示词）与手记字数上限调节；
  * 阅读流支持按天折叠、日期真分页、主题筛选与关键词搜索。
  */
-import { useEffect, useMemo, useState, type FormEvent } from 'react';
-import { Bell, BookOpen, Save, Search, Send, Sliders } from 'lucide-react';
+import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react';
+import { Bell, BookOpen, Camera, Image as ImageIcon, Save, Search, Send, Sliders } from 'lucide-react';
 import {
   formatFriendlyDay,
   formatLocalClock,
   formatLocalDayKey,
   toErrorMessage,
 } from '../../api/client';
-import type { JournalConfigPayload, JournalEntry } from '../../api/types';
+import type {
+  JournalConfigPayload,
+  JournalEntry,
+  StudioGalleryRecord,
+  StudioImggenOverview,
+} from '../../api/types';
 import { CollapsibleSection } from '../../components/CollapsibleSection';
 import { PaginationBar } from '../../components/PaginationBar';
 import type { ModuleRuntimeProps } from '../../shell/types';
@@ -44,6 +49,11 @@ export function JournalView({ ctx, dashboard, loadingDashboard, refreshDashboard
   const [notice, setNotice] = useState<string>('');
   const [error, setError] = useState<string>('');
 
+  /** 同日生图相册配图联动（不侵入 journal.jsonl 结构） */
+  const [galleryByDay, setGalleryByDay] = useState<Record<string, StudioGalleryRecord[]>>({});
+  const [galleryThumbs, setGalleryThumbs] = useState<Record<string, string>>({});
+  const [lightbox, setLightbox] = useState<{ url: string; record: StudioGalleryRecord } | null>(null);
+
   useEffect(() => {
     let alive = true;
     const loadConfig = async () => {
@@ -63,6 +73,45 @@ export function JournalView({ ctx, dashboard, loadingDashboard, refreshDashboard
     return () => {
       alive = false;
     };
+  }, [ctx]);
+
+  useEffect(() => {
+    let alive = true;
+    const loadGallery = async () => {
+      try {
+        const ov = await ctx.invoke<StudioImggenOverview>('studio_imggen_overview');
+        if (!alive || ctx.signal.aborted || !Array.isArray(ov?.gallery)) return;
+        const grouped: Record<string, StudioGalleryRecord[]> = {};
+        for (const item of ov.gallery) {
+          const day = item.createdAt
+            ? formatLocalDayKey(new Date(item.createdAt).toISOString())
+            : item.date;
+          if (!day) continue;
+          if (!grouped[day]) grouped[day] = [];
+          grouped[day].push(item);
+        }
+        setGalleryByDay(grouped);
+      } catch {
+        // 未启用生图工坊时静默跳过
+      }
+    };
+    void loadGallery();
+    return () => {
+      alive = false;
+    };
+  }, [ctx]);
+
+  const ensureGalleryThumb = useCallback(async (id: string) => {
+    try {
+      const res = await ctx.invoke<{ ok: boolean; dataUrl?: string }>('studio_gallery_image', [id]);
+      if (!ctx.signal.aborted && res?.ok && res.dataUrl) {
+        setGalleryThumbs((prev) => (prev[id] ? prev : { ...prev, [id]: res.dataUrl! }));
+        return res.dataUrl;
+      }
+    } catch {
+      // 忽略单张加载失败
+    }
+    return '';
   }, [ctx]);
 
   const entries = dashboard?.journal ?? [];
@@ -105,6 +154,17 @@ export function JournalView({ ctx, dashboard, loadingDashboard, refreshDashboard
     const start = (safePage - 1) * pageSize;
     return groupedByDay.slice(start, start + pageSize);
   }, [groupedByDay, safePage, pageSize]);
+
+  useEffect(() => {
+    for (const [day] of pageGroups) {
+      const photos = galleryByDay[day] ?? [];
+      for (const photo of photos.slice(0, 6)) {
+        if (!galleryThumbs[photo.id]) {
+          void ensureGalleryThumb(photo.id);
+        }
+      }
+    }
+  }, [pageGroups, galleryByDay, galleryThumbs, ensureGalleryThumb]);
 
   const isDayOpen = (day: string, indexInPage: number): boolean => {
     if (day in expandedDays) return expandedDays[day];
@@ -364,16 +424,76 @@ export function JournalView({ ctx, dashboard, loadingDashboard, refreshDashboard
         <div className="cw-stack-sm">
           {pageGroups.map(([day, list], idx) => {
             const open = isDayOpen(day, idx);
+            const dayPhotos = galleryByDay[day] ?? [];
             return (
               <CollapsibleSection
                 key={day}
                 title={formatFriendlyDay(day)}
                 icon={<BookOpen size={14} />}
-                count={`${list.length} 篇`}
+                count={dayPhotos.length > 0 ? `${list.length} 篇 · ${dayPhotos.length} 图` : `${list.length} 篇`}
                 open={open}
                 onToggle={(next) => setExpandedDays((prev) => ({ ...prev, [day]: next }))}
               >
                 <div className="cw-stack-sm">
+                  {dayPhotos.length > 0 && (
+                    <div
+                      style={{
+                        display: 'flex',
+                        alignItems: 'center',
+                        gap: 8,
+                        overflowX: 'auto',
+                        padding: '8px 10px',
+                        borderRadius: 'var(--cw-radius-sm)',
+                        background: 'var(--cw-surface-muted)',
+                        border: '1px solid var(--cw-border)',
+                      }}
+                    >
+                      <span
+                        className="cw-time"
+                        style={{ display: 'inline-flex', alignItems: 'center', gap: 4, flexShrink: 0 }}
+                      >
+                        <Camera size={12} /> 当日配图
+                      </span>
+                      {dayPhotos.slice(0, 8).map((photo) => {
+                        const thumb = galleryThumbs[photo.id];
+                        return (
+                          <button
+                            key={photo.id}
+                            type="button"
+                            onClick={async () => {
+                              const resolved = thumb || await ensureGalleryThumb(photo.id);
+                              if (resolved) setLightbox({ url: resolved, record: photo });
+                            }}
+                            title={photo.prompt}
+                            style={{
+                              width: 58,
+                              height: 58,
+                              padding: 0,
+                              borderRadius: 8,
+                              overflow: 'hidden',
+                              border: '1px solid var(--cw-border)',
+                              background: 'var(--cw-surface)',
+                              cursor: 'pointer',
+                              flexShrink: 0,
+                              display: 'flex',
+                              alignItems: 'center',
+                              justifyContent: 'center',
+                            }}
+                          >
+                            {thumb ? (
+                              <img
+                                src={thumb}
+                                alt={photo.prompt}
+                                style={{ width: '100%', height: '100%', objectFit: 'cover', display: 'block' }}
+                              />
+                            ) : (
+                              <ImageIcon size={16} style={{ color: 'var(--cw-ink-3)' }} />
+                            )}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
                   {list.map((entry, entryIdx) => (
                     <article key={`${entry.ts}-${entryIdx}`} className="cw-card">
                       <div className="cw-card-meta">
@@ -401,6 +521,40 @@ export function JournalView({ ctx, dashboard, loadingDashboard, refreshDashboard
               setPage(1);
             }}
           />
+        </div>
+      )}
+      {lightbox && (
+        <div className="cw-studio-lightbox" onClick={() => setLightbox(null)}>
+          <div
+            style={{
+              display: 'flex',
+              flexDirection: 'column',
+              gap: 10,
+              alignItems: 'center',
+              maxWidth: 'min(92vw, 960px)',
+              maxHeight: '90vh',
+            }}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <img src={lightbox.url} alt={lightbox.record.prompt} style={{ maxHeight: '76vh' }} />
+            <div
+              style={{
+                width: '100%',
+                padding: '8px 12px',
+                borderRadius: 'var(--cw-radius-md)',
+                background: 'var(--cw-surface)',
+                color: 'var(--cw-ink)',
+                fontSize: 12,
+              }}
+            >
+              <div style={{ fontWeight: 600 }}>
+                {lightbox.record.filename} · {lightbox.record.profileName}
+              </div>
+              <div style={{ color: 'var(--cw-ink-2)', marginTop: 3, whiteSpace: 'pre-wrap' }}>
+                {lightbox.record.prompt}
+              </div>
+            </div>
+          </div>
         </div>
       )}
     </div>

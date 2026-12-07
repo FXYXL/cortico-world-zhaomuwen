@@ -9,7 +9,9 @@ import {
   Cpu,
   Download,
   Eye,
+  FolderPlus,
   Image as ImageIcon,
+  Plus,
   RefreshCw,
   Send,
   Sliders,
@@ -30,6 +32,7 @@ import type {
   StudioGalleryRecord,
   StudioImggenOverviewPayload,
   StudioImggenSettings,
+  StudioLibraryCategory,
   StudioLoraCatalog,
   StudioPresets,
 } from '../../api/types';
@@ -56,13 +59,36 @@ function formatTime(ts: number): string {
   }
 }
 
-export function ImggenView({ ctx, petDisplayName }: ModuleRuntimeProps) {
+export function ImggenView({ ctx, petDisplayName, initialSubTab }: ModuleRuntimeProps) {
   const [data, setData] = useState<StudioImggenOverviewPayload | null>(null);
   const [loading, setLoading] = useState<boolean>(true);
   const [saving, setSaving] = useState<boolean>(false);
   const [error, setError] = useState<string>('');
   const [notice, setNotice] = useState<string>('');
-  const [tab, setTab] = useState<ImggenSubTab>('draw');
+  const [tab, setTab] = useState<ImggenSubTab>(() => {
+    if (
+      initialSubTab === 'draw'
+      || initialSubTab === 'gallery'
+      || initialSubTab === 'profiles'
+      || initialSubTab === 'delivery'
+      || initialSubTab === 'presets'
+    ) {
+      return initialSubTab;
+    }
+    return 'draw';
+  });
+
+  useEffect(() => {
+    if (
+      initialSubTab === 'draw'
+      || initialSubTab === 'gallery'
+      || initialSubTab === 'profiles'
+      || initialSubTab === 'delivery'
+      || initialSubTab === 'presets'
+    ) {
+      setTab(initialSubTab);
+    }
+  }, [initialSubTab]);
 
   // 试画表单状态
   const [profileId, setProfileId] = useState<string>('');
@@ -88,6 +114,20 @@ export function ImggenView({ ctx, petDisplayName }: ModuleRuntimeProps) {
   const [redrawUploadDataUrl, setRedrawUploadDataUrl] = useState<string>('');
   const [redrawDenoise, setRedrawDenoise] = useState<number>(0.55);
   const redrawFileRef = useRef<HTMLInputElement | null>(null);
+
+  /** 试画工坊：从相册额外勾选的多图参考列表（最多 3 张） */
+  const [extraRefGalleryIds, setExtraRefGalleryIds] = useState<string[]>([]);
+  const [refPickerOpen, setRefPickerOpen] = useState<boolean>(false);
+
+  /** 相册照片一键收录进衣柜 / 素材库弹窗状态 */
+  const [collectTarget, setCollectTarget] = useState<StudioGalleryRecord | null>(null);
+  const [collectCategory, setCollectCategory] = useState<StudioLibraryCategory>('outfits');
+  const [collectMode, setCollectMode] = useState<'new' | 'append'>('new');
+  const [collectTargetId, setCollectTargetId] = useState<string>('');
+  const [collectName, setCollectName] = useState<string>('');
+  const [collectDesc, setCollectDesc] = useState<string>('');
+  const [collectSetCover, setCollectSetCover] = useState<boolean>(true);
+  const [collecting, setCollecting] = useState<boolean>(false);
 
   const [comfyProbe, setComfyProbe] = useState<ComfyProbeResult | null>(null);
   const [comfyProbing, setComfyProbing] = useState<boolean>(false);
@@ -170,13 +210,18 @@ export function ImggenView({ ctx, petDisplayName }: ModuleRuntimeProps) {
     [ctx, galleryImages],
   );
 
-  // 打开相册时懒加载前 24 张缩略图
+  // 打开相册或展开参考图选盘时懒加载前 24 张缩略图
   useEffect(() => {
-    if (tab !== 'gallery' || !data) return;
-    for (const rec of data.gallery.slice(0, 24)) {
-      void ensureGalleryImage(rec.id);
+    if (!data) return;
+    if (tab === 'gallery' || refPickerOpen) {
+      for (const rec of data.gallery.slice(0, 24)) {
+        void ensureGalleryImage(rec.id);
+      }
     }
-  }, [tab, data, ensureGalleryImage]);
+    for (const id of extraRefGalleryIds) {
+      void ensureGalleryImage(id);
+    }
+  }, [tab, refPickerOpen, extraRefGalleryIds, data, ensureGalleryImage]);
 
   const activeProfile = useMemo(() => {
     if (!data) return null;
@@ -352,6 +397,7 @@ export function ImggenView({ ctx, petDisplayName }: ModuleRuntimeProps) {
       ...(isLocalProfile && extraLorasText.trim() ? { extraLoras: extraLorasText.trim() } : {}),
       ...(isLocalProfile && redrawSourceFile ? { sourceFile: redrawSourceFile, denoise: redrawDenoise } : {}),
       ...(isLocalProfile && redrawUploadDataUrl ? { initImageDataUrl: redrawUploadDataUrl, denoise: redrawDenoise } : {}),
+      ...(extraRefGalleryIds.length > 0 ? { extraRefGalleryIds } : {}),
       sendQq: sendQqAfterDraw,
       caption: qqCaption.trim() || undefined,
     };
@@ -458,10 +504,87 @@ export function ImggenView({ ctx, petDisplayName }: ModuleRuntimeProps) {
     try {
       const res = await ctx.invoke<{ removed: boolean; gallery: StudioGalleryRecord[] }>('studio_gallery_delete', [record.id]);
       setData((prev) => (prev ? { ...prev, gallery: res.gallery } : prev));
+      setExtraRefGalleryIds((prev) => prev.filter((id) => id !== record.id));
       if (lightbox?.record?.id === record.id) setLightbox(null);
       showToast('已删除相册图片');
     } catch (err) {
       setError(toErrorMessage(err));
+    }
+  };
+
+  const handleToggleExtraRef = (rec: StudioGalleryRecord) => {
+    void ensureGalleryImage(rec.id);
+    setExtraRefGalleryIds((prev) => {
+      if (prev.includes(rec.id)) {
+        return prev.filter((id) => id !== rec.id);
+      }
+      if (prev.length >= 3) {
+        showToast('最多可附加 3 张相册参考图，请先移除一张');
+        return prev;
+      }
+      showToast(`已将 ${rec.filename} 加入试画参考图`);
+      return [...prev, rec.id];
+    });
+  };
+
+  const openCollectModal = (rec: StudioGalleryRecord) => {
+    void ensureGalleryImage(rec.id);
+    const defaultCat: StudioLibraryCategory = rec.outfits.length > 0
+      ? 'outfits'
+      : rec.scene
+        ? 'scenes'
+        : 'outfits';
+    setCollectTarget(rec);
+    setCollectCategory(defaultCat);
+    setCollectMode('new');
+    setCollectTargetId('');
+    setCollectName(rec.outfits[0] || rec.scene || rec.prompt.slice(0, 18).trim() || '新素材');
+    setCollectDesc(rec.prompt.slice(0, 260));
+    setCollectSetCover(true);
+    setError('');
+  };
+
+  const handleConfirmCollect = async () => {
+    if (!collectTarget) return;
+    if (collectMode === 'new' && !collectName.trim()) {
+      setError('请填写新建素材条目的名称');
+      return;
+    }
+    if (collectMode === 'append' && !collectTargetId) {
+      setError('请选择要追加到的已有素材条目');
+      return;
+    }
+    setCollecting(true);
+    setError('');
+    try {
+      const res = await ctx.invoke<{
+        entry: { id: string; name: string };
+        filename: string;
+        created: boolean;
+        libraryOptions: StudioImggenOverviewPayload['libraryOptions'];
+      }>('studio_gallery_collect_to_library', [{
+        galleryId: collectTarget.id,
+        category: collectCategory,
+        ...(collectMode === 'append'
+          ? { targetId: collectTargetId }
+          : { newName: collectName.trim(), desc: collectDesc.trim() }),
+        setAsCover: collectSetCover,
+      }]);
+      setData((prev) => (prev ? { ...prev, libraryOptions: res.libraryOptions } : prev));
+      setCollectTarget(null);
+      const catLabel =
+        collectCategory === 'outfits'
+          ? '衣柜服饰'
+          : collectCategory === 'characters'
+            ? '人物人设'
+            : collectCategory === 'scenes'
+              ? '场景素材'
+              : '道具素材';
+      showToast(`已${res.created ? '新建并收录' : '追加'}到${catLabel}「${res.entry.name}」`);
+    } catch (err) {
+      setError(toErrorMessage(err));
+    } finally {
+      setCollecting(false);
     }
   };
 
@@ -773,6 +896,145 @@ export function ImggenView({ ctx, petDisplayName }: ModuleRuntimeProps) {
                     ))}
                   </div>
                 )}
+
+                {/* 从历史相册附加多张参考图（Qwen 2.1 多图参考 / 云端多图融合） */}
+                {data.gallery.length > 0 && (
+                  <div
+                    className="cw-stack-sm"
+                    style={{
+                      gap: 6,
+                      paddingTop: 6,
+                      borderTop: '1px dashed var(--cw-border)',
+                    }}
+                  >
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                      <span style={{ fontSize: 12, color: 'var(--cw-ink-3)' }}>
+                        附加相册参考图（已选 {extraRefGalleryIds.length}/3，可用于 Qwen 多图参考或云端融合）：
+                      </span>
+                      <button
+                        type="button"
+                        className="cw-btn is-ghost is-sm"
+                        onClick={() => setRefPickerOpen((v) => !v)}
+                      >
+                        <Plus size={12} /> {refPickerOpen ? '收起选图' : '从相册选图'}
+                      </button>
+                      {extraRefGalleryIds.length > 0 && (
+                        <button
+                          type="button"
+                          className="cw-btn is-ghost is-sm"
+                          onClick={() => setExtraRefGalleryIds([])}
+                        >
+                          <X size={12} /> 清空参考
+                        </button>
+                      )}
+                    </div>
+
+                    {extraRefGalleryIds.length > 0 && (
+                      <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+                        {extraRefGalleryIds.map((id) => {
+                          const rec = data.gallery.find((g) => g.id === id);
+                          const thumb = galleryImages[id];
+                          return (
+                            <div
+                              key={id}
+                              style={{
+                                display: 'inline-flex',
+                                alignItems: 'center',
+                                gap: 6,
+                                padding: '3px 8px 3px 4px',
+                                borderRadius: 999,
+                                border: '1px solid var(--cw-accent)',
+                                background: 'var(--cw-surface)',
+                                fontSize: 11.5,
+                              }}
+                            >
+                              {thumb ? (
+                                <img
+                                  src={thumb}
+                                  alt={rec?.filename || id}
+                                  style={{ width: 22, height: 22, borderRadius: '50%', objectFit: 'cover' }}
+                                />
+                              ) : (
+                                <ImageIcon size={14} />
+                              )}
+                              <span>{rec?.filename || id}</span>
+                              <button
+                                type="button"
+                                className="cw-link-btn"
+                                title="移除此参考图"
+                                onClick={() => setExtraRefGalleryIds((prev) => prev.filter((x) => x !== id))}
+                                style={{ display: 'inline-flex', alignItems: 'center' }}
+                              >
+                                <X size={12} />
+                              </button>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
+
+                    {refPickerOpen && (
+                      <div
+                        style={{
+                          display: 'grid',
+                          gridTemplateColumns: 'repeat(auto-fill, minmax(66px, 1fr))',
+                          gap: 6,
+                          padding: 8,
+                          borderRadius: 'var(--cw-radius-sm)',
+                          background: 'var(--cw-surface)',
+                          border: '1px solid var(--cw-border)',
+                          maxHeight: 168,
+                          overflowY: 'auto',
+                        }}
+                      >
+                        {data.gallery.slice(0, 24).map((rec) => {
+                          const thumb = galleryImages[rec.id];
+                          const checked = extraRefGalleryIds.includes(rec.id);
+                          return (
+                            <button
+                              key={rec.id}
+                              type="button"
+                              onClick={() => handleToggleExtraRef(rec)}
+                              title={`${rec.filename} · ${rec.prompt}`}
+                              style={{
+                                padding: 0,
+                                aspectRatio: '1 / 1',
+                                borderRadius: 6,
+                                overflow: 'hidden',
+                                border: checked ? '2px solid var(--cw-accent)' : '1px solid var(--cw-border)',
+                                background: 'var(--cw-surface-muted)',
+                                cursor: 'pointer',
+                                position: 'relative',
+                              }}
+                            >
+                              {thumb ? (
+                                <img src={thumb} alt={rec.filename} style={{ width: '100%', height: '100%', objectFit: 'cover' }} />
+                              ) : (
+                                <ImageIcon size={16} />
+                              )}
+                              {checked && (
+                                <span
+                                  style={{
+                                    position: 'absolute',
+                                    top: 2,
+                                    right: 2,
+                                    fontSize: 10,
+                                    padding: '0 4px',
+                                    borderRadius: 4,
+                                    background: 'var(--cw-accent)',
+                                    color: '#fff',
+                                  }}
+                                >
+                                  ✓
+                                </span>
+                              )}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+                )}
               </div>
             </div>
 
@@ -867,7 +1129,7 @@ export function ImggenView({ ctx, petDisplayName }: ModuleRuntimeProps) {
                       {comfyProbe?.loras && comfyProbe.loras.length > 0 && (
                         <select
                           className="cw-input"
-                          style={{ width: 120, flexShrink: 0 }}
+                          style={{ minWidth: 128, width: 'auto', flexShrink: 0 }}
                           value=""
                           title="从本机 LoRA 列表快捷追加（自动套用已识别权重与激活词）"
                           onChange={(e) => {
@@ -1071,7 +1333,15 @@ export function ImggenView({ ctx, petDisplayName }: ModuleRuntimeProps) {
                       </div>
                       <div className="cw-studio-card-body">
                         <div style={{ fontSize: 12, color: 'var(--cw-ink-2)' }}>{rec.filename}</div>
-                        <div style={{ display: 'flex', gap: 6, marginTop: 4 }}>
+                        <div style={{ display: 'flex', gap: 6, marginTop: 4, flexWrap: 'wrap' }}>
+                          <button
+                            type="button"
+                            className="cw-btn is-sm"
+                            onClick={() => openCollectModal(rec)}
+                            title="将这张成图收进衣柜或场景/道具素材库"
+                          >
+                            <FolderPlus size={12} /> 收进素材库
+                          </button>
                           {data.settings.qq.mode !== 'off' && (
                             <button
                               type="button"
@@ -1155,6 +1425,22 @@ export function ImggenView({ ctx, petDisplayName }: ModuleRuntimeProps) {
                           onClick={() => handleStartRedrawFromGallery(rec)}
                         >
                           <Wand2 size={11} /> 重绘
+                        </button>
+                        <button
+                          type="button"
+                          className={`cw-btn is-sm${extraRefGalleryIds.includes(rec.id) ? ' is-primary' : ' is-ghost'}`}
+                          title="加入试画工坊的附加参考图列表（支持 Qwen 2.1 多图参考与云端融合）"
+                          onClick={() => handleToggleExtraRef(rec)}
+                        >
+                          <Plus size={11} /> {extraRefGalleryIds.includes(rec.id) ? '已作参考' : '作参考'}
+                        </button>
+                        <button
+                          type="button"
+                          className="cw-btn is-ghost is-sm"
+                          title="收进衣柜服饰 / 人物 / 场景 / 道具素材库"
+                          onClick={() => openCollectModal(rec)}
+                        >
+                          <FolderPlus size={11} /> 收录
                         </button>
                         {data.settings.qq.mode !== 'off' && (
                           <button
@@ -1292,12 +1578,181 @@ export function ImggenView({ ctx, petDisplayName }: ModuleRuntimeProps) {
                   overflow: 'auto',
                 }}
               >
-                <div style={{ fontWeight: 600, marginBottom: 4 }}>
-                  {lightbox.record.filename} · {lightbox.record.profileName}（{lightbox.record.model}） · 参考图 {lightbox.record.refCount} 张
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, flexWrap: 'wrap', marginBottom: 4 }}>
+                  <div style={{ fontWeight: 600 }}>
+                    {lightbox.record.filename} · {lightbox.record.profileName}（{lightbox.record.model}） · 参考图 {lightbox.record.refCount} 张
+                  </div>
+                  <div style={{ display: 'flex', gap: 6 }}>
+                    <button
+                      type="button"
+                      className="cw-btn is-sm"
+                      onClick={() => {
+                        const target = lightbox.record!;
+                        setLightbox(null);
+                        openCollectModal(target);
+                      }}
+                    >
+                      <FolderPlus size={12} /> 收进素材库
+                    </button>
+                  </div>
                 </div>
                 <div style={{ whiteSpace: 'pre-wrap', color: 'var(--cw-ink-2)' }}>{lightbox.record.composedPrompt}</div>
               </div>
             )}
+          </div>
+        </div>
+      )}
+
+      {/* 相册一键收录进衣柜 / 素材库轻弹窗 */}
+      {collectTarget && data && (
+        <div className="cw-studio-lightbox" onClick={() => !collecting && setCollectTarget(null)}>
+          <div
+            className="cw-card cw-stack-sm"
+            style={{
+              width: 'min(92vw, 460px)',
+              gap: 12,
+              background: 'var(--cw-surface)',
+              color: 'var(--cw-ink)',
+            }}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
+              <b style={{ fontSize: 14.5, display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                <FolderPlus size={15} /> 收进衣柜 / 素材库
+              </b>
+              <button
+                type="button"
+                className="cw-btn is-ghost is-sm"
+                disabled={collecting}
+                onClick={() => setCollectTarget(null)}
+              >
+                <X size={13} />
+              </button>
+            </div>
+
+            <div style={{ display: 'flex', gap: 10, alignItems: 'center' }}>
+              {galleryImages[collectTarget.id] && (
+                <img
+                  src={galleryImages[collectTarget.id]}
+                  alt={collectTarget.filename}
+                  style={{ width: 64, height: 64, objectFit: 'cover', borderRadius: 8, border: '1px solid var(--cw-border)' }}
+                />
+              )}
+              <div style={{ minWidth: 0, fontSize: 12, color: 'var(--cw-ink-2)' }}>
+                <div style={{ fontWeight: 600 }}>{collectTarget.filename}</div>
+                <div style={{ marginTop: 2, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                  {collectTarget.prompt}
+                </div>
+              </div>
+            </div>
+
+            <label className="cw-field">
+              <span>收录分类</span>
+              <select
+                className="cw-select"
+                value={collectCategory}
+                onChange={(e) => {
+                  setCollectCategory(e.target.value as StudioLibraryCategory);
+                  setCollectTargetId('');
+                }}
+              >
+                <option value="outfits">衣柜服饰（穿搭参考）</option>
+                <option value="scenes">场景库（地点/背景）</option>
+                <option value="props">道具库（物件/配饰）</option>
+                <option value="characters">人物人设卡</option>
+              </select>
+            </label>
+
+            <div style={{ display: 'flex', gap: 8 }}>
+              <button
+                type="button"
+                className={`cw-chip${collectMode === 'new' ? ' is-active' : ''}`}
+                onClick={() => setCollectMode('new')}
+              >
+                新建素材条目
+              </button>
+              <button
+                type="button"
+                className={`cw-chip${collectMode === 'append' ? ' is-active' : ''}`}
+                disabled={(data.libraryOptions[collectCategory] ?? []).length === 0}
+                onClick={() => {
+                  setCollectMode('append');
+                  const first = data.libraryOptions[collectCategory]?.[0];
+                  if (first && !collectTargetId) setCollectTargetId(first.id);
+                }}
+              >
+                追加到已有条目（{(data.libraryOptions[collectCategory] ?? []).length}）
+              </button>
+            </div>
+
+            {collectMode === 'new' ? (
+              <>
+                <label className="cw-field">
+                  <span>条目名称</span>
+                  <input
+                    type="text"
+                    className="cw-input"
+                    maxLength={60}
+                    placeholder="例如：星海针织裙 / 傍晚阳台…"
+                    value={collectName}
+                    onChange={(e) => setCollectName(e.target.value)}
+                  />
+                </label>
+                <label className="cw-field">
+                  <span>外观 / 细节描述（可选）</span>
+                  <textarea
+                    className="cw-textarea"
+                    rows={2}
+                    maxLength={600}
+                    value={collectDesc}
+                    onChange={(e) => setCollectDesc(e.target.value)}
+                  />
+                </label>
+              </>
+            ) : (
+              <label className="cw-field">
+                <span>选择已有条目</span>
+                <select
+                  className="cw-select"
+                  value={collectTargetId}
+                  onChange={(e) => setCollectTargetId(e.target.value)}
+                >
+                  {(data.libraryOptions[collectCategory] ?? []).map((item) => (
+                    <option key={item.id} value={item.id}>
+                      {item.name}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            )}
+
+            <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 12.5, cursor: 'pointer' }}>
+              <input
+                type="checkbox"
+                checked={collectSetCover}
+                onChange={(e) => setCollectSetCover(e.target.checked)}
+              />
+              设为该条目的主封面参考图
+            </label>
+
+            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
+              <button
+                type="button"
+                className="cw-btn is-sm is-ghost"
+                disabled={collecting}
+                onClick={() => setCollectTarget(null)}
+              >
+                取消
+              </button>
+              <button
+                type="button"
+                className="cw-btn is-sm is-primary"
+                disabled={collecting}
+                onClick={() => void handleConfirmCollect()}
+              >
+                {collecting ? '收录中…' : '确认收录'}
+              </button>
+            </div>
           </div>
         </div>
       )}

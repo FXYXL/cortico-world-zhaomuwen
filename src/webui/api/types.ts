@@ -604,6 +604,7 @@ export interface MilestoneCard {
   companionUpdatedAt?: string;
   author: 'user' | 'companion' | 'both';
   memoryId?: string;
+  coverGalleryId?: string;
   createdAt: string;
   updatedAt: string;
   years?: number;
@@ -665,6 +666,21 @@ export interface CalendarDaySummary {
   } | null;
   milestoneCount: number;
   milestoneLabel: string;
+  galleryCount?: number;
+}
+
+export interface CalendarGalleryItem {
+  id: string;
+  filename: string;
+  createdAt: number;
+  date: string;
+  width?: number;
+  height?: number;
+  profileName: string;
+  backend: 'cloud' | 'comfyui';
+  prompt: string;
+  outfits: string[];
+  scene: string;
 }
 
 export interface CalendarMonthPayload {
@@ -689,6 +705,7 @@ export interface CalendarDayDetailPayload {
   statutoryName?: string;
   weather: DayWeatherRecord | null;
   milestones: MilestoneCard[];
+  gallery?: CalendarGalleryItem[];
 }
 
 export type StudioLibraryCategory = 'outfits' | 'characters' | 'scenes' | 'props';
@@ -962,4 +979,65 @@ export interface StudioImggenOverviewPayload {
   comfyQueue?: ComfyQueueSnapshot;
   loraCatalog?: StudioLoraCatalog;
   libraryOptions: Record<StudioLibraryCategory, Array<{ id: string; name: string; hasImage: boolean }>>;
+}
+
+export type StudioImggenOverview = StudioImggenOverviewPayload;
+
+export interface MemoryHealthRecordBrief {
+  id: string;
+  kind: MemoryKind;
+  date: string;
+  ts: string;
+  text: string;
+  importance: number;
+  useCount: number;
+  tags: string[];
+  pinned: boolean;
+  howIFelt?: string;
+}
+
+export interface DuplicateMemoryPair {
+  id: string;
+  kind: MemoryKind;
+  similarity: number;
+  reason: string;
+  newer: MemoryHealthRecordBrief;
+  older: MemoryHealthRecordBrief;
+}
+
+export interface StaleThreadIssue {
+  id: string;
+  date: string;
+  text: string;
+  what: string;
+  due: string;
+  overdueDays: number | null;
+  idleDays: number;
+  reason: 'overdue' | 'stagnant';
+  importance: number;
+}
+
+export interface FadingMemoryIssue extends MemoryHealthRecordBrief {
+  strength: number;
+  ageDays: number;
+}
+
+export interface LowValueFragmentIssue extends MemoryHealthRecordBrief {
+  ageDays: number;
+}
+
+export interface MemoryHealthReport {
+  generatedAt: string;
+  score: number;
+  summary: string;
+  totals: {
+    active: number;
+    archived: number;
+    pinned: number;
+    openThreads: number;
+  };
+  duplicates: DuplicateMemoryPair[];
+  staleThreads: StaleThreadIssue[];
+  fadingImportant: FadingMemoryIssue[];
+  lowValueFragments: LowValueFragmentIssue[];
 }

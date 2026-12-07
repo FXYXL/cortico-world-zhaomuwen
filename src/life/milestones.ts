@@ -56,6 +56,7 @@ function sanitizeCard(raw: unknown): MilestoneCard | null {
     companionUpdatedAt: cleanStr(r.companionUpdatedAt, 40) || undefined,
     author,
     memoryId: cleanStr(r.memoryId, 64) || undefined,
+    coverGalleryId: cleanStr(r.coverGalleryId, 80) || undefined,
     createdAt: cleanStr(r.createdAt, 40) || nowIso,
     updatedAt: cleanStr(r.updatedAt, 40) || nowIso,
   };
@@ -89,6 +90,7 @@ export interface UpsertMilestoneInput {
   companionMood?: string;
   companionUpdatedAt?: string;
   memoryId?: string;
+  coverGalleryId?: string;
 }
 
 export function upsertMilestone(dataDir: string, input: UpsertMilestoneInput): MilestoneCard {
@@ -118,6 +120,7 @@ export function upsertMilestone(dataDir: string, input: UpsertMilestoneInput): M
       companionMood: input.companionMood !== undefined ? cleanStr(input.companionMood, 24) || undefined : prev.companionMood,
       companionUpdatedAt: input.companionUpdatedAt ?? prev.companionUpdatedAt,
       memoryId: input.memoryId ?? prev.memoryId,
+      coverGalleryId: input.coverGalleryId !== undefined ? cleanStr(input.coverGalleryId, 80) || undefined : prev.coverGalleryId,
       author,
       updatedAt: nowIso,
     };
@@ -150,6 +153,7 @@ export function upsertMilestone(dataDir: string, input: UpsertMilestoneInput): M
     companionUpdatedAt: companionNote ? (input.companionUpdatedAt || nowIso) : undefined,
     author,
     memoryId: cleanStr(input.memoryId, 64) || undefined,
+    coverGalleryId: cleanStr(input.coverGalleryId, 80) || undefined,
     createdAt: nowIso,
     updatedAt: nowIso,
   };

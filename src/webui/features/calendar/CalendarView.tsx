@@ -9,6 +9,7 @@ import {
   BookOpen,
   CalendarDays,
   CalendarHeart,
+  Camera,
   CheckCircle2,
   ChevronLeft,
   ChevronRight,
@@ -20,6 +21,7 @@ import {
   Eye,
   EyeOff,
   Heart,
+  Image as ImageIcon,
   Plus,
   RefreshCw,
   Send,
@@ -30,6 +32,7 @@ import {
 import { formatFriendlyDay, formatLocalClock, toErrorMessage } from '../../api/client';
 import type {
   CalendarDayDetailPayload,
+  CalendarGalleryItem,
   CalendarMonthPayload,
   MilestoneKind,
   MilestoneTheme,
@@ -40,7 +43,7 @@ import type { ModuleRuntimeProps } from '../../shell/types';
 import { MilestoneWall } from './MilestoneWall';
 
 type CalendarSubTab = 'month' | 'wall';
-type DetailSectionKey = 'weather' | 'milestones' | 'todos' | 'actual' | 'plan' | 'journal' | 'memories';
+type DetailSectionKey = 'weather' | 'gallery' | 'milestones' | 'todos' | 'actual' | 'plan' | 'journal' | 'memories';
 
 const WEEKDAYS_MON = ['一', '二', '三', '四', '五', '六', '日'];
 const SHOW_GRID_MEMO = 'cw.cal.showGrid';
@@ -120,7 +123,12 @@ export function CalendarView({
   const [msNote, setMsNote] = useState<string>('');
   const [msRepeat, setMsRepeat] = useState<boolean>(false);
   const [msRemember, setMsRemember] = useState<boolean>(true);
+  const [msCoverGalleryId, setMsCoverGalleryId] = useState<string>('');
   const [busyAction, setBusyAction] = useState<boolean>(false);
+
+  /** 当日相册与纪念卡封面懒加载缓存 */
+  const [galleryThumbs, setGalleryThumbs] = useState<Record<string, string>>({});
+  const [lightbox, setLightbox] = useState<{ url: string; title: string; subtitle?: string } | null>(null);
 
   useEffect(() => {
     if (initialSubTab === 'wall' || initialSubTab === 'month') {
@@ -192,6 +200,34 @@ export function CalendarView({
     void loadDay(selectedDate);
   }, [selectedDate, loadDay]);
 
+  const ensureGalleryThumb = useCallback(async (id: string) => {
+    if (!id) return '';
+    try {
+      const res = await ctx.invoke<{ ok: boolean; dataUrl?: string }>('studio_gallery_image', [id]);
+      if (!ctx.signal.aborted && res?.ok && res.dataUrl) {
+        setGalleryThumbs((prev) => (prev[id] ? prev : { ...prev, [id]: res.dataUrl! }));
+        return res.dataUrl;
+      }
+    } catch {
+      // 忽略单张加载失败
+    }
+    return '';
+  }, [ctx]);
+
+  useEffect(() => {
+    if (!dayDetail) return;
+    const ids = new Set<string>();
+    for (const g of dayDetail.gallery ?? []) ids.add(g.id);
+    for (const c of dayDetail.milestones ?? []) {
+      if (c.coverGalleryId) ids.add(c.coverGalleryId);
+    }
+    for (const id of ids) {
+      if (!galleryThumbs[id]) {
+        void ensureGalleryThumb(id);
+      }
+    }
+  }, [dayDetail, galleryThumbs, ensureGalleryThumb]);
+
   /** 按周一为首列计算月初前置空格数。 */
   const leadingBlanks = useMemo(() => {
     const first = new Date(`${month}-01T12:00:00Z`);
@@ -206,6 +242,8 @@ export function CalendarView({
     switch (key) {
       case 'weather':
         return Boolean(dayDetail.weather);
+      case 'gallery':
+        return (dayDetail.gallery?.length ?? 0) > 0;
       case 'milestones':
         return dayDetail.milestones.length > 0 || quickMilestoneOpen;
       case 'todos':
@@ -231,6 +269,7 @@ export function CalendarView({
   const setAllSections = (open: boolean) => {
     setSectionOpenMap({
       weather: open,
+      gallery: open,
       milestones: open,
       todos: open,
       actual: open,
@@ -309,9 +348,11 @@ export function CalendarView({
         theme: msTheme,
         userNote: msNote.trim(),
         remember: msRemember,
+        ...(msCoverGalleryId ? { coverGalleryId: msCoverGalleryId } : {}),
       }]);
       setMsTitle('');
       setMsNote('');
+      setMsCoverGalleryId('');
       setQuickMilestoneOpen(false);
       setNotice(`已为 ${selectedDate} 珍藏一张纪念卡片。`);
       await Promise.all([loadDay(selectedDate), loadMonth(month), refreshDashboard()]);
@@ -489,6 +530,9 @@ export function CalendarView({
                   <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
                     <span className="cw-cal-dot" style={{ background: 'var(--cw-rose)' }} /> 待办/纪念
                   </span>
+                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+                    <span className="cw-cal-dot" style={{ background: 'var(--cw-accent)' }} /> 相册
+                  </span>
                 </div>
               </div>
 
@@ -599,6 +643,13 @@ export function CalendarView({
                               className="cw-cal-dot"
                               style={{ background: 'var(--cw-rose)' }}
                               title={`${cell.milestoneCount > 0 ? `纪念卡片 ${cell.milestoneCount} 张 ` : ''}${cell.todoDueCount > 0 ? `到期待办 ${cell.todoDueCount} 条` : ''}`}
+                            />
+                          )}
+                          {(cell.galleryCount ?? 0) > 0 && (
+                            <span
+                              className="cw-cal-dot"
+                              style={{ background: 'var(--cw-accent)' }}
+                              title={`当日相册 ${cell.galleryCount} 张`}
                             />
                           )}
                         </div>
@@ -732,6 +783,73 @@ export function CalendarView({
                     )}
                   </CollapsibleSection>
 
+                  {/* 1.5 当日相册照片 */}
+                  {(dayDetail.gallery?.length ?? 0) > 0 && (
+                    <CollapsibleSection
+                      compact
+                      title="当日相册"
+                      icon={<Camera size={13} />}
+                      count={dayDetail.gallery?.length ?? 0}
+                      open={isSectionOpen('gallery')}
+                      onToggle={(next) => setSectionOpenMap((prev) => ({ ...prev, gallery: next }))}
+                      actions={dashboard?.builtins?.imggen ? (
+                        <button
+                          type="button"
+                          className="cw-btn is-sm is-ghost"
+                          onClick={() => navigate('imggen', { subTab: 'gallery' })}
+                        >
+                          去相册
+                        </button>
+                      ) : undefined}
+                    >
+                      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(92px, 1fr))', gap: 8 }}>
+                        {(dayDetail.gallery ?? []).map((item: CalendarGalleryItem) => {
+                          const url = galleryThumbs[item.id] || '';
+                          return (
+                            <button
+                              key={item.id}
+                              type="button"
+                              onClick={async () => {
+                                const resolved = url || await ensureGalleryThumb(item.id);
+                                if (resolved) {
+                                  setLightbox({
+                                    url: resolved,
+                                    title: `${item.filename} · ${item.profileName}`,
+                                    subtitle: item.prompt,
+                                  });
+                                }
+                              }}
+                              title={item.prompt}
+                              style={{
+                                padding: 0,
+                                border: '1px solid var(--cw-border)',
+                                borderRadius: 'var(--cw-radius-sm)',
+                                overflow: 'hidden',
+                                background: 'var(--cw-surface-muted)',
+                                cursor: 'pointer',
+                                aspectRatio: '1 / 1',
+                                position: 'relative',
+                                display: 'flex',
+                                alignItems: 'center',
+                                justifyContent: 'center',
+                              }}
+                            >
+                              {url ? (
+                                <img
+                                  src={url}
+                                  alt={item.prompt}
+                                  style={{ width: '100%', height: '100%', objectFit: 'cover', display: 'block' }}
+                                />
+                              ) : (
+                                <ImageIcon size={20} style={{ color: 'var(--cw-ink-3)' }} />
+                              )}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </CollapsibleSection>
+                  )}
+
                   {/* 2. 纪念卡片 */}
                   <CollapsibleSection
                     compact
@@ -818,6 +936,53 @@ export function CalendarView({
                           value={msNote}
                           onChange={(e) => setMsNote(e.target.value)}
                         />
+                        {(dayDetail.gallery?.length ?? 0) > 0 && (
+                          <div className="cw-stack-sm" style={{ gap: 4 }}>
+                            <div style={{ fontSize: 11.5, color: 'var(--cw-ink-3)' }}>
+                              可选封面图（点击当日相册照片）：
+                              {msCoverGalleryId && (
+                                <button
+                                  type="button"
+                                  className="cw-link-btn"
+                                  style={{ marginLeft: 8, fontSize: 11.5 }}
+                                  onClick={() => setMsCoverGalleryId('')}
+                                >
+                                  取消封面
+                                </button>
+                              )}
+                            </div>
+                            <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                              {(dayDetail.gallery ?? []).slice(0, 8).map((g) => {
+                                const thumb = galleryThumbs[g.id];
+                                const active = msCoverGalleryId === g.id;
+                                return (
+                                  <button
+                                    key={g.id}
+                                    type="button"
+                                    onClick={() => setMsCoverGalleryId(active ? '' : g.id)}
+                                    title={g.prompt}
+                                    style={{
+                                      width: 46,
+                                      height: 46,
+                                      padding: 0,
+                                      borderRadius: 6,
+                                      overflow: 'hidden',
+                                      cursor: 'pointer',
+                                      border: active ? '2px solid var(--cw-accent)' : '1px solid var(--cw-border)',
+                                      background: 'var(--cw-surface)',
+                                    }}
+                                  >
+                                    {thumb ? (
+                                      <img src={thumb} alt={g.filename} style={{ width: '100%', height: '100%', objectFit: 'cover' }} />
+                                    ) : (
+                                      <ImageIcon size={14} />
+                                    )}
+                                  </button>
+                                );
+                              })}
+                            </div>
+                          </div>
+                        )}
                         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
                           <div style={{ display: 'flex', gap: 10, fontSize: 12, color: 'var(--cw-ink-2)' }}>
                             <label style={{ display: 'inline-flex', alignItems: 'center', gap: 4, cursor: 'pointer' }}>
@@ -853,6 +1018,29 @@ export function CalendarView({
                                 <Send size={11} /> {card.companionNote ? '请她续写' : '请她补一句'}
                               </button>
                             </div>
+                            {card.coverGalleryId && galleryThumbs[card.coverGalleryId] && (
+                              <div
+                                style={{
+                                  marginTop: 6,
+                                  borderRadius: 8,
+                                  overflow: 'hidden',
+                                  maxHeight: 160,
+                                  cursor: 'pointer',
+                                  border: '1px solid var(--cw-border)',
+                                }}
+                                onClick={() => setLightbox({
+                                  url: galleryThumbs[card.coverGalleryId!],
+                                  title: card.occurrenceLabel || card.title,
+                                  subtitle: card.userNote || card.companionNote || undefined,
+                                })}
+                              >
+                                <img
+                                  src={galleryThumbs[card.coverGalleryId]}
+                                  alt={card.title}
+                                  style={{ width: '100%', maxHeight: 160, objectFit: 'cover', display: 'block' }}
+                                />
+                              </div>
+                            )}
                             {card.userNote && (
                               <div className="cw-milestone-note">
                                 <div className="cw-milestone-note-label"><Heart size={10} /> 你的寄语</div>
@@ -1022,6 +1210,39 @@ export function CalendarView({
               )}
             </aside>
           )}
+        </div>
+      )}
+
+      {lightbox && (
+        <div className="cw-studio-lightbox" onClick={() => setLightbox(null)}>
+          <div
+            style={{
+              display: 'flex',
+              flexDirection: 'column',
+              gap: 10,
+              alignItems: 'center',
+              maxWidth: 'min(92vw, 960px)',
+              maxHeight: '90vh',
+            }}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <img src={lightbox.url} alt={lightbox.title} style={{ maxHeight: '76vh' }} />
+            <div
+              style={{
+                width: '100%',
+                padding: '8px 12px',
+                borderRadius: 'var(--cw-radius-md)',
+                background: 'var(--cw-surface)',
+                color: 'var(--cw-ink)',
+                fontSize: 12,
+              }}
+            >
+              <div style={{ fontWeight: 600 }}>{lightbox.title}</div>
+              {lightbox.subtitle && (
+                <div style={{ color: 'var(--cw-ink-2)', marginTop: 3, whiteSpace: 'pre-wrap' }}>{lightbox.subtitle}</div>
+              )}
+            </div>
+          </div>
         </div>
       )}
     </div>

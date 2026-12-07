@@ -275,6 +275,8 @@ export interface MilestoneCard {
   companionUpdatedAt?: string;
   author: 'user' | 'companion' | 'both';
   memoryId?: string;
+  /** 可选：关联的生图相册封面图片 ID。 */
+  coverGalleryId?: string;
   createdAt: string;
   updatedAt: string;
 }
@@ -328,6 +330,8 @@ export interface CalendarDaySummary {
   milestoneCount: number;
   /** 当日主纪念卡片标签。 */
   milestoneLabel: string;
+  /** 当日生图相册照片数量。 */
+  galleryCount: number;
 }
 
 export interface CalendarMonthPayload {

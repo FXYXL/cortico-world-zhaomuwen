@@ -44,7 +44,13 @@ import type {
   StudioImggenSettings,
   StudioProfile,
 } from './imggen-types.ts';
-import { scanStudioLibrary } from './library.ts';
+import {
+  addStudioEntryImage,
+  isValidLibraryCategory,
+  scanStudioLibrary,
+  upsertStudioEntry,
+} from './library.ts';
+import type { StudioLibraryCategory, StudioLibraryEntry } from './types.ts';
 import { formatPresetsSummary, readStudioPresets } from './presets.ts';
 import { deliverImagesToQq } from './qq-sender.ts';
 import { readWardrobeState } from './wardrobe.ts';
@@ -92,6 +98,8 @@ export interface StudioDrawRequest {
   sourceFile?: string;
   initImageDataUrl?: string;
   denoise?: number;
+  /** 可选：从工坊历史相册额外挑选的参考图 ID/文件名列表（用于 Qwen 2.1 多图或云端多参考图）。 */
+  extraRefGalleryIds?: string[];
   /** 是否以后台入队模式返回（仅对本地 ComfyUI 有效；工具调用默认跟随 settings.comfyAsyncTool）。 */
   asyncMode?: boolean;
   /** 是否发送 QQ（未传时工具调用遵循 settings.qq.autoSend；面板试画默认不发除非显式传 true）。 */
@@ -192,6 +200,31 @@ function parseDataUrlBytes(dataUrl: string): { bytes: Buffer; filename: string }
   return { bytes: Buffer.from(m[2], 'base64'), filename: `upload-init.${ext}` };
 }
 
+/** 解析用户额外勾选的相册参考图 ID/文件名，去重并限制上限。 */
+function resolveExtraGalleryRefs(
+  dataDir: string,
+  ids: string[] | undefined,
+  existingPaths: string[],
+  maxTotalRefs: number,
+): Array<{ id: string; filename: string; path: string }> {
+  if (!Array.isArray(ids) || ids.length === 0) return [];
+  const seen = new Set<string>(existingPaths);
+  const out: Array<{ id: string; filename: string; path: string }> = [];
+  const budget = Math.max(0, maxTotalRefs - existingPaths.length);
+  for (const raw of ids) {
+    if (out.length >= budget) break;
+    const key = cleanStr(raw, 160);
+    if (!key) continue;
+    const rec = findGalleryRecord(dataDir, key);
+    if (!rec) continue;
+    const absPath = resolveGalleryImagePath(dataDir, rec);
+    if (!absPath || seen.has(absPath)) continue;
+    seen.add(absPath);
+    out.push({ id: rec.id, filename: rec.filename, path: absPath });
+  }
+  return out;
+}
+
 /** 提取本地档案给模型看的精简写词风格指引。 */
 function resolveLocalPromptGuide(profile: StudioProfile): string {
   const custom = cleanStr(profile.comfyPromptGuide, 260);
@@ -247,6 +280,12 @@ export function previewStudioDrawPrompt(
       extraLoras: enrichLorasWithTriggers(dataDir, req.extraLoras, settings.comfyLaunchCommand),
       negative: req.negative,
     });
+    const extraGalleryRefs = resolveExtraGalleryRefs(
+      dataDir,
+      req.extraRefGalleryIds,
+      composed.refs.map((r) => r.path),
+      profile.maxRefs ?? 4,
+    );
     return {
       backend: 'comfyui' as const,
       arch: composed.arch,
@@ -257,7 +296,10 @@ export function previewStudioDrawPrompt(
       negative: composed.negative,
       loras: composed.loras,
       loraNotes: composed.loraNotes,
-      refs: composed.refs.map((r) => ({ category: r.category, entryId: r.entryId, name: r.name, note: r.note })),
+      refs: [
+        ...composed.refs.map((r) => ({ category: r.category, entryId: r.entryId, name: r.name, note: r.note })),
+        ...extraGalleryRefs.map((g) => ({ category: 'gallery', entryId: g.id, name: g.filename, note: '相册参考图' })),
+      ],
       outfitNote: composed.outfitNote,
       missing: composed.missing,
       noImage: composed.noImage,
@@ -282,10 +324,19 @@ export function previewStudioDrawPrompt(
     maxRefs: profile?.maxRefs ?? 6,
     redrawDiscipline: settings.redrawDiscipline,
   });
+  const extraGalleryRefs = resolveExtraGalleryRefs(
+    dataDir,
+    req.extraRefGalleryIds,
+    composed.refs.map((r) => r.path),
+    profile?.maxRefs ?? 6,
+  );
   return {
     backend: 'cloud' as const,
     prompt: composed.prompt,
-    refs: composed.refs.map((r) => ({ category: r.category, entryId: r.entryId, name: r.name, note: r.note })),
+    refs: [
+      ...composed.refs.map((r) => ({ category: r.category, entryId: r.entryId, name: r.name, note: r.note })),
+      ...extraGalleryRefs.map((g) => ({ category: 'gallery', entryId: g.id, name: g.filename, note: '相册参考图' })),
+    ],
     outfitNote: composed.outfitNote,
     missing: composed.missing,
     noImage: composed.noImage,
@@ -434,6 +485,14 @@ export async function executeStudioDraw(
       initImage = { bytes: readFileSync(absPath), filename: hit.filename };
     }
 
+    const extraGalleryRefs = resolveExtraGalleryRefs(
+      dataDir,
+      req.extraRefGalleryIds,
+      composed.refs.map((r) => r.path),
+      profile.maxRefs ?? 4,
+    );
+    const localRefPaths = [...composed.refs.map((r) => r.path), ...extraGalleryRefs.map((g) => g.path)];
+
     const customWorkflowGraph = await resolveCustomWorkflowGraph(dataDir, profile);
     const size = cleanStr(req.size, 32) || profile.size || '1024x1024';
 
@@ -449,7 +508,7 @@ export async function executeStudioDraw(
         cfg: req.cfg,
         loras: composed.loras.map((l) => ({ file: l.file, strength: l.strength })),
         customWorkflowGraph,
-        refPaths: composed.refs.map((r) => r.path),
+        refPaths: localRefPaths,
         initImage,
         denoise: req.denoise,
         freeBeforeArchSwitch: settings.comfyFreeBeforeArchSwitch,
@@ -477,7 +536,7 @@ export async function executeStudioDraw(
             scene: composed.usedScene,
             props: composed.usedProps,
             keywords: composed.keywords,
-            refCount: composed.refs.length + (initImage ? 1 : 0),
+            refCount: localRefPaths.length + (initImage ? 1 : 0),
             seed: gen.seed,
             arch: gen.arch,
             loras: composed.loras.map((l) => `${l.file} (${l.strength})`),
@@ -671,6 +730,13 @@ export async function executeStudioDraw(
 
   const apiKey = resolveProfileApiKey(dataDir, profile.id, profile.apiKeyEnv);
   const size = cleanStr(req.size, 32) || profile.size || '1024x1024';
+  const extraGalleryRefs = resolveExtraGalleryRefs(
+    dataDir,
+    req.extraRefGalleryIds,
+    composed.refs.map((r) => r.path),
+    profile.maxRefs ?? 6,
+  );
+  const cloudRefPaths = [...composed.refs.map((r) => r.path), ...extraGalleryRefs.map((g) => g.path)];
 
   const generated = await generateCloudImages({
     profile,
@@ -678,7 +744,7 @@ export async function executeStudioDraw(
     prompt: composed.prompt,
     size,
     count,
-    refPaths: composed.refs.map((r) => r.path),
+    refPaths: cloudRefPaths,
     compressRefs: settings.compressRefs,
     compressRefMaxEdge: settings.compressRefMaxEdge,
   });
@@ -701,7 +767,7 @@ export async function executeStudioDraw(
         scene: composed.usedScene,
         props: composed.usedProps,
         keywords: composed.keywords,
-        refCount: composed.refs.length,
+        refCount: cloudRefPaths.length,
         source: req.source ?? 'tool',
       },
       settings.galleryDir || undefined,
@@ -775,6 +841,58 @@ export async function resendGalleryImageToQq(
   });
   if (res.note) updateGalleryQqNote(dataDir, hit.id, res.note);
   return { ok: res.ok, note: res.note || '已处理', record: hit };
+}
+
+export interface CollectGalleryToLibraryInput {
+  galleryId: string;
+  category: StudioLibraryCategory;
+  targetId?: string;
+  newName?: string;
+  desc?: string;
+  tags?: string[] | string;
+  setAsCover?: boolean;
+}
+
+/** 将工坊相册图片直接收录进衣柜 / 素材库（支持追加到已有条目或新建条目）。 */
+export function collectGalleryToLibrary(
+  dataDir: string,
+  input: CollectGalleryToLibraryInput,
+): { entry: StudioLibraryEntry; filename: string; created: boolean } {
+  if (!isValidLibraryCategory(input.category)) {
+    throw new Error(`不支持的素材分类：${String(input.category)}`);
+  }
+  const rec = findGalleryRecord(dataDir, cleanStr(input.galleryId, 160));
+  if (!rec) {
+    throw new Error('未找到对应的相册照片');
+  }
+  const absPath = resolveGalleryImagePath(dataDir, rec);
+  if (!absPath) {
+    throw new Error(`相册图片文件 ${rec.filename} 已不在磁盘上`);
+  }
+
+  let entryId = cleanStr(input.targetId, 80);
+  let created = false;
+  if (!entryId) {
+    const name = cleanStr(input.newName, 60);
+    if (!name) {
+      throw new Error('新建素材条目时请填写名称');
+    }
+    const entry = upsertStudioEntry(dataDir, {
+      category: input.category,
+      name,
+      desc: cleanStr(input.desc, 600) || rec.prompt.slice(0, 300),
+      tags: input.tags,
+    }, 'merge');
+    entryId = entry.id;
+    created = true;
+  }
+
+  const res = addStudioEntryImage(dataDir, input.category, entryId, {
+    filePath: absPath,
+    filename: rec.filename,
+    setAsCover: input.setAsCover !== false,
+  });
+  return { entry: res.entry, filename: res.filename, created };
 }
 
 /** companion_draw 工具统一分发器。 */

@@ -30,6 +30,7 @@ import { deriveUserModel, renderUserModel } from './user-model.ts';
 import { MindLog, type MindEvent, type MindType } from './mind.ts';
 import { isMeaningfulTopicQuery } from './memory-aliases.ts';
 import { MEMORY_KINDS, MemoryStore, scopeKey, type MemoryKind, type MemoryRecord } from './memory-store.ts';
+import { analyzeMemoryHealth } from './memory-health.ts';
 import { isHumanEvent, scopeOfEvent } from './event-filter.ts';
 import { askWithWebSearch, formatWebAnswer } from './channels/web-search.ts';
 import { resolveDeepSeekKey } from './channels/web-key.ts';
@@ -69,6 +70,7 @@ import {
 import { StudioComfyQueue } from './studio/comfy-queue.ts';
 import { parseImportedComfyWorkflow } from './studio/comfy-workflow.ts';
 import {
+  collectGalleryToLibrary,
   executeStudioDraw,
   handleImggenTool,
   parseExtraLoras,
@@ -411,7 +413,7 @@ export class CompanionWorld implements World {
           title: '生活与记忆',
           description: '查看生活状态、日程、日历、待办、完整记忆、胡思乱想、感受与未完成约定。',
           getMethods: [
-            'dashboard', 'overview', 'constellation', 'search', 'records', 'recent', 'mind', 'merges', 'unmerge',
+            'dashboard', 'overview', 'constellation', 'search', 'records', 'recent', 'mind', 'merges', 'unmerge', 'memory_health',
             'life_overview', 'life_preview_weights', 'calendar_month', 'calendar_day', 'todos_list',
             'studio_library_overview', 'studio_library_image',
             'studio_imggen_overview', 'studio_gallery_image',
@@ -704,6 +706,7 @@ export class CompanionWorld implements World {
         light: typeof payload.light === 'string' ? payload.light : undefined,
         extraLoras: parseExtraLoras(payload.extraLoras),
         negative: typeof payload.negative === 'string' ? payload.negative : undefined,
+        extraRefGalleryIds: Array.isArray(payload.extraRefGalleryIds) ? payload.extraRefGalleryIds.map(String) : undefined,
       });
     }
     if (method === 'studio_imggen_draw') {
@@ -730,6 +733,7 @@ export class CompanionWorld implements World {
           sourceFile: typeof payload.sourceFile === 'string' ? payload.sourceFile : undefined,
           initImageDataUrl: typeof payload.initImageDataUrl === 'string' ? payload.initImageDataUrl : undefined,
           denoise: typeof payload.denoise === 'number' && Number.isFinite(payload.denoise) ? payload.denoise : undefined,
+          extraRefGalleryIds: Array.isArray(payload.extraRefGalleryIds) ? payload.extraRefGalleryIds.map(String) : undefined,
           asyncMode: payload.asyncMode === true,
           sendQq: payload.sendQq === true,
           qqTarget: typeof payload.qqTarget === 'string' ? payload.qqTarget : undefined,
@@ -857,6 +861,30 @@ export class CompanionWorld implements World {
     if (method === 'studio_gallery_delete') {
       const removed = deleteGalleryRecord(this.dataDir, String(args[0] ?? ''));
       return { removed, gallery: readGalleryRecords(this.dataDir) };
+    }
+    if (method === 'studio_gallery_collect_to_library') {
+      const payload = (args[0] && typeof args[0] === 'object' ? args[0] : {}) as Record<string, unknown>;
+      const category = payload.category;
+      if (!isValidLibraryCategory(category)) throw new Error('请选择有效的素材分类');
+      const res = collectGalleryToLibrary(this.dataDir, {
+        galleryId: String(payload.galleryId ?? ''),
+        category,
+        targetId: typeof payload.targetId === 'string' && payload.targetId.trim() ? payload.targetId.trim() : undefined,
+        newName: typeof payload.newName === 'string' ? payload.newName : undefined,
+        desc: typeof payload.desc === 'string' ? payload.desc : undefined,
+        tags: payload.tags as string[] | string | undefined,
+        setAsCover: payload.setAsCover !== false,
+      });
+      const lib = scanStudioLibrary(this.dataDir);
+      return {
+        ...res,
+        libraryOptions: {
+          characters: lib.byCategory.characters.map((e) => ({ id: e.id, name: e.name, hasImage: e.images.length > 0 })),
+          outfits: lib.byCategory.outfits.map((e) => ({ id: e.id, name: e.name, hasImage: e.images.length > 0 })),
+          scenes: lib.byCategory.scenes.map((e) => ({ id: e.id, name: e.name, hasImage: e.images.length > 0 })),
+          props: lib.byCategory.props.map((e) => ({ id: e.id, name: e.name, hasImage: e.images.length > 0 })),
+        },
+      };
     }
     return undefined;
   }
@@ -1321,6 +1349,25 @@ export class CompanionWorld implements World {
         this.mind('memory', `面板删除 1 条记忆`, { memoryId: id });
       }
       return { removed, overview: await this.invokeMemoryPanel('memory', 'overview', []) };
+    }
+    if (method === 'memory_health') {
+      return analyzeMemoryHealth(store.entries(), {
+        tz: this.tz(),
+        strengthOf: (record, nowMs) => store.strengthOf(record, nowMs),
+      });
+    }
+    if (method === 'memory_thread_status') {
+      const id = typeof list[0] === 'string' ? list[0].trim() : '';
+      const rawStatus = typeof list[1] === 'string' ? list[1].trim() : '';
+      if (!id) throw new Error('缺少约定 ID');
+      if (rawStatus !== 'done' && rawStatus !== 'dropped' && rawStatus !== 'open') {
+        throw new Error('约定状态仅支持 done / dropped / open');
+      }
+      const ok = store.updateThread(id, { status: rawStatus });
+      if (!ok) throw new Error('未找到对应约定记录');
+      this.userModelCache = null;
+      this.mind('memory', `面板更新约定状态为 ${rawStatus}`, { memoryId: id });
+      return { ok: true, overview: await this.invokeMemoryPanel('memory', 'overview', []) };
     }
     throw new Error(`未知方法：${method}`);
   }

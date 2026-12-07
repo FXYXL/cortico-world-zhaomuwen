@@ -5,6 +5,7 @@
  */
 import type { MemoryRecord } from '../memory-store.ts';
 import type { JournalEntry, Profile } from '../store.ts';
+import type { StudioGalleryRecord } from '../studio/imggen-types.ts';
 import { localDate } from '../time.ts';
 import type { WeatherSnapshot } from '../weather.ts';
 import { getChineseCalendarDay } from './chinese-calendar.ts';
@@ -67,6 +68,20 @@ function pickDominantEmotion(records: MemoryRecord[]): string | null {
   return best;
 }
 
+export interface CalendarGalleryItem {
+  id: string;
+  filename: string;
+  createdAt: number;
+  date: string;
+  width?: number;
+  height?: number;
+  profileName: string;
+  backend: 'cloud' | 'comfyui';
+  prompt: string;
+  outfits: string[];
+  scene: string;
+}
+
 export interface CalendarSourceInput {
   dataDir: string;
   tz: string;
@@ -79,6 +94,14 @@ export interface CalendarSourceInput {
   liveWeather?: WeatherSnapshot | null;
   statutoryDays?: Record<string, StatutoryDayInfo>;
   milestones?: MilestoneCard[];
+  gallery?: StudioGalleryRecord[];
+}
+
+function galleryDayKey(item: StudioGalleryRecord, tz: string): string {
+  if (Number.isFinite(item.createdAt) && item.createdAt > 0) {
+    return localDate(new Date(item.createdAt).toISOString(), tz);
+  }
+  return item.date || '';
 }
 
 /** 生成指定月份的全景日历汇总。 */
@@ -118,6 +141,14 @@ export function buildCalendarMonth(month: string, src: CalendarSourceInput): Cal
     const d = t.dueDate || (t.dueText?.match(/\d{4}-\d{2}-\d{2}/)?.[0] ?? '');
     if (d && d.startsWith(targetMonth)) {
       todoDueByDay.set(d, (todoDueByDay.get(d) || 0) + 1);
+    }
+  }
+
+  const galleryByDay = new Map<string, number>();
+  for (const g of src.gallery ?? []) {
+    const d = galleryDayKey(g, src.tz);
+    if (d && d.startsWith(targetMonth)) {
+      galleryByDay.set(d, (galleryByDay.get(d) || 0) + 1);
     }
   }
 
@@ -171,6 +202,7 @@ export function buildCalendarMonth(month: string, src: CalendarSourceInput): Cal
         : null,
       milestoneCount: matchedMilestones.length,
       milestoneLabel,
+      galleryCount: galleryByDay.get(date) || 0,
     });
   }
 
@@ -206,6 +238,7 @@ export interface CalendarDayDetailPayload {
   statutoryName?: string;
   weather: DayWeatherRecord | null;
   milestones: Array<MilestoneCard & { years?: number; occurrenceLabel: string }>;
+  gallery: CalendarGalleryItem[];
 }
 
 /** 聚合单日全景详情（计划 + 实录 + 记忆 + 手记 + 待办 + 农历节气休班 + 天气 + 纪念卡片）。 */
@@ -256,6 +289,23 @@ export function buildCalendarDayDetail(date: string, src: CalendarSourceInput): 
     return due === safeDate;
   });
 
+  const gallery: CalendarGalleryItem[] = (src.gallery ?? [])
+    .filter((g) => galleryDayKey(g, src.tz) === safeDate)
+    .sort((a, b) => b.createdAt - a.createdAt)
+    .map((g) => ({
+      id: g.id,
+      filename: g.filename,
+      createdAt: g.createdAt,
+      date: safeDate,
+      width: g.width,
+      height: g.height,
+      profileName: g.profileName,
+      backend: g.backend,
+      prompt: g.prompt,
+      outfits: g.outfits,
+      scene: g.scene,
+    }));
+
   return {
     date: safeDate,
     plan,
@@ -270,5 +320,6 @@ export function buildCalendarDayDetail(date: string, src: CalendarSourceInput): 
     ...(stat ? { statutoryType: stat.isOffDay ? 'off' : 'work', statutoryName: stat.name } : {}),
     weather,
     milestones,
+    gallery,
   };
 }

@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.10.1-custom.33 — 2026-12-08
+
+- **相册 ↔ 时光日历 / 纪念卡片 / 生活手记联动**：
+  - 时光月历格子增加当日相册点位标记，单日全景新增「当日相册」折叠区（缩略图网格 + 灯箱大图 + 一键去相册）。
+  - 双向纪念卡片新增可选相册封面字段 `coverGalleryId`（完全兼容旧数据），新建/编辑卡片可一键从相册选封面并在纪念墙与日历详情中展示。
+  - 生活手记按日分组自动挂载同日生图相册缩略图条（零侵入 `journal.jsonl`）。
+- **生图相册 ↔ 衣柜/素材库闭环 & 多图选参**：
+  - 历史相册、本次生成结果与灯箱底部新增「收进素材库」按钮（RPC `studio_gallery_collect_to_library`），支持一键新建或追加到衣柜服饰 / 人物 / 场景 / 道具条目并设为封面。
+  - 试画工坊支持从历史相册额外勾选最多 3 张参考图（`extraRefGalleryIds`），原生接入本地 ComfyUI 多图参考（如 Qwen-Image 2.1）与云端多图融合；修复 `+ 选 LoRA` 下拉宽度截断。
+- **记忆库「健康体检」子页签**：
+  - 新增只读体检引擎 `src/memory-health.ts` 与前端 `MemoryHealth` 视图（RPC `memory_health` / `memory_thread_status`），自动评估健康分并识别疑似重复记忆、逾期/久挂约定、正在淡忘的高价值回忆与休眠低权碎片，所有整理动作均为温和可逆操作（归档 / 标完成 / 放下 / 锁定保鲜）。
+
 ## 0.10.1-custom.32 — 2026-12-08
 
 - 修复本地 ComfyUI `Qwen-Image 2.1` 重绘超时：按等效面积为 `TextEncodeQwenImage21.resolution` 封顶（单图上限 `1024`、多图上限 `768`），Turbo 重绘改走官方 `ManualSigmas + SplitSigmasDenoise`，实机 3 图重绘由 `>300s` 超时降至约 `36s`。

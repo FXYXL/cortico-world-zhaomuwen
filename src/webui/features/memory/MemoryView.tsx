@@ -8,6 +8,7 @@ import {
   Clock,
   Eye,
   GitMerge,
+  HeartPulse,
   Layers,
   Network,
   Plus,
@@ -27,6 +28,7 @@ import { MemoryCard, type MemoryEditDraft } from '../../components/MemoryCard';
 import { PaginationBar } from '../../components/PaginationBar';
 import type {
   ConstellationData,
+  MemoryHealthReport,
   MemoryKind,
   MemoryOverview,
   MemoryRecordItem,
@@ -39,10 +41,11 @@ import type {
 } from '../../api/types';
 import type { ModuleRuntimeProps } from '../../shell/types';
 import { MemoryAtlas } from './MemoryAtlas';
+import { MemoryHealth } from './MemoryHealth';
 import { MemoryObserve } from './MemoryObserve';
 import { MemoryTimeline } from './MemoryTimeline';
 
-type MemorySubTab = 'cards' | 'observe' | 'timeline' | 'atlas' | 'search';
+type MemorySubTab = 'cards' | 'observe' | 'timeline' | 'atlas' | 'search' | 'health';
 
 const RECORD_FILTERS: Array<{ id: string; label: string }> = [
   { id: 'all', label: '全部' },
@@ -67,6 +70,7 @@ export function MemoryView({ ctx, initialSubTab }: ModuleRuntimeProps) {
       || initialSubTab === 'timeline'
       || initialSubTab === 'atlas'
       || initialSubTab === 'search'
+      || initialSubTab === 'health'
     ) {
       return initialSubTab;
     }
@@ -80,6 +84,7 @@ export function MemoryView({ ctx, initialSubTab }: ModuleRuntimeProps) {
       || initialSubTab === 'timeline'
       || initialSubTab === 'atlas'
       || initialSubTab === 'search'
+      || initialSubTab === 'health'
     ) {
       setSubTab(initialSubTab);
     }
@@ -128,6 +133,11 @@ export function MemoryView({ ctx, initialSubTab }: ModuleRuntimeProps) {
   const [merges, setMerges] = useState<MergeSummaryItem[]>([]);
   const [mergeNotice, setMergeNotice] = useState<string>('');
   const [unmergingId, setUnmergingId] = useState<string>('');
+
+  /** 记忆健康体检状态 */
+  const [healthReport, setHealthReport] = useState<MemoryHealthReport | null>(null);
+  const [loadingHealth, setLoadingHealth] = useState<boolean>(false);
+  const [healthError, setHealthError] = useState<string>('');
 
   const loadOverview = useCallback(async () => {
     try {
@@ -199,6 +209,19 @@ export function MemoryView({ ctx, initialSubTab }: ModuleRuntimeProps) {
     }
   }, [ctx]);
 
+  const loadHealth = useCallback(async () => {
+    setLoadingHealth(true);
+    setHealthError('');
+    try {
+      const res = await ctx.invoke<MemoryHealthReport>('memory_health');
+      if (!ctx.signal.aborted) setHealthReport(res);
+    } catch (err) {
+      if (!ctx.signal.aborted) setHealthError(toErrorMessage(err));
+    } finally {
+      if (!ctx.signal.aborted) setLoadingHealth(false);
+    }
+  }, [ctx]);
+
   useEffect(() => {
     void loadOverview();
   }, [loadOverview]);
@@ -217,7 +240,10 @@ export function MemoryView({ ctx, initialSubTab }: ModuleRuntimeProps) {
     if (subTab === 'search') {
       void loadMerges();
     }
-  }, [subTab, allBuffer.length, atlasData, loadAllBuffer, loadAtlas, loadMerges]);
+    if (subTab === 'health' && !healthReport) {
+      void loadHealth();
+    }
+  }, [subTab, allBuffer.length, atlasData, healthReport, loadAllBuffer, loadAtlas, loadMerges, loadHealth]);
 
   const handleSearch = async (e: FormEvent) => {
     e.preventDefault();
@@ -358,12 +384,52 @@ export function MemoryView({ ctx, initialSubTab }: ModuleRuntimeProps) {
     }
   };
 
+  const handleHealthArchive = async (id: string, label?: string) => {
+    setRecordsError('');
+    setManageNotice('');
+    try {
+      const res = await ctx.invoke<{ overview?: MemoryOverview }>('memory_toggle_archive', [id, true]);
+      if (res?.overview) setOverview(res.overview);
+      setManageNotice(`已归档${label ? `该${label}` : '该条'}记忆（可在「全部记忆」勾选包含已归档随时恢复）。`);
+      await Promise.all([loadHealth(), loadRecords(page, pageSize), loadAllBuffer()]);
+    } catch (err) {
+      setHealthError(toErrorMessage(err));
+    }
+  };
+
+  const handleHealthPin = async (id: string) => {
+    setRecordsError('');
+    setManageNotice('');
+    try {
+      const res = await ctx.invoke<{ overview?: MemoryOverview }>('memory_toggle_pin', [id, true]);
+      if (res?.overview) setOverview(res.overview);
+      setManageNotice('已锁定保鲜，该记忆将豁免淡忘与合并。');
+      await Promise.all([loadHealth(), loadRecords(page, pageSize), loadAllBuffer()]);
+    } catch (err) {
+      setHealthError(toErrorMessage(err));
+    }
+  };
+
+  const handleHealthThreadStatus = async (id: string, status: 'done' | 'dropped') => {
+    setRecordsError('');
+    setManageNotice('');
+    try {
+      const res = await ctx.invoke<{ overview?: MemoryOverview }>('memory_thread_status', [id, status]);
+      if (res?.overview) setOverview(res.overview);
+      setManageNotice(status === 'done' ? '已将该约定标记为完成。' : '已温和放下该约定。');
+      await Promise.all([loadHealth(), loadRecords(page, pageSize), loadAllBuffer()]);
+    } catch (err) {
+      setHealthError(toErrorMessage(err));
+    }
+  };
+
   const refreshCurrent = () => {
     void loadOverview();
     if (subTab === 'cards') void loadRecords(page, pageSize);
     else if (subTab === 'observe' || subTab === 'timeline') void loadAllBuffer();
     else if (subTab === 'atlas') void loadAtlas();
     else if (subTab === 'search') void loadMerges();
+    else if (subTab === 'health') void loadHealth();
   };
 
   const groupedRecords = useMemo(() => {
@@ -427,7 +493,7 @@ export function MemoryView({ ctx, initialSubTab }: ModuleRuntimeProps) {
         </button>
       </div>
 
-      {/* 五个清晰子页签 */}
+      {/* 六个清晰子页签 */}
       <div className="cw-subtabs" role="tablist">
         {(
           [
@@ -436,6 +502,7 @@ export function MemoryView({ ctx, initialSubTab }: ModuleRuntimeProps) {
             ['timeline', '时间轴', Clock],
             ['atlas', '记忆脉络', Network],
             ['search', '搜索与归并', Search],
+            ['health', '健康体检', HeartPulse],
           ] as const
         ).map(([id, label, Icon]) => (
           <button
@@ -812,6 +879,22 @@ export function MemoryView({ ctx, initialSubTab }: ModuleRuntimeProps) {
               </div>
             )}
           </section>
+        </div>
+      )}
+
+      {/* 子视图 6：记忆健康体检 */}
+      {subTab === 'health' && (
+        <div className="cw-stack-sm">
+          {manageNotice && <div className="cw-banner">{manageNotice}</div>}
+          <MemoryHealth
+            report={healthReport}
+            loading={loadingHealth}
+            error={healthError}
+            onRefresh={() => void loadHealth()}
+            onArchiveId={handleHealthArchive}
+            onPinId={handleHealthPin}
+            onUpdateThreadStatus={handleHealthThreadStatus}
+          />
         </div>
       )}
     </div>

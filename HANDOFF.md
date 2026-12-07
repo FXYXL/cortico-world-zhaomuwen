@@ -2,7 +2,7 @@
 
 最后更新：2026-12-08（Asia/Shanghai）  
 源码目录：`D:\AI\cortico-world-private-companion-custom`  
-当前版本：`0.10.1-custom.32`
+当前版本：`0.10.1-custom.33`
 
 这份文档给下一位模型或开发者使用。先读完“先读的文档”和“当前状态”，再改代码或操作实例。
 
@@ -101,7 +101,7 @@
 - `src/config.ts`：配置路径统一为 `worlds.chaomuwen-xishuwen.*`，配置组 owner/id 同步改名。
 - `src/world.ts`：World 实例 ID、面板标题、环境提示词 key、设置提示和 dashboard 字段同步更新。
 - `tools/gen-describe.mjs`、`describe.json`：环境提示词 key 改为 `worlds.chaomuwen-xishuwen.envPrompt`。
-- `package.json` / `package-lock.json`：包名仍保持 `cortico-world-private-companion-custom`，当前版本为 `0.10.1-custom.32`；npm 包名不要随意改，否则会破坏猫猫的本地链接。
+- `package.json` / `package-lock.json`：包名仍保持 `cortico-world-private-companion-custom`，当前版本为 `0.10.1-custom.33`；npm 包名不要随意改，否则会破坏猫猫的本地链接。
 
 ### 5.2 QQ/B 站减负
 

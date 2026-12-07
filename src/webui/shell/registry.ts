@@ -117,7 +117,7 @@ export const WORKSPACE_MODULES: readonly WorkspaceModule[] = [
   {
     id: 'imggen',
     title: '生图工坊',
-    subtitle: '云端多协议生图、关键词填词、历史相册与可选 QQ 发送',
+    subtitle: '云端多协议与本地 ComfyUI 生图、重绘、相册及素材联动',
     group: 'studio',
     icon: Camera,
     layout: 'wide',
