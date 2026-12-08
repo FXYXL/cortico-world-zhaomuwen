@@ -21,11 +21,11 @@ import {
   formatLocalClock,
   normalizeDisplayName,
 } from '../../api/client';
-import type { RoomSpot } from '../../api/types';
 import type { ModuleRuntimeProps } from '../../shell/types';
+import { RoomPropSvg } from '../room/RoomPropCatalog';
 import { RoomSceneSvg } from '../room/RoomSceneSvg';
 
-const MINI_SPOT_POS: Record<Exclude<RoomSpot, 'away'>, { x: number; y: number }> = {
+const MINI_SPOT_POS: Record<string, { x: number; y: number }> = {
   desk: { x: 24, y: 74 },
   sofa: { x: 49, y: 76 },
   bed: { x: 76, y: 70 },
@@ -200,7 +200,11 @@ export function NowView({
       {/* 迷你 2D 小房间实时橱窗（开启内置小房间且勾选「在此刻页展示」时显示） */}
       {d.builtins?.room && d.roomPreview && (() => {
         const rp = d.roomPreview;
-        const pos = rp.spot !== 'away' ? MINI_SPOT_POS[rp.spot] : null;
+        const isAway = rp.isAway ?? rp.spot === 'away';
+        const fallbackPos = MINI_SPOT_POS[rp.spot] ?? { x: 49, y: 76 };
+        const pos = !isAway
+          ? { x: rp.spotX ?? fallbackPos.x, y: rp.spotY ?? fallbackPos.y, scale: rp.spotScale ?? 1 }
+          : null;
         return (
           <section
             className="cw-card"
@@ -230,14 +234,46 @@ export function NowView({
                 cursor: 'pointer',
               }}
             >
-              <RoomSceneSvg
-                theme={rp.theme}
-                phase={rp.phase}
-                weatherKind={rp.weatherKind}
-                lampOn={rp.lampOn}
-                frameDataUrl={rp.frameDataUrl}
-                compact
-              />
+              {rp.backgroundDataUrl ? (
+                <img
+                  src={rp.backgroundDataUrl}
+                  alt="小房间底图"
+                  style={{ width: '100%', height: '100%', objectFit: 'cover', display: 'block' }}
+                />
+              ) : (
+                <RoomSceneSvg
+                  theme={rp.theme}
+                  phase={rp.phase}
+                  weatherKind={rp.weatherKind}
+                  lampOn={rp.lampOn}
+                  frameDataUrl={rp.frameDataUrl}
+                  compact
+                />
+              )}
+              {(rp.props ?? []).map((prop) => (
+                <div
+                  key={prop.id}
+                  style={{
+                    position: 'absolute',
+                    left: `${prop.x}%`,
+                    top: `${prop.y}%`,
+                    transform: `translate(-50%, -50%) scale(${prop.scale})`,
+                    zIndex: Math.min(28, prop.zIndex),
+                    pointerEvents: 'none',
+                    filter: 'drop-shadow(0 3px 5px rgba(40, 28, 18, 0.24))',
+                  }}
+                >
+                  {prop.builtinRef ? (
+                    <RoomPropSvg propId={prop.builtinRef} size={36} />
+                  ) : prop.imageDataUrl ? (
+                    <img
+                      src={prop.imageDataUrl}
+                      alt={prop.label}
+                      style={{ width: 38, height: 38, objectFit: 'contain', display: 'block' }}
+                    />
+                  ) : null}
+                </div>
+              ))}
               {pos && rp.spriteDataUrl ? (
                 <img
                   src={rp.spriteDataUrl}
@@ -246,7 +282,7 @@ export function NowView({
                     position: 'absolute',
                     left: `${pos.x}%`,
                     top: `${pos.y}%`,
-                    transform: 'translate(-50%, -78%)',
+                    transform: `translate(-50%, -78%) scale(${pos.scale})`,
                     width: '32%',
                     maxWidth: 112,
                     aspectRatio: '1 / 1',

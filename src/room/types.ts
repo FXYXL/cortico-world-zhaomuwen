@@ -10,7 +10,29 @@ export type RoomTimePhase = 'morning' | 'day' | 'dusk' | 'night';
 
 export type RoomWeatherKind = 'clear' | 'cloudy' | 'rain' | 'snow';
 
-export type RoomSpot = 'desk' | 'bed' | 'sofa' | 'window' | 'away';
+/** 房间位置 ID：支持内置 desk/bed/sofa/window/away 以及用户自定义位置 ID。 */
+export type RoomSpot = string;
+
+export type RoomBuiltinSpotId = 'desk' | 'bed' | 'sofa' | 'window' | 'away';
+
+/** 房间内的单个角色落位点配置（支持坐标拖拽微调、默认姿态与日程关键词匹配）。 */
+export interface RoomSpotConfig {
+  id: RoomSpot;
+  label: string;
+  /** 是否为内置默认点位（不可删，但可自由拖拽调整坐标/缩放/默认姿态/关键词）。 */
+  builtin?: boolean;
+  /** 是否代表外出离房态（隐藏房间内小人，改为展示桌上外出纸条）。 */
+  isAway?: boolean;
+  /** 角色站位百分比坐标（4–96）。 */
+  x: number;
+  y: number;
+  /** 该点位的角色贴纸缩放系数（0.45–1.8）。 */
+  scale: number;
+  /** 落位到此点位时默认使用的 Q 版姿态 ID。 */
+  defaultPose: StudioChibiPose;
+  /** 自动联动今日日程时的匹配关键词列表（匹配活动名与地点）。 */
+  keywords: string[];
+}
 
 export type RoomLampMode = 'auto' | 'on' | 'off';
 
@@ -86,6 +108,8 @@ export interface RoomState {
   frameGalleryId?: string;
   notes: RoomNote[];
   objects: RoomObject[];
+  /** 房间位置清单（内置 5 个默认位置 + 用户自定义任意位置，支持鼠标拖拽微调站位坐标）。 */
+  spots: RoomSpotConfig[];
   updatedAt: number;
 }
 
@@ -104,6 +128,11 @@ export interface RoomSnapshot {
   };
   presence: {
     spot: RoomSpot;
+    spotLabel: string;
+    isAway: boolean;
+    x: number;
+    y: number;
+    scale: number;
     pose: StudioChibiPose;
     statusText: string;
     activity: string;
@@ -137,7 +166,18 @@ export interface RoomSnapshot {
     id: string;
     name: string;
     poses: StudioChibiPose[];
+    customPoses?: Array<{ id: string; label: string; keywords?: string[] }>;
   }>;
+  /** 当前展示角色的完整姿态列表（内置 4 姿态 + 人物卡自定义姿态，供房间预览与 AI 工具使用）。 */
+  activeCharacterPoses: Array<{
+    id: StudioChibiPose;
+    label: string;
+    hasSprite: boolean;
+    builtin: boolean;
+    keywords?: string[];
+  }>;
+  /** 人物人设库中当前设定的默认主角色 ID（单卡时自动指向唯一人物卡）。 */
+  activeCharacterId?: string;
 }
 
 /** 嵌入「此刻」页签的轻量迷你房间橱窗摘要。 */
@@ -148,6 +188,11 @@ export interface RoomNowPreview {
   weatherText: string;
   lampOn: boolean;
   spot: RoomSpot;
+  spotLabel?: string;
+  isAway?: boolean;
+  spotX?: number;
+  spotY?: number;
+  spotScale?: number;
   pose: StudioChibiPose;
   statusText: string;
   awayNote?: string;
@@ -155,4 +200,16 @@ export interface RoomNowPreview {
   latestNoteBy?: 'owner' | 'companion';
   spriteDataUrl?: string;
   frameDataUrl?: string;
+  backgroundDataUrl?: string;
+  /** 迷你橱窗内同步展示的可见摆件贴纸列表（内置手账矢量或自定义贴图）。 */
+  props?: Array<{
+    id: string;
+    label: string;
+    x: number;
+    y: number;
+    scale: number;
+    zIndex: number;
+    builtinRef?: string;
+    imageDataUrl?: string;
+  }>;
 }

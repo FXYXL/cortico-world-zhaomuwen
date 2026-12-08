@@ -52,8 +52,10 @@ export interface ComposeDrawInput {
   pose?: string;
   shot?: string;
   light?: string;
-  /** 内置衣柜此刻正穿的服饰名（当未显式指定 outfits 且 autoWearFromWardrobe 开启时优先沿用）。 */
+  /** 内置衣柜此刻正穿的服饰名（当未显式指定 outfits 且未禁用自动穿搭时优先沿用）。 */
   currentWardrobeOutfit?: string;
+  /** 是否禁用未显式指定 outfits 时的自动沿用穿搭（如画 Q 版贴纸、摆件或房间底图时不自动塞服装）。 */
+  disableAutoOutfit?: boolean;
   maxRefs: number;
   redrawDiscipline?: boolean;
 }
@@ -138,7 +140,7 @@ export function composeCloudDrawPrompt(input: ComposeDrawInput): ComposeDrawResu
     return true;
   };
 
-  if (outfitEntries.length === 0) {
+  if (outfitEntries.length === 0 && !input.disableAutoOutfit) {
     const mainChar = charEntries[0];
     const mainScene = sceneEntries[0];
     const picked =
@@ -358,7 +360,7 @@ export function composeLocalDrawPrompt(input: ComposeLocalDrawInput): ComposeLoc
     outfitNote = `按${reason}参考文字穿搭「${q}」`;
     return true;
   };
-  if (outfitEntries.length === 0) {
+  if (outfitEntries.length === 0 && !input.disableAutoOutfit) {
     const mainChar = charEntries[0];
     const mainScene = sceneEntries[0];
     void (

@@ -453,6 +453,40 @@
   cursor: not-allowed;
 }
 
+/* 2D 小房间深色装修浮条专用按钮（不依赖主题变量，确保高对比清晰可读） */
+.cw-room-decor-btn {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  padding: 4px 10px;
+  border-radius: 6px;
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.2;
+  white-space: nowrap;
+  cursor: pointer;
+  background: #3a4256 !important;
+  color: #ffffff !important;
+  border: 1px solid rgba(255, 255, 255, 0.28) !important;
+  transition: background 0.15s;
+}
+
+.cw-room-decor-btn:hover {
+  background: #4c5670 !important;
+}
+
+.cw-room-decor-btn.is-danger {
+  background: #dc2626 !important;
+  color: #ffffff !important;
+  border-color: rgba(255, 255, 255, 0.28) !important;
+}
+
+.cw-room-decor-btn.is-danger:hover {
+  background: #b91c1c !important;
+}
+
 /* 杂志风卡片 */
 .cw-card {
   background: var(--cw-surface);

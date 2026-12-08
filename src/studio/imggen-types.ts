@@ -167,6 +167,8 @@ export interface StudioImggenSettings {
   galleryDir: string;
   /** 猫猫调用工具走本地 ComfyUI 时是否默认后台入队（画完再事件通知，不卡聊天，默认开启）。 */
   comfyAsyncTool: boolean;
+  /** 猫猫调用工具走云端生图时是否默认后台异步执行（不阻塞对话；成图或失败后自动事件回推通知角色，默认开启）。 */
+  cloudAsyncTool: boolean;
   /** 本地跨架构切换前是否自动调用 ComfyUI POST /free 温和释放显存（默认开启）。 */
   comfyFreeBeforeArchSwitch: boolean;
   /** 跨架构切换时是否使用配置的启动命令重启 ComfyUI（默认关闭；留空启动命令时不生效）。 */
@@ -210,6 +212,10 @@ export interface StudioPresetItem {
 
 export type StudioPresets = Record<PresetGroup, StudioPresetItem[]>;
 
+/** 相册图片用途分类：photo=工坊出图/常规照片（老记录缺省值），chibi=Q版人物现画，room_object=物件摆件现画，room_bg=房间底图现画。 */
+export const STUDIO_GALLERY_CATEGORIES = ['photo', 'chibi', 'room_object', 'room_bg'] as const;
+export type StudioGalleryCategory = (typeof STUDIO_GALLERY_CATEGORIES)[number];
+
 export interface StudioGalleryRecord {
   id: string;
   createdAt: number;
@@ -241,4 +247,6 @@ export interface StudioGalleryRecord {
   loras?: string[];
   denoise?: number;
   source: 'tool' | 'panel';
+  /** 用途分类（缺省视为 'photo' 常规出图，兼容历史数据）。 */
+  category?: StudioGalleryCategory;
 }

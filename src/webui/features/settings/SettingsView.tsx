@@ -55,7 +55,7 @@ const SECTIONS: SectionDef[] = [
     id: 'builtins',
     name: '内置能力',
     icon: Blocks,
-    keys: ['builtinWardrobeEnabled', 'builtinImggenEnabled'],
+    keys: ['builtinWardrobeEnabled', 'builtinImggenEnabled', 'builtinRoomEnabled', 'roomShowInNow'],
     more: [
       'wardrobeListIncludeTags',
       'wardrobeListIncludeSeasonsOccasions',

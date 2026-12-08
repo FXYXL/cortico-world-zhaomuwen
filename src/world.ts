@@ -49,13 +49,18 @@ import {
   isValidChibiPose,
   isValidLibraryCategory,
   readStudioChibiDataUrl,
+  readStudioChibiRefDataUrl,
   readStudioImageDataUrl,
+  removeStudioChibiRef,
   removeStudioChibiSprite,
+  removeStudioCustomChibiPose,
   removeStudioEntry,
   removeStudioEntryImage,
+  saveStudioChibiRef,
   saveStudioChibiSprite,
   scanStudioLibrary,
   setStudioEntryCover,
+  upsertStudioCustomChibiPose,
   upsertStudioEntry,
 } from './studio/library.ts';
 import {
@@ -72,7 +77,7 @@ import {
   writeRoomState,
 } from './room/store.ts';
 import type { RoomPresetCharacter, RoomState } from './room/types.ts';
-import { handleWardrobeTool, readWardrobeState, wearOutfit } from './studio/wardrobe.ts';
+import { handleWardrobeTool, readWardrobeState, setActiveCharacter, wearOutfit } from './studio/wardrobe.ts';
 import { testCloudProfile } from './studio/cloud-provider.ts';
 import {
   fetchComfyObjectInfo,
@@ -447,7 +452,7 @@ export class CompanionWorld implements World {
           getMethods: [
             'dashboard', 'overview', 'constellation', 'search', 'records', 'recent', 'mind', 'merges', 'unmerge', 'memory_health',
             'life_overview', 'life_preview_weights', 'calendar_month', 'calendar_day', 'todos_list',
-            'studio_library_overview', 'studio_library_image', 'studio_chibi_image',
+            'studio_library_overview', 'studio_library_image', 'studio_chibi_image', 'studio_chibi_ref_image',
             'studio_imggen_overview', 'studio_gallery_image',
             'studio_comfy_probe', 'studio_comfy_queue',
             'room_snapshot', 'room_preset_sprite',
@@ -646,6 +651,11 @@ export class CompanionWorld implements World {
       });
       return { wardrobe: res.state, matchedId: res.matchedId, inLibrary: res.inLibrary };
     }
+    if (method === 'studio_wardrobe_set_active_character') {
+      const id = String(args[0] ?? '');
+      const wardrobe = setActiveCharacter(this.dataDir, id);
+      return { wardrobe };
+    }
     if (method === 'studio_imggen_overview') {
       const settings = readImggenSettings(this.dataDir);
       const secrets = readImggenSecrets(this.dataDir);
@@ -662,6 +672,7 @@ export class CompanionWorld implements World {
         presets,
         gallery,
         currentOutfit: wardrobe.currentOutfit,
+        activeCharacterId: wardrobe.activeCharacterId,
         defaultGalleryDir: studioGalleryDir(this.dataDir),
         comfyWorkflows: listSavedComfyWorkflows(this.dataDir),
         comfyQueue: this.comfyQueue.snapshot(),
@@ -740,6 +751,7 @@ export class CompanionWorld implements World {
         extraLoras: parseExtraLoras(payload.extraLoras),
         negative: typeof payload.negative === 'string' ? payload.negative : undefined,
         extraRefGalleryIds: Array.isArray(payload.extraRefGalleryIds) ? payload.extraRefGalleryIds.map(String) : undefined,
+        autoWardrobe: payload.autoWardrobe === false ? false : true,
       });
     }
     if (method === 'studio_imggen_draw') {
@@ -767,6 +779,16 @@ export class CompanionWorld implements World {
           initImageDataUrl: typeof payload.initImageDataUrl === 'string' ? payload.initImageDataUrl : undefined,
           denoise: typeof payload.denoise === 'number' && Number.isFinite(payload.denoise) ? payload.denoise : undefined,
           extraRefGalleryIds: Array.isArray(payload.extraRefGalleryIds) ? payload.extraRefGalleryIds.map(String) : undefined,
+          extraRefDataUrls: Array.isArray(payload.extraRefDataUrls)
+            ? payload.extraRefDataUrls.filter((x): x is string => typeof x === 'string').slice(0, 3)
+            : undefined,
+          autoWardrobe: payload.autoWardrobe === false ? false : true,
+          galleryCategory:
+            payload.galleryCategory === 'chibi'
+            || payload.galleryCategory === 'room_object'
+            || payload.galleryCategory === 'room_bg'
+              ? payload.galleryCategory
+              : 'photo',
           asyncMode: payload.asyncMode === true,
           sendQq: payload.sendQq === true,
           qqTarget: typeof payload.qqTarget === 'string' ? payload.qqTarget : undefined,
@@ -948,6 +970,46 @@ export class CompanionWorld implements World {
       const pose = args[1];
       if (!isValidChibiPose(pose)) throw new Error('无效的 Q 版姿态');
       const entry = removeStudioChibiSprite(this.dataDir, id, pose);
+      const library = scanStudioLibrary(this.dataDir);
+      return { entry, byCategory: library.byCategory, problems: library.problems };
+    }
+    if (method === 'studio_chibi_ref_image') {
+      const id = String(args[0] ?? '');
+      return readStudioChibiRefDataUrl(this.dataDir, id);
+    }
+    if (method === 'studio_chibi_ref_save') {
+      const payload = (args[0] && typeof args[0] === 'object' ? args[0] : {}) as Record<string, unknown>;
+      const id = String(payload.id ?? '');
+      const res = saveStudioChibiRef(this.dataDir, id, {
+        dataUrl: typeof payload.dataUrl === 'string' ? payload.dataUrl : undefined,
+      });
+      const library = scanStudioLibrary(this.dataDir);
+      return { ...res, byCategory: library.byCategory, problems: library.problems };
+    }
+    if (method === 'studio_chibi_ref_remove') {
+      const id = String(args[0] ?? '');
+      const entry = removeStudioChibiRef(this.dataDir, id);
+      const library = scanStudioLibrary(this.dataDir);
+      return { entry, byCategory: library.byCategory, problems: library.problems };
+    }
+    if (method === 'studio_chibi_pose_upsert') {
+      const payload = (args[0] && typeof args[0] === 'object' ? args[0] : {}) as Record<string, unknown>;
+      const id = String(payload.id ?? '');
+      const res = upsertStudioCustomChibiPose(this.dataDir, id, {
+        id: typeof payload.poseId === 'string' ? payload.poseId : undefined,
+        label: String(payload.label ?? ''),
+        promptHint: typeof payload.promptHint === 'string' ? payload.promptHint : undefined,
+        keywords: Array.isArray(payload.keywords)
+          ? payload.keywords.map(String)
+          : (typeof payload.keywords === 'string' ? payload.keywords : undefined),
+      });
+      const library = scanStudioLibrary(this.dataDir);
+      return { ...res, byCategory: library.byCategory, problems: library.problems };
+    }
+    if (method === 'studio_chibi_pose_remove') {
+      const id = String(args[0] ?? '');
+      const poseId = String(args[1] ?? '');
+      const entry = removeStudioCustomChibiPose(this.dataDir, id, poseId);
       const library = scanStudioLibrary(this.dataDir);
       return { entry, byCategory: library.byCategory, problems: library.problems };
     }

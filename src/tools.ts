@@ -525,16 +525,16 @@ export const TOOL_SPECS: ToolSpec[] = [
   {
     name: 'companion_room',
     description:
-      '内置 2D 温馨小房间联动工具：action=look 查看房间此刻天色、暖灯、墙上挂画与主人留的小纸条；'
-      + 'action=move 移动到房间某个角落（desk/bed/sofa/window/away）并附一句状态；'
+      '内置 2D 温馨小房间联动工具：action=look 查看房间此刻天色、暖灯、可用角落与姿态清单、墙上挂画与主人留的小纸条；'
+      + 'action=move 移动到房间某个角落（内置 desk/bed/sofa/window/away 或自定义角落名称/ID）并附一句状态；'
       + 'action=note 在房间书桌上留一张小纸条给主人看；'
       + 'action=lamp 开关暖灯或恢复自动（on/off/auto/toggle）；'
       + 'action=frame 把相册里的某张照片挂进墙上相框。',
     parameters: obj(
       {
         action: { type: 'string', enum: ['look', 'move', 'note', 'lamp', 'frame'] },
-        spot: { type: 'string', enum: ['desk', 'bed', 'sofa', 'window', 'away'], description: 'move 时的目标房间角落' },
-        pose: { type: 'string', enum: ['idle', 'sit', 'sleep', 'wave'], description: 'move 时可选 Q 版姿态' },
+        spot: { type: 'string', description: 'move 时的目标房间角落 ID 或中文名（内置 desk/bed/sofa/window/away，也支持用户自定义角落，可先用 action=look 查看清单）' },
+        pose: { type: 'string', description: 'move 时可选 Q 版姿态 ID 或中文名（内置 idle/sit/sleep/wave 及人物卡自定义姿态）' },
         note: { type: 'string', description: 'move 时的简短状态，或 note 时的桌上小纸条内容' },
         lamp: { type: 'string', enum: ['on', 'off', 'auto', 'toggle'], description: 'lamp 时的暖灯模式' },
         file: { type: 'string', description: 'frame 时指定相册图片文件名或 ID，留空则挂最新一张' },

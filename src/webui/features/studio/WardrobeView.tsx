@@ -29,6 +29,7 @@ import {
 import { toErrorMessage } from '../../api/client';
 import type {
   StudioChibiPose,
+  StudioCustomChibiPose,
   StudioLibraryCategory,
   StudioLibraryEntry,
   StudioLibraryOverviewPayload,
@@ -183,7 +184,7 @@ function formatTimeShort(ts: number): string {
   }
 }
 
-export function WardrobeView({ ctx, petDisplayName, refreshDashboard }: ModuleRuntimeProps) {
+export function WardrobeView({ ctx, dashboard, petDisplayName, refreshDashboard }: ModuleRuntimeProps) {
   const [data, setData] = useState<StudioLibraryOverviewPayload | null>(null);
   const [loading, setLoading] = useState<boolean>(true);
   const [error, setError] = useState<string>('');
@@ -224,11 +225,25 @@ export function WardrobeView({ ctx, petDisplayName, refreshDashboard }: ModuleRu
   const inflightRef = useRef<Set<string>>(new Set());
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
-  /** 人物人设卡：2D 房间透明 Q 版贴纸缓存与 AI 现画弹窗状态 */
+  /** 人物人设卡：2D 房间透明 Q 版贴纸缓存、常驻 Q 版三视图参考、新建暂存与 AI 现画弹窗状态 */
   const [chibiCache, setChibiCache] = useState<Record<string, string>>({});
+  const [chibiRefCache, setChibiRefCache] = useState<Record<string, string>>({});
+  const [pendingChibi, setPendingChibi] = useState<
+    Record<string, { dataUrl?: string; presetId?: 'cat' | 'whale'; previewUrl: string } | undefined>
+  >({});
+  const [pendingCustomPoses, setPendingCustomPoses] = useState<StudioCustomChibiPose[]>([]);
+  const [pendingChibiRef, setPendingChibiRef] = useState<string>('');
+  const [newPoseOpen, setNewPoseOpen] = useState<boolean>(false);
+  const [newPoseLabel, setNewPoseLabel] = useState<string>('');
+  const [newPoseKeywords, setNewPoseKeywords] = useState<string>('');
+  const [newPosePrompt, setNewPosePrompt] = useState<string>('');
+  const [addingPose, setAddingPose] = useState<boolean>(false);
   const [chibiBusyPose, setChibiBusyPose] = useState<string>('');
+  const [chibiRefBusy, setChibiRefBusy] = useState<boolean>(false);
+  const [settingActiveCharId, setSettingActiveCharId] = useState<string>('');
   const [aiChibiModal, setAiChibiModal] = useState<{
     entryId: string;
+    isNew: boolean;
     characterName: string;
     pose: StudioChibiPose;
     poseLabel: string;
@@ -268,6 +283,17 @@ export function WardrobeView({ ctx, petDisplayName, refreshDashboard }: ModuleRu
     }
   }, [ctx]);
 
+  const loadChibiRefForEntry = useCallback(async (entryId: string) => {
+    try {
+      const res = await ctx.invoke<{ ok: boolean; dataUrl?: string }>('studio_chibi_ref_image', [entryId]);
+      if (!ctx.signal.aborted && res?.ok && res.dataUrl) {
+        setChibiRefCache((prev) => ({ ...prev, [entryId]: res.dataUrl! }));
+      }
+    } catch {
+      // 忽略
+    }
+  }, [ctx]);
+
   useEffect(() => {
     if (!editing || editing.isNew || editing.category !== 'characters' || !editing.id || !data) return;
     const entry = data.byCategory.characters.find((e) => e.id === editing.id);
@@ -275,7 +301,50 @@ export function WardrobeView({ ctx, petDisplayName, refreshDashboard }: ModuleRu
     if (poses.length > 0) {
       void loadChibiForEntry(editing.id, poses);
     }
-  }, [editing, data, loadChibiForEntry]);
+    if (entry?.chibiRef && !chibiRefCache[editing.id]) {
+      void loadChibiRefForEntry(editing.id);
+    }
+  }, [editing, data, loadChibiForEntry, loadChibiRefForEntry, chibiRefCache]);
+
+  const handleSaveChibiRef = async (entryId: string, dataUrl: string) => {
+    setChibiRefBusy(true);
+    setError('');
+    try {
+      const res = await ctx.invoke<{
+        byCategory: Record<StudioLibraryCategory, StudioLibraryEntry[]>;
+        problems: string[];
+      }>('studio_chibi_ref_save', [{ id: entryId, dataUrl }]);
+      setData((prev) => (prev ? { ...prev, byCategory: res.byCategory, problems: res.problems } : prev));
+      setChibiRefCache((prev) => ({ ...prev, [entryId]: dataUrl }));
+      showToast('已保存常驻 Q 版三视图参考图');
+    } catch (err) {
+      setError(toErrorMessage(err));
+    } finally {
+      setChibiRefBusy(false);
+    }
+  };
+
+  const handleRemoveChibiRef = async (entryId: string) => {
+    setChibiRefBusy(true);
+    setError('');
+    try {
+      const res = await ctx.invoke<{
+        byCategory: Record<StudioLibraryCategory, StudioLibraryEntry[]>;
+        problems: string[];
+      }>('studio_chibi_ref_remove', [entryId]);
+      setData((prev) => (prev ? { ...prev, byCategory: res.byCategory, problems: res.problems } : prev));
+      setChibiRefCache((prev) => {
+        const next = { ...prev };
+        delete next[entryId];
+        return next;
+      });
+      showToast('已清除常驻 Q 版参考图');
+    } catch (err) {
+      setError(toErrorMessage(err));
+    } finally {
+      setChibiRefBusy(false);
+    }
+  };
 
   const handleSaveChibi = async (
     entryId: string,
@@ -453,9 +522,130 @@ export function WardrobeView({ ctx, petDisplayName, refreshDashboard }: ModuleRu
     }
   };
 
+  const handleSetActiveCharacter = async (entry: StudioLibraryEntry) => {
+    setSettingActiveCharId(entry.id);
+    setError('');
+    try {
+      const res = await ctx.invoke<{ wardrobe: WardrobeState }>('studio_wardrobe_set_active_character', [entry.id]);
+      setData((prev) => (prev ? { ...prev, wardrobe: res.wardrobe } : prev));
+      showToast(`已将「${entry.name}」设为当前主角色（小房间与试画工坊将默认跟随）`);
+      void refreshDashboard();
+    } catch (err) {
+      setError(toErrorMessage(err));
+    } finally {
+      setSettingActiveCharId('');
+    }
+  };
+
+  const handleStagePendingPreset = async (presetId: 'cat' | 'whale') => {
+    setChibiBusyPose('batch');
+    setError('');
+    try {
+      const next: Partial<Record<StudioChibiPose, { presetId: 'cat' | 'whale'; previewUrl: string }>> = {};
+      for (const pose of ['idle', 'sit', 'sleep'] as StudioChibiPose[]) {
+        const res = await ctx.invoke<{ ok: boolean; dataUrl?: string }>('room_preset_sprite', [presetId, pose]);
+        if (res?.ok && res.dataUrl) {
+          next[pose] = { presetId, previewUrl: res.dataUrl };
+        }
+      }
+      setPendingChibi((prev) => ({ ...prev, ...next }));
+      showToast(`已暂存${presetId === 'cat' ? '猫猫' : '小鲸鱼'} Q 版预设，保存人物卡后生效`);
+    } catch (err) {
+      setError(toErrorMessage(err));
+    } finally {
+      setChibiBusyPose('');
+    }
+  };
+
+  const handleAddCustomPose = async () => {
+    if (!editing || editing.category !== 'characters') return;
+    const label = newPoseLabel.trim();
+    if (!label) {
+      setError('请先填写自定义姿势名称（例如：打游戏、看书、泡咖啡）');
+      return;
+    }
+    const keywords = newPoseKeywords
+      .split(/[,，、;\s]+/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+    const promptHint = newPosePrompt.trim() || `${label}，可爱自然 Q 版动作`;
+    setError('');
+
+    if (editing.isNew) {
+      const slug = `pose-${Date.now().toString(36).slice(-5)}`;
+      setPendingCustomPoses((prev) => [...prev, { id: slug, label, promptHint, ...(keywords.length ? { keywords } : {}) }]);
+      setNewPoseLabel('');
+      setNewPoseKeywords('');
+      setNewPosePrompt('');
+      setNewPoseOpen(false);
+      showToast(`已暂存自定义姿势「${label}」，可先上传或 AI 现画，保存人物卡后生效`);
+      return;
+    }
+
+    setAddingPose(true);
+    try {
+      const res = await ctx.invoke<{
+        pose: StudioCustomChibiPose;
+        byCategory: Record<StudioLibraryCategory, StudioLibraryEntry[]>;
+        problems: string[];
+      }>('studio_chibi_pose_upsert', [{
+        id: editing.id,
+        label,
+        promptHint,
+        keywords,
+      }]);
+      setData((prev) => (prev ? { ...prev, byCategory: res.byCategory, problems: res.problems } : prev));
+      setNewPoseLabel('');
+      setNewPoseKeywords('');
+      setNewPosePrompt('');
+      setNewPoseOpen(false);
+      showToast(`已添加自定义姿势「${res.pose.label}」`);
+    } catch (err) {
+      setError(toErrorMessage(err));
+    } finally {
+      setAddingPose(false);
+    }
+  };
+
+  const handleDeleteCustomPose = async (poseId: string, label: string) => {
+    if (!editing) return;
+    if (editing.isNew) {
+      setPendingCustomPoses((prev) => prev.filter((p) => p.id !== poseId));
+      setPendingChibi((prev) => {
+        const next = { ...prev };
+        delete next[poseId];
+        return next;
+      });
+      return;
+    }
+    setChibiBusyPose(poseId);
+    setError('');
+    try {
+      const res = await ctx.invoke<{
+        byCategory: Record<StudioLibraryCategory, StudioLibraryEntry[]>;
+        problems: string[];
+      }>('studio_chibi_pose_remove', [editing.id, poseId]);
+      setData((prev) => (prev ? { ...prev, byCategory: res.byCategory, problems: res.problems } : prev));
+      setChibiCache((prev) => {
+        const next = { ...prev };
+        delete next[`${editing.id}:${poseId}`];
+        return next;
+      });
+      showToast(`已删除自定义姿势「${label}」`);
+    } catch (err) {
+      setError(toErrorMessage(err));
+    } finally {
+      setChibiBusyPose('');
+    }
+  };
+
   const openNew = () => {
     setEditing(emptyDraft(activeCat));
     setPendingUploads([]);
+    setPendingChibi({});
+    setPendingCustomPoses([]);
+    setPendingChibiRef('');
+    setNewPoseOpen(false);
     setLoraSectionOpen(false);
     setDefaultOutfitCustomMode(false);
     setCustomLoraArchRows({});
@@ -465,6 +655,10 @@ export function WardrobeView({ ctx, petDisplayName, refreshDashboard }: ModuleRu
   const openEdit = (entry: StudioLibraryEntry) => {
     setEditing(entryToDraft(entry));
     setPendingUploads([]);
+    setPendingChibi({});
+    setPendingCustomPoses([]);
+    setPendingChibiRef('');
+    setNewPoseOpen(false);
     setLoraSectionOpen(Object.keys(entry.loras).length > 0);
     setCustomLoraArchRows({});
     setCustomLoraFileRows({});
@@ -527,6 +721,65 @@ export function WardrobeView({ ctx, petDisplayName, refreshDashboard }: ModuleRu
           latestProblems = up.problems;
         }
         setPendingUploads([]);
+      }
+
+      // 新建人物卡若预选了常驻 Q 版三视图参考图，保存后一并落盘
+      if (latestEntry.category === 'characters' && pendingChibiRef) {
+        const savedRef = await ctx.invoke<{
+          entry: StudioLibraryEntry;
+          byCategory: Record<StudioLibraryCategory, StudioLibraryEntry[]>;
+          problems: string[];
+        }>('studio_chibi_ref_save', [{ id: latestEntry.id, dataUrl: pendingChibiRef }]);
+        latestEntry = savedRef.entry;
+        latestByCat = savedRef.byCategory;
+        latestProblems = savedRef.problems;
+        setChibiRefCache((prev) => ({ ...prev, [latestEntry.id]: pendingChibiRef }));
+        setPendingChibiRef('');
+      }
+
+      // 新建人物卡若添加了自定义 Q 版姿态，先写入姿态定义再落盘贴纸
+      if (latestEntry.category === 'characters' && pendingCustomPoses.length > 0) {
+        for (const p of pendingCustomPoses) {
+          const savedPose = await ctx.invoke<{
+            entry: StudioLibraryEntry;
+            byCategory: Record<StudioLibraryCategory, StudioLibraryEntry[]>;
+            problems: string[];
+          }>('studio_chibi_pose_upsert', [{
+            id: latestEntry.id,
+            poseId: p.id,
+            label: p.label,
+            promptHint: p.promptHint,
+            keywords: p.keywords,
+          }]);
+          latestEntry = savedPose.entry;
+          latestByCat = savedPose.byCategory;
+          latestProblems = savedPose.problems;
+        }
+        setPendingCustomPoses([]);
+      }
+
+      // 新建人物卡若预选了 Q 版贴纸，保存后自动落盘
+      if (latestEntry.category === 'characters' && Object.keys(pendingChibi).length > 0) {
+        for (const [pose, item] of Object.entries(pendingChibi) as Array<[
+          StudioChibiPose,
+          { dataUrl?: string; presetId?: 'cat' | 'whale'; previewUrl: string } | undefined,
+        ]>) {
+          if (!item) continue;
+          const savedChibi = await ctx.invoke<{
+            entry: StudioLibraryEntry;
+            byCategory: Record<StudioLibraryCategory, StudioLibraryEntry[]>;
+            problems: string[];
+          }>('studio_chibi_save', [{
+            id: latestEntry.id,
+            pose,
+            ...(item.presetId ? { presetId: item.presetId } : { dataUrl: item.dataUrl }),
+          }]);
+          latestEntry = savedChibi.entry;
+          latestByCat = savedChibi.byCategory;
+          latestProblems = savedChibi.problems;
+          setChibiCache((prev) => ({ ...prev, [`${latestEntry.id}:${pose}`]: item.previewUrl }));
+        }
+        setPendingChibi({});
       }
 
       setData((prev) => (prev ? { ...prev, byCategory: latestByCat, problems: latestProblems } : prev));
@@ -1313,9 +1566,12 @@ export function WardrobeView({ ctx, petDisplayName, refreshDashboard }: ModuleRu
             )}
           </div>
 
-          {/* 人物人设卡专属：2D 小房间透明底 Q 版小人贴纸槽 */}
-          {editing.category === 'characters' && !editing.isNew && editing.id && (() => {
-            const currentEntry = data?.byCategory.characters.find((e) => e.id === editing.id);
+          {/* 人物人设卡专属：2D 小房间透明底 Q 版小人贴纸槽（新建与编辑均可用） */}
+          {editing.category === 'characters' && (() => {
+            const currentEntry = !editing.isNew && editing.id
+              ? data?.byCategory.characters.find((e) => e.id === editing.id)
+              : undefined;
+            const imggenEnabled = dashboard?.builtins?.imggen === true;
             return (
               <div
                 className="cw-stack-sm"
@@ -1329,7 +1585,7 @@ export function WardrobeView({ ctx, petDisplayName, refreshDashboard }: ModuleRu
               >
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
                   <span style={{ fontSize: 12, fontWeight: 600, color: 'var(--cw-ink-2)' }}>
-                    2D 小房间 · 透明底 Q 版小人贴纸（按日程自动切换姿态）
+                    2D 小房间 · 透明底 Q 版小人贴纸（按日程自动切换姿态{editing.isNew ? ' · 保存人物卡后一并写入' : ''}）
                   </span>
                   <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
                     <button
@@ -1337,8 +1593,12 @@ export function WardrobeView({ ctx, petDisplayName, refreshDashboard }: ModuleRu
                       className="cw-btn is-ghost is-sm"
                       disabled={Boolean(chibiBusyPose)}
                       onClick={async () => {
-                        for (const p of ['idle', 'sit', 'sleep'] as StudioChibiPose[]) {
-                          await handleSaveChibi(editing.id, p, { presetId: 'cat' });
+                        if (editing.isNew) {
+                          await handleStagePendingPreset('cat');
+                        } else {
+                          for (const p of ['idle', 'sit', 'sleep'] as StudioChibiPose[]) {
+                            await handleSaveChibi(editing.id, p, { presetId: 'cat' });
+                          }
                         }
                       }}
                     >
@@ -1349,8 +1609,12 @@ export function WardrobeView({ ctx, petDisplayName, refreshDashboard }: ModuleRu
                       className="cw-btn is-ghost is-sm"
                       disabled={Boolean(chibiBusyPose)}
                       onClick={async () => {
-                        for (const p of ['idle', 'sit', 'sleep'] as StudioChibiPose[]) {
-                          await handleSaveChibi(editing.id, p, { presetId: 'whale' });
+                        if (editing.isNew) {
+                          await handleStagePendingPreset('whale');
+                        } else {
+                          for (const p of ['idle', 'sit', 'sleep'] as StudioChibiPose[]) {
+                            await handleSaveChibi(editing.id, p, { presetId: 'whale' });
+                          }
                         }
                       }}
                     >
@@ -1358,102 +1622,350 @@ export function WardrobeView({ ctx, petDisplayName, refreshDashboard }: ModuleRu
                     </button>
                   </div>
                 </div>
-                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(150px, 1fr))', gap: 8 }}>
-                  {CHIBI_POSE_META.map((meta) => {
-                    const hasSprite = Boolean(currentEntry?.chibiSprites?.[meta.id]);
-                    const thumb = chibiCache[`${editing.id}:${meta.id}`] || '';
-                    const busy = chibiBusyPose === meta.id;
-                    return (
-                      <div
-                        key={meta.id}
-                        style={{
-                          padding: 8,
-                          borderRadius: 8,
-                          border: '1px solid var(--cw-border)',
-                          background: 'var(--cw-surface)',
-                          display: 'flex',
-                          flexDirection: 'column',
-                          gap: 6,
-                        }}
-                      >
-                        <div style={{ fontSize: 11.5, fontWeight: 600 }}>{meta.label}</div>
+                {!imggenEnabled && (
+                  <div className="cw-time">
+                    提示：如需使用「AI 现画」直接生成贴纸，请先在「配置 → 内置能力」开启「内置生图工坊」（本地上传与套用预设不受影响）。
+                  </div>
+                )}
+
+                {/* 常驻 Q 版三视图 / 基准参考图（独立于常规人物立绘，AI 现画 Q 版时默认优先带入） */}
+                {(() => {
+                  const refThumb = editing.isNew ? pendingChibiRef : (chibiRefCache[editing.id] || '');
+                  const hasRef = editing.isNew ? Boolean(pendingChibiRef) : Boolean(currentEntry?.chibiRef);
+                  return (
+                    <div
+                      style={{
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'space-between',
+                        gap: 10,
+                        flexWrap: 'wrap',
+                        padding: '8px 10px',
+                        borderRadius: 8,
+                        border: '1px dashed var(--cw-border)',
+                        background: 'var(--cw-surface)',
+                      }}
+                    >
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 10, minWidth: 0 }}>
                         <div
                           style={{
-                            height: 92,
+                            width: 56,
+                            height: 56,
                             borderRadius: 6,
+                            border: '1px solid var(--cw-border)',
+                            background: 'var(--cw-surface-muted)',
                             display: 'flex',
                             alignItems: 'center',
                             justifyContent: 'center',
-                            backgroundImage:
-                              'linear-gradient(45deg, #eceef2 25%, transparent 25%), linear-gradient(-45deg, #eceef2 25%, transparent 25%), linear-gradient(45deg, transparent 75%, #eceef2 75%), linear-gradient(-45deg, transparent 75%, #eceef2 75%)',
-                            backgroundSize: '12px 12px',
-                            backgroundPosition: '0 0, 0 6px, 6px -6px, -6px 0px',
-                            backgroundColor: '#fff',
                             overflow: 'hidden',
-                            cursor: thumb ? 'pointer' : 'default',
+                            flexShrink: 0,
+                            cursor: refThumb ? 'pointer' : 'default',
                           }}
-                          onClick={() => thumb && setLightboxUrl(thumb)}
+                          onClick={() => refThumb && setLightboxUrl(refThumb)}
+                          title={refThumb ? '点击放大查看 Q 版参考图' : ''}
                         >
-                          {thumb ? (
-                            <img src={thumb} alt={meta.label} style={{ maxHeight: 88, maxWidth: '100%', objectFit: 'contain' }} />
+                          {refThumb ? (
+                            <img src={refThumb} alt="Q版三视图参考" style={{ width: '100%', height: '100%', objectFit: 'cover' }} />
                           ) : (
-                            <span className="cw-time">{hasSprite ? '加载中…' : '未配置'}</span>
+                            <ImageIcon size={16} style={{ color: 'var(--cw-ink-3)' }} />
                           )}
                         </div>
-                        <div style={{ display: 'flex', gap: 4, flexWrap: 'wrap' }}>
-                          <label className="cw-btn is-ghost is-sm" style={{ cursor: 'pointer', flex: 1, justifyContent: 'center' }}>
-                            <Upload size={11} /> 上传
-                            <input
-                              type="file"
-                              accept="image/png,image/webp,image/jpeg"
-                              style={{ display: 'none' }}
-                              disabled={busy}
-                              onChange={(e) => {
-                                const f = e.target.files?.[0];
-                                e.target.value = '';
-                                if (!f) return;
-                                const reader = new FileReader();
-                                reader.onload = () => {
-                                  if (typeof reader.result === 'string') {
-                                    void handleSaveChibi(editing.id, meta.id, { dataUrl: reader.result });
-                                  }
-                                };
-                                reader.readAsDataURL(f);
-                              }}
-                            />
-                          </label>
-                          <button
-                            type="button"
-                            className="cw-btn is-sm"
-                            disabled={busy}
-                            style={{ flex: 1, justifyContent: 'center' }}
-                            title="复用生图工坊档案现场生成并自动抠底"
-                            onClick={() => setAiChibiModal({
-                              entryId: editing.id,
-                              characterName: editing.name || currentEntry?.name || '',
-                              pose: meta.id,
-                              poseLabel: meta.label,
-                              promptHint: meta.promptHint,
-                            })}
-                          >
-                            <Sparkles size={11} /> AI 现画
-                          </button>
-                          {hasSprite && (
-                            <button
-                              type="button"
-                              className="cw-btn is-danger is-sm"
-                              disabled={busy}
-                              title="移除该姿态贴纸"
-                              onClick={() => void handleRemoveChibi(editing.id, meta.id)}
-                            >
-                              <Trash2 size={11} />
-                            </button>
-                          )}
+                        <div style={{ fontSize: 12, lineHeight: 1.5 }}>
+                          <div style={{ fontWeight: 600, color: 'var(--cw-ink)' }}>
+                            常驻 Q 版三视图 / 基准参考图（可选）
+                          </div>
+                          <div className="cw-time">
+                            独立存放，不混入常规立绘；点下方「AI 现画」画新姿态时默认优先带入此图，头身比与画风更稳。
+                          </div>
                         </div>
                       </div>
-                    );
-                  })}
-                </div>
+                      <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                        <label className="cw-btn is-sm is-ghost" style={{ cursor: chibiRefBusy ? 'wait' : 'pointer' }}>
+                          <Upload size={12} /> {hasRef ? '替换三视图' : '上传 Q 版参考图'}
+                          <input
+                            type="file"
+                            accept="image/png,image/webp,image/jpeg"
+                            disabled={chibiRefBusy}
+                            style={{ display: 'none' }}
+                            onChange={(e) => {
+                              const f = e.target.files?.[0];
+                              e.target.value = '';
+                              if (!f) return;
+                              const reader = new FileReader();
+                              reader.onload = () => {
+                                if (typeof reader.result === 'string') {
+                                  const url = reader.result;
+                                  if (editing.isNew) {
+                                    setPendingChibiRef(url);
+                                    showToast('已暂存常驻 Q 版参考图，保存人物卡后生效');
+                                  } else {
+                                    void handleSaveChibiRef(editing.id, url);
+                                  }
+                                }
+                              };
+                              reader.readAsDataURL(f);
+                            }}
+                          />
+                        </label>
+                        {hasRef && (
+                          <button
+                            type="button"
+                            className="cw-btn is-danger is-sm"
+                            disabled={chibiRefBusy}
+                            onClick={() => {
+                              if (editing.isNew) {
+                                setPendingChibiRef('');
+                              } else {
+                                void handleRemoveChibiRef(editing.id);
+                              }
+                            }}
+                          >
+                            <Trash2 size={11} /> 清除
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })()}
+                {(() => {
+                  const customList = editing.isNew
+                    ? pendingCustomPoses
+                    : (currentEntry?.customChibiPoses ?? []);
+                  const allPoseCards: Array<{
+                    id: StudioChibiPose;
+                    label: string;
+                    promptHint: string;
+                    builtin: boolean;
+                    keywords?: string[];
+                  }> = [
+                    ...CHIBI_POSE_META.map((m) => ({ ...m, builtin: true })),
+                    ...customList.map((p) => ({
+                      id: p.id,
+                      label: p.label,
+                      promptHint: p.promptHint || `${p.label}，自然可爱的 Q 版动作`,
+                      builtin: false,
+                      keywords: p.keywords,
+                    })),
+                  ];
+                  return (
+                    <>
+                      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(150px, 1fr))', gap: 8 }}>
+                        {allPoseCards.map((meta) => {
+                          const staged = editing.isNew ? pendingChibi[meta.id] : undefined;
+                          const hasSprite = editing.isNew
+                            ? Boolean(staged)
+                            : Boolean(currentEntry?.chibiSprites?.[meta.id]);
+                          const thumb = editing.isNew
+                            ? (staged?.previewUrl || '')
+                            : (chibiCache[`${editing.id}:${meta.id}`] || '');
+                          const busy = chibiBusyPose === meta.id || chibiBusyPose === 'batch';
+                          return (
+                            <div
+                              key={meta.id}
+                              style={{
+                                padding: 8,
+                                borderRadius: 8,
+                                border: '1px solid var(--cw-border)',
+                                background: 'var(--cw-surface)',
+                                display: 'flex',
+                                flexDirection: 'column',
+                                gap: 6,
+                              }}
+                            >
+                              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 4 }}>
+                                <span style={{ fontSize: 11.5, fontWeight: 600 }}>
+                                  {meta.label}
+                                  {!meta.builtin && <span className="cw-time" style={{ marginLeft: 4 }}>自定义</span>}
+                                </span>
+                                {!meta.builtin && (
+                                  <button
+                                    type="button"
+                                    className="cw-link-btn"
+                                    title="删除此自定义姿势（含贴纸）"
+                                    disabled={busy}
+                                    onClick={() => void handleDeleteCustomPose(meta.id, meta.label)}
+                                  >
+                                    <X size={12} />
+                                  </button>
+                                )}
+                              </div>
+                              {!meta.builtin && meta.keywords && meta.keywords.length > 0 && (
+                                <div className="cw-time" style={{ fontSize: 10.5 }}>
+                                  日程词：{meta.keywords.join('、')}
+                                </div>
+                              )}
+                              <div
+                                style={{
+                                  height: 92,
+                                  borderRadius: 6,
+                                  display: 'flex',
+                                  alignItems: 'center',
+                                  justifyContent: 'center',
+                                  backgroundImage:
+                                    'linear-gradient(45deg, #eceef2 25%, transparent 25%), linear-gradient(-45deg, #eceef2 25%, transparent 25%), linear-gradient(45deg, transparent 75%, #eceef2 75%), linear-gradient(-45deg, transparent 75%, #eceef2 75%)',
+                                  backgroundSize: '12px 12px',
+                                  backgroundPosition: '0 0, 0 6px, 6px -6px, -6px 0px',
+                                  backgroundColor: '#fff',
+                                  overflow: 'hidden',
+                                  cursor: thumb ? 'pointer' : 'default',
+                                }}
+                                onClick={() => thumb && setLightboxUrl(thumb)}
+                              >
+                                {thumb ? (
+                                  <img src={thumb} alt={meta.label} style={{ maxHeight: 88, maxWidth: '100%', objectFit: 'contain' }} />
+                                ) : (
+                                  <span className="cw-time">{hasSprite ? '加载中…' : '未配置'}</span>
+                                )}
+                              </div>
+                              <div style={{ display: 'flex', gap: 4, flexWrap: 'wrap' }}>
+                                <label className="cw-btn is-ghost is-sm" style={{ cursor: 'pointer', flex: 1, justifyContent: 'center' }}>
+                                  <Upload size={11} /> 上传
+                                  <input
+                                    type="file"
+                                    accept="image/png,image/webp,image/jpeg"
+                                    style={{ display: 'none' }}
+                                    disabled={busy}
+                                    onChange={(e) => {
+                                      const f = e.target.files?.[0];
+                                      e.target.value = '';
+                                      if (!f) return;
+                                      const reader = new FileReader();
+                                      reader.onload = () => {
+                                        if (typeof reader.result === 'string') {
+                                          const url = reader.result;
+                                          if (editing.isNew) {
+                                            setPendingChibi((prev) => ({ ...prev, [meta.id]: { dataUrl: url, previewUrl: url } }));
+                                          } else {
+                                            void handleSaveChibi(editing.id, meta.id, { dataUrl: url });
+                                          }
+                                        }
+                                      };
+                                      reader.readAsDataURL(f);
+                                    }}
+                                  />
+                                </label>
+                                <button
+                                  type="button"
+                                  className="cw-btn is-sm"
+                                  disabled={busy || !imggenEnabled}
+                                  style={{ flex: 1, justifyContent: 'center' }}
+                                  title={imggenEnabled ? '复用生图工坊档案现场生成并自动抠底' : '需先在「配置 → 内置能力」开启内置生图工坊'}
+                                  onClick={() => setAiChibiModal({
+                                    entryId: editing.id,
+                                    isNew: editing.isNew,
+                                    characterName: editing.name || currentEntry?.name || '',
+                                    pose: meta.id,
+                                    poseLabel: meta.label,
+                                    promptHint: meta.promptHint,
+                                  })}
+                                >
+                                  <Sparkles size={11} /> AI 现画
+                                </button>
+                                {hasSprite && (
+                                  <button
+                                    type="button"
+                                    className="cw-btn is-danger is-sm"
+                                    disabled={busy}
+                                    title="移除该姿态贴纸"
+                                    onClick={() => {
+                                      if (editing.isNew) {
+                                        setPendingChibi((prev) => {
+                                          const next = { ...prev };
+                                          delete next[meta.id];
+                                          return next;
+                                        });
+                                      } else {
+                                        void handleRemoveChibi(editing.id, meta.id);
+                                      }
+                                    }}
+                                  >
+                                    <Trash2 size={11} />
+                                  </button>
+                                )}
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+
+                      {/* 新增自定义 Q 版姿势区 */}
+                      <div style={{ display: 'flex', flexDirection: 'column', gap: 6, paddingTop: 2 }}>
+                        {!newPoseOpen ? (
+                          <div>
+                            <button
+                              type="button"
+                              className="cw-btn is-ghost is-sm"
+                              onClick={() => setNewPoseOpen(true)}
+                            >
+                              <Plus size={12} /> 新增自定义 Q 版姿势（如打游戏、泡咖啡、看书，支持联动日程）
+                            </button>
+                          </div>
+                        ) : (
+                          <div
+                            className="cw-stack-sm"
+                            style={{
+                              gap: 8,
+                              padding: 10,
+                              borderRadius: 8,
+                              border: '1px solid var(--cw-border)',
+                              background: 'var(--cw-surface)',
+                            }}
+                          >
+                            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(160px, 1fr))', gap: 8 }}>
+                              <label className="cw-field">
+                                <span>姿势名称（必填）</span>
+                                <input
+                                  type="text"
+                                  className="cw-input"
+                                  placeholder="如：打游戏 / 喝奶茶 / 看书"
+                                  value={newPoseLabel}
+                                  onChange={(e) => setNewPoseLabel(e.target.value)}
+                                />
+                              </label>
+                              <label className="cw-field">
+                                <span>日程联动关键词（逗号分隔，可选）</span>
+                                <input
+                                  type="text"
+                                  className="cw-input"
+                                  placeholder="如：游戏,开黑,手柄"
+                                  value={newPoseKeywords}
+                                  onChange={(e) => setNewPoseKeywords(e.target.value)}
+                                />
+                              </label>
+                            </div>
+                            <label className="cw-field">
+                              <span>AI 现画动作提示（可选）</span>
+                              <input
+                                type="text"
+                                className="cw-input"
+                                placeholder="留空自动按名称生成，例如：双手握着掌机专注微笑"
+                                value={newPosePrompt}
+                                onChange={(e) => setNewPosePrompt(e.target.value)}
+                              />
+                            </label>
+                            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 6 }}>
+                              <button
+                                type="button"
+                                className="cw-btn is-ghost is-sm"
+                                onClick={() => setNewPoseOpen(false)}
+                              >
+                                取消
+                              </button>
+                              <button
+                                type="button"
+                                className="cw-btn is-primary is-sm"
+                                disabled={addingPose || !newPoseLabel.trim()}
+                                onClick={() => void handleAddCustomPose()}
+                              >
+                                <Plus size={12} /> {addingPose ? '添加中…' : '添加姿势'}
+                              </button>
+                            </div>
+                          </div>
+                        )}
+                      </div>
+                    </>
+                  );
+                })()}
               </div>
             );
           })()}
@@ -1713,8 +2225,14 @@ export function WardrobeView({ ctx, petDisplayName, refreshDashboard }: ModuleRu
             const isWearing = entry.category === 'outfits'
               && Boolean(data?.wardrobe.currentOutfit)
               && (data?.wardrobe.currentOutfitId === entry.id || data?.wardrobe.currentOutfit === entry.name);
+            const charList = data?.byCategory.characters ?? [];
+            const isPrimaryChar = entry.category === 'characters'
+              && (data?.wardrobe.activeCharacterId
+                ? data.wardrobe.activeCharacterId === entry.id
+                : charList.length === 1);
+            const chibiCount = Object.keys(entry.chibiSprites ?? {}).length;
             return (
-              <article key={`${entry.category}:${entry.id}`} className={`cw-studio-card${isWearing ? ' is-wearing' : ''}`}>
+              <article key={`${entry.category}:${entry.id}`} className={`cw-studio-card${isWearing || isPrimaryChar ? ' is-wearing' : ''}`}>
                 <div
                   className="cw-studio-thumb"
                   onClick={() => {
@@ -1724,6 +2242,7 @@ export function WardrobeView({ ctx, petDisplayName, refreshDashboard }: ModuleRu
                 >
                   {thumbUrl ? <img src={thumbUrl} alt={entry.name} /> : <ImageIcon size={28} />}
                   {isWearing && <span className="cw-studio-wearing-badge">穿着中</span>}
+                  {isPrimaryChar && <span className="cw-studio-wearing-badge">★ 主角色</span>}
                   {entry.images.length > 0 && <span className="cw-studio-img-count">{entry.images.length} 张图</span>}
                 </div>
                 <div className="cw-studio-card-body">
@@ -1731,9 +2250,14 @@ export function WardrobeView({ ctx, petDisplayName, refreshDashboard }: ModuleRu
                     <b style={{ fontSize: 14, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                       {entry.name}
                     </b>
-                    {Object.keys(entry.loras).length > 0 && (
-                      <span className="cw-tag" title="已绑定本地 ComfyUI LoRA">LoRA {Object.keys(entry.loras).length}</span>
-                    )}
+                    <div style={{ display: 'flex', gap: 4, flexShrink: 0 }}>
+                      {chibiCount > 0 && (
+                        <span className="cw-tag" title="已配置 2D 小房间 Q 版透明贴纸">Q版 {chibiCount}</span>
+                      )}
+                      {Object.keys(entry.loras).length > 0 && (
+                        <span className="cw-tag" title="已绑定本地 ComfyUI LoRA">LoRA {Object.keys(entry.loras).length}</span>
+                      )}
+                    </div>
                   </div>
                   {(entry.seasons.length > 0 || entry.occasions.length > 0 || entry.aliases.length > 0) && (
                     <div style={{ display: 'flex', gap: 4, flexWrap: 'wrap' }}>
@@ -1772,6 +2296,16 @@ export function WardrobeView({ ctx, petDisplayName, refreshDashboard }: ModuleRu
                       >
                         {isWearing ? '正在穿着' : '换上这套'}
                       </button>
+                    ) : entry.category === 'characters' ? (
+                      <button
+                        type="button"
+                        className={`cw-btn is-sm ${isPrimaryChar ? 'is-ghost' : 'is-primary'}`}
+                        disabled={settingActiveCharId === entry.id || isPrimaryChar}
+                        onClick={() => void handleSetActiveCharacter(entry)}
+                        title="设为默认主角色后，2D 小房间与试画工坊将自动默认跟随此人设卡"
+                      >
+                        <Star size={11} /> {isPrimaryChar ? '当前主角色' : '设为主角色'}
+                      </button>
                     ) : (
                       <span className="cw-time">{entry.defaultOutfit ? `默认：${entry.defaultOutfit}` : ''}</span>
                     )}
@@ -1805,7 +2339,14 @@ export function WardrobeView({ ctx, petDisplayName, refreshDashboard }: ModuleRu
           ctx={ctx}
           title={`为「${aiChibiModal.characterName || '角色'}」现画 Q 版贴纸（${aiChibiModal.poseLabel}）`}
           mode="sticker"
-          defaultCharacterName={aiChibiModal.characterName}
+          galleryCategory="chibi"
+          defaultCharacterName={aiChibiModal.isNew ? undefined : aiChibiModal.characterName}
+          defaultChibiRefDataUrl={
+            aiChibiModal.isNew
+              ? (pendingChibiRef || undefined)
+              : (chibiRefCache[aiChibiModal.entryId] || undefined)
+          }
+          defaultChibiRefLabel={aiChibiModal.characterName ? `${aiChibiModal.characterName} · Q版三视图` : 'Q版三视图'}
           defaultSize="1024x1024"
           defaultPrompt={[
             `单人完整全身 Q 版二头身萌系贴纸立绘，严格还原角色外貌与服装特征，姿态：${aiChibiModal.promptHint}。`,
@@ -1813,7 +2354,15 @@ export function WardrobeView({ ctx, petDisplayName, refreshDashboard }: ModuleRu
           ].join('\n')}
           onCancel={() => setAiChibiModal(null)}
           onConfirm={async (dataUrl) => {
-            await handleSaveChibi(aiChibiModal.entryId, aiChibiModal.pose, { dataUrl });
+            if (aiChibiModal.isNew) {
+              setPendingChibi((prev) => ({
+                ...prev,
+                [aiChibiModal.pose]: { dataUrl, previewUrl: dataUrl },
+              }));
+              showToast(`已暂存 AI 生成的「${aiChibiModal.poseLabel}」贴纸，点击保存人物卡生效`);
+            } else {
+              await handleSaveChibi(aiChibiModal.entryId, aiChibiModal.pose, { dataUrl });
+            }
             setAiChibiModal(null);
           }}
         />

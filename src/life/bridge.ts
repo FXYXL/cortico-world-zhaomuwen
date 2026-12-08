@@ -1726,7 +1726,7 @@ export class LifeService {
         liveWeather: this.host.state().weather,
         statutoryDays: getStatutoryYearDays(this.host.dataDir, year),
         milestones: readMilestones(this.host.dataDir),
-        gallery: readGalleryRecords(this.host.dataDir),
+        gallery: readGalleryRecords(this.host.dataDir).filter((r) => !r.category || r.category === 'photo'),
       });
     }
 
@@ -1745,7 +1745,7 @@ export class LifeService {
         liveWeather: this.host.state().weather,
         statutoryDays: getStatutoryYearDays(this.host.dataDir, year),
         milestones: readMilestones(this.host.dataDir),
-        gallery: readGalleryRecords(this.host.dataDir),
+        gallery: readGalleryRecords(this.host.dataDir).filter((r) => !r.category || r.category === 'photo'),
       });
     }
 

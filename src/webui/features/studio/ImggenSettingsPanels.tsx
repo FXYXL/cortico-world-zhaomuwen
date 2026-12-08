@@ -907,9 +907,20 @@ export function ImggenDeliveryTab({
         </div>
       </section>
 
-      {/* 本地 ComfyUI 队列与显存策略 */}
+      {/* 异步出图、本地 ComfyUI 队列与显存策略 */}
       <section className="cw-card cw-stack-sm" style={{ gap: 8 }}>
-        <h3 className="cw-card-title" style={{ marginBottom: 2 }}>本地 ComfyUI 队列与显存策略</h3>
+        <h3 className="cw-card-title" style={{ marginBottom: 2 }}>异步出图、本地队列与显存策略</h3>
+        <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 12.5, cursor: 'pointer' }}>
+          <input
+            type="checkbox"
+            checked={draft.cloudAsyncTool !== false}
+            onChange={(e) => {
+              setDraft((prev) => ({ ...prev, cloudAsyncTool: e.target.checked }));
+              setDirty(true);
+            }}
+          />
+          <span>{petName}调用云端生图时默认后台异步执行（秒返不阻塞聊天，成图或上游报错后均会通过事件主动通知她；关闭则同步等待）</span>
+        </label>
         <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 12.5, cursor: 'pointer' }}>
           <input
             type="checkbox"

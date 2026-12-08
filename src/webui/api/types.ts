@@ -720,6 +720,13 @@ export interface StudioLoraBinding {
   trigger?: string;
 }
 
+export interface StudioCustomChibiPose {
+  id: string;
+  label: string;
+  promptHint?: string;
+  keywords?: string[];
+}
+
 export interface StudioLibraryEntry {
   id: string;
   category: StudioLibraryCategory;
@@ -736,7 +743,9 @@ export interface StudioLibraryEntry {
   loras: Record<string, StudioLoraBinding>;
   cover: string;
   images: string[];
-  chibiSprites?: Partial<Record<StudioChibiPose, string>>;
+  chibiSprites?: Record<string, string>;
+  customChibiPoses?: StudioCustomChibiPose[];
+  chibiRef?: string;
   loose: boolean;
   updatedAt: number;
 }
@@ -751,6 +760,7 @@ export interface WardrobeHistoryItem {
 export interface WardrobeState {
   currentOutfit: string;
   currentOutfitId?: string;
+  activeCharacterId?: string;
   situation?: string;
   note?: string;
   changedAt: number;
@@ -921,6 +931,7 @@ export interface StudioImggenSettings {
   compressRefMaxEdge: number;
   galleryDir: string;
   comfyAsyncTool: boolean;
+  cloudAsyncTool: boolean;
   comfyFreeBeforeArchSwitch: boolean;
   comfyRestartOnArchSwitch: boolean;
   comfyLaunchCommand: string;
@@ -940,6 +951,8 @@ export interface StudioPresetItem {
 }
 
 export type StudioPresets = Record<PresetGroup, StudioPresetItem[]>;
+
+export type StudioGalleryCategory = 'photo' | 'chibi' | 'room_object' | 'room_bg';
 
 export interface StudioGalleryRecord {
   id: string;
@@ -969,6 +982,7 @@ export interface StudioGalleryRecord {
   loras?: string[];
   denoise?: number;
   source: 'tool' | 'panel';
+  category?: StudioGalleryCategory;
 }
 
 export interface StudioImggenOverviewPayload {
@@ -979,6 +993,7 @@ export interface StudioImggenOverviewPayload {
   presets: StudioPresets;
   gallery: StudioGalleryRecord[];
   currentOutfit: string;
+  activeCharacterId?: string;
   defaultGalleryDir?: string;
   comfyWorkflows?: StudioComfyWorkflowMeta[];
   comfyQueue?: ComfyQueueSnapshot;
@@ -1047,16 +1062,28 @@ export interface MemoryHealthReport {
   lowValueFragments: LowValueFragmentIssue[];
 }
 
-export type StudioChibiPose = 'idle' | 'sit' | 'sleep' | 'wave';
+export type StudioChibiPose = string;
 
 export type RoomTheme = 'cream' | 'starlight' | 'sea';
 export type RoomTimePhase = 'morning' | 'day' | 'dusk' | 'night';
 export type RoomWeatherKind = 'clear' | 'cloudy' | 'rain' | 'snow';
-export type RoomSpot = 'desk' | 'bed' | 'sofa' | 'window' | 'away';
+export type RoomSpot = string;
 export type RoomLampMode = 'auto' | 'on' | 'off';
 export type RoomPresetCharacter = 'cat' | 'whale';
 export type RoomBuiltinObjectKey = 'frame' | 'desk_journal' | 'wardrobe_rack' | 'note_board' | 'lamp' | 'window';
 export type RoomBadgeSource = 'none' | 'journal' | 'outfit' | 'todos' | 'weather' | 'note';
+
+export interface RoomSpotConfig {
+  id: RoomSpot;
+  label: string;
+  builtin?: boolean;
+  isAway?: boolean;
+  x: number;
+  y: number;
+  scale: number;
+  defaultPose: StudioChibiPose;
+  keywords: string[];
+}
 
 export type RoomAction =
   | { type: 'navigate'; target: string; subTab?: string }
@@ -1109,6 +1136,7 @@ export interface RoomState {
   frameGalleryId?: string;
   notes: RoomNote[];
   objects: RoomObject[];
+  spots: RoomSpotConfig[];
   updatedAt: number;
 }
 
@@ -1126,6 +1154,11 @@ export interface RoomSnapshot {
   };
   presence: {
     spot: RoomSpot;
+    spotLabel: string;
+    isAway: boolean;
+    x: number;
+    y: number;
+    scale: number;
     pose: StudioChibiPose;
     statusText: string;
     activity: string;
@@ -1159,7 +1192,16 @@ export interface RoomSnapshot {
     id: string;
     name: string;
     poses: StudioChibiPose[];
+    customPoses?: Array<{ id: string; label: string; keywords?: string[] }>;
   }>;
+  activeCharacterPoses: Array<{
+    id: StudioChibiPose;
+    label: string;
+    hasSprite: boolean;
+    builtin: boolean;
+    keywords?: string[];
+  }>;
+  activeCharacterId?: string;
 }
 
 export interface RoomNowPreview {
@@ -1169,6 +1211,11 @@ export interface RoomNowPreview {
   weatherText: string;
   lampOn: boolean;
   spot: RoomSpot;
+  spotLabel?: string;
+  isAway?: boolean;
+  spotX?: number;
+  spotY?: number;
+  spotScale?: number;
   pose: StudioChibiPose;
   statusText: string;
   awayNote?: string;
@@ -1176,4 +1223,15 @@ export interface RoomNowPreview {
   latestNoteBy?: 'owner' | 'companion';
   spriteDataUrl?: string;
   frameDataUrl?: string;
+  backgroundDataUrl?: string;
+  props?: Array<{
+    id: string;
+    label: string;
+    x: number;
+    y: number;
+    scale: number;
+    zIndex: number;
+    builtinRef?: string;
+    imageDataUrl?: string;
+  }>;
 }

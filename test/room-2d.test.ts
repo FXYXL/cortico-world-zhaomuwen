@@ -4,11 +4,12 @@
  * 自定义交互物件落盘、以及 companion_room 工具全部动作。
  */
 import assert from 'node:assert/strict';
+import { createServer } from 'node:http';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import { buildRoomSnapshot, handleRoomTool, inferRoomPresence } from '../src/room/service.ts';
+import { buildRoomNowPreview, buildRoomSnapshot, handleRoomTool, inferRoomPresence } from '../src/room/service.ts';
 import {
   addRoomNote,
   defaultRoomState,
@@ -17,14 +18,21 @@ import {
   saveRoomAsset,
   writeRoomState,
 } from '../src/room/store.ts';
-import { saveGalleryImage } from '../src/studio/imggen-store.ts';
+import { executeStudioDraw, handleImggenTool, previewStudioDrawPrompt } from '../src/studio/imggen-service.ts';
+import { readImggenSettings, saveGalleryImage, saveProfileApiKey, writeImggenSettings } from '../src/studio/imggen-store.ts';
 import {
   readStudioChibiDataUrl,
+  readStudioChibiRefDataUrl,
+  removeStudioChibiRef,
   removeStudioChibiSprite,
+  removeStudioCustomChibiPose,
+  saveStudioChibiRef,
   saveStudioChibiSprite,
   scanStudioLibrary,
+  upsertStudioCustomChibiPose,
   upsertStudioEntry,
 } from '../src/studio/library.ts';
+import { readWardrobeState, setActiveCharacter, wearOutfit } from '../src/studio/wardrobe.ts';
 
 const TINY_PNG = Buffer.from(
   'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+X2dIAAAAASUVORK5CYII=',
@@ -206,6 +214,367 @@ test('companion_room 工具支持 look / move / note / lamp / frame 全部动作
     assert.ok(lookRes.includes('落地窗边'));
     assert.ok(lookRes.includes('今天心情超好'));
     assert.ok(lookRes.includes('暖灯开着'));
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('衣柜主角色设定在换装后保持不丢，且小房间自动跟随主角色并格式化当前时间', () => {
+  const dir = makeTempDir('cw-room-active-char-');
+  try {
+    const cat = upsertStudioEntry(dir, { category: 'characters', name: '猫猫' });
+    const whale = upsertStudioEntry(dir, { category: 'characters', name: '小鲸鱼' });
+    saveStudioChibiSprite(dir, cat.id, 'idle', { dataUrl: TINY_PNG_DATA_URL });
+    saveStudioChibiSprite(dir, whale.id, 'idle', { dataUrl: TINY_PNG_DATA_URL });
+
+    // 设定当前主角色为小鲸鱼
+    const afterSet = setActiveCharacter(dir, whale.id);
+    assert.equal(afterSet.activeCharacterId, whale.id);
+
+    // 换装后主角色不应被覆盖
+    wearOutfit(dir, { outfit: '海盐水手服', by: 'owner' });
+    assert.equal(readWardrobeState(dir).activeCharacterId, whale.id);
+
+    // 小房间 characterId 留空时应自动跟随主角色，同时时间正确格式化为 HH:MM
+    const snap = buildRoomSnapshot({
+      dataDir: dir,
+      tz: 'Asia/Shanghai',
+      now: new Date('2026-12-08T13:30:00Z'),
+      sleeping: false,
+      activity: '看窗外',
+      location: '房间里',
+      weather: null,
+      journal: [],
+      openTodosCount: 0,
+      openPromisesCount: 0,
+    });
+    assert.equal(snap.activeCharacterId, whale.id);
+    assert.equal(snap.sprite.source, 'library');
+    assert.ok(snap.sprite.label.includes('小鲸鱼'));
+    assert.ok(snap.sprite.dataUrl.startsWith('data:image/png;base64,'));
+    assert.equal(snap.env.time, '21:30');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('人物人设卡支持保存、读取与删除常驻 Q 版三视图参考图，且不混入常规立绘或姿态贴纸', () => {
+  const dir = makeTempDir('cw-chibi-ref-');
+  try {
+    const entry = upsertStudioEntry(dir, { category: 'characters', name: '三视图测试角色' });
+    const saved = saveStudioChibiRef(dir, entry.id, { dataUrl: TINY_PNG_DATA_URL });
+    assert.equal(saved.filename, 'ref.png');
+    assert.equal(saved.entry.chibiRef, 'ref.png');
+    assert.equal(saved.entry.images.length, 0);
+    assert.equal(saved.entry.chibiSprites, undefined);
+
+    const read = readStudioChibiRefDataUrl(dir, entry.id);
+    assert.equal(read.ok, true);
+    if (read.ok) {
+      assert.equal(read.filename, 'ref.png');
+      assert.ok(read.dataUrl.startsWith('data:image/png;base64,'));
+    }
+
+    const removed = removeStudioChibiRef(dir, entry.id);
+    assert.ok(removed);
+    assert.equal(removed.chibiRef, undefined);
+    const readAfter = readStudioChibiRefDataUrl(dir, entry.id);
+    assert.equal(readAfter.ok, false);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('睡眠时段手动切换停留位置与姿态预览不被拦截，且 autoWardrobe=false 时现画不强塞当前衣柜穿搭', () => {
+  const dir = makeTempDir('cw-manual-and-outfit-');
+  try {
+    // 1. 睡眠时段显式手动切到书桌前预览坐姿，应当立即生效
+    const base = defaultRoomState();
+    const nowMs = Date.now();
+    const manual = inferRoomPresence({
+      state: {
+        ...base,
+        character: {
+          ...base.character,
+          manualSpot: 'desk',
+          manualPose: 'sit',
+          manualStatus: '在书桌前待着',
+          manualSetAt: nowMs,
+        },
+      },
+      sleeping: true,
+      activity: '午休补觉',
+      location: '卧室',
+      nowMs,
+    });
+    assert.equal(manual.source, 'manual');
+    assert.equal(manual.spot, 'desk');
+    assert.equal(manual.pose, 'sit');
+
+    // 2. 衣柜此刻穿着某套衣服时，autoWardrobe=false 绝不自动注入该服饰参考或提示词
+    upsertStudioEntry(dir, {
+      category: 'outfits',
+      name: '星夜旗袍',
+      desc: '深蓝色修身旗袍',
+    });
+    wearOutfit(dir, { outfit: '星夜旗袍', by: 'owner' });
+
+    const withAuto = previewStudioDrawPrompt(dir, { prompt: 'Q版小猫摆件', autoWardrobe: true });
+    assert.ok(withAuto.outfitNote.includes('星夜旗袍'));
+
+    const withoutAuto = previewStudioDrawPrompt(dir, { prompt: 'Q版小猫摆件', autoWardrobe: false });
+    assert.equal(withoutAuto.outfitNote, '');
+    assert.ok(!withoutAuto.prompt.includes('旗袍'));
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('图库用途分类隔离：房间默认挂画与工具相册列表自动跳过 Q 版/摆件/底图现画', async () => {
+  const dir = makeTempDir('cw-gallery-cat-');
+  try {
+    const photo = saveGalleryImage(dir, TINY_PNG, 'png', {
+      profileId: 'p1',
+      profileName: '云端',
+      backend: 'cloud',
+      model: 'm',
+      prompt: '海边夕阳自拍',
+      composedPrompt: '海边夕阳自拍',
+      characters: [],
+      outfits: [],
+      scene: '',
+      props: [],
+      keywords: {},
+      refCount: 0,
+      source: 'panel',
+      category: 'photo',
+    });
+    saveGalleryImage(dir, TINY_PNG, 'png', {
+      profileId: 'p1',
+      profileName: '云端',
+      backend: 'cloud',
+      model: 'm',
+      prompt: '绿幕Q版站立贴纸',
+      composedPrompt: '绿幕Q版站立贴纸',
+      characters: [],
+      outfits: [],
+      scene: '',
+      props: [],
+      keywords: {},
+      refCount: 0,
+      source: 'panel',
+      category: 'chibi',
+    });
+
+    const snap = buildRoomSnapshot({
+      dataDir: dir,
+      tz: 'Asia/Shanghai',
+      sleeping: false,
+      activity: '看书',
+      location: '房间',
+      weather: null,
+      journal: [],
+      openTodosCount: 0,
+      openPromisesCount: 0,
+    });
+    assert.equal(snap.frame.galleryId, photo.record.id);
+
+    const listText = await handleImggenTool(dir, { action: 'list', limit: 10 });
+    assert.equal(typeof listText, 'string');
+    assert.ok(String(listText).includes('海边夕阳自拍'));
+    assert.ok(!String(listText).includes('绿幕Q版站立贴纸'));
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('云端生图异步模式秒返不阻塞，上游 502 失败时通过 onAsyncDone 主动唤醒通知角色', async () => {
+  const dir = makeTempDir('cw-cloud-async-');
+  const server = createServer((_req, res) => {
+    res.writeHead(502, { 'Content-Type': 'text/plain; charset=utf-8' });
+    res.end('Bad Gateway');
+  });
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const addr = server.address();
+  const port = typeof addr === 'object' && addr ? addr.port : 0;
+
+  try {
+    const baseSettings = readImggenSettings(dir);
+    writeImggenSettings(dir, {
+      ...baseSettings,
+      cloudAsyncTool: true,
+      activeProfileId: 'mock-cloud',
+      profiles: [
+        {
+          id: 'mock-cloud',
+          name: '测试云端',
+          backend: 'cloud',
+          endpoint: `http://127.0.0.1:${port}/v1/images/generations`,
+          model: 'mock-img',
+          requestStyle: 'openai_json',
+          refMode: 'none',
+          size: '1024x1024',
+          maxRefs: 4,
+          timeoutSec: 5,
+          extraBody: '',
+          extraHeaders: '',
+          watermark: false,
+        },
+      ],
+    });
+    saveProfileApiKey(dir, 'mock-cloud', 'sk-test-key');
+
+    let asyncOutcome: { ok: boolean; text: string } | null = null;
+    const donePromise = new Promise<void>((resolve) => {
+      void executeStudioDraw(
+        dir,
+        {
+          prompt: '猫咖打卡照',
+          profileId: 'mock-cloud',
+          source: 'tool',
+        },
+        {
+          onAsyncDone: (payload) => {
+            asyncOutcome = { ok: payload.ok, text: payload.text };
+            resolve();
+          },
+        },
+      ).then((ret) => {
+        assert.equal(ret.ok, true);
+        assert.equal(ret.queued, true);
+        assert.ok(ret.message.includes('切勿提前假装图片已经发出'));
+      });
+    });
+
+    await donePromise;
+    assert.ok(asyncOutcome);
+    assert.equal(asyncOutcome!.ok, false);
+    assert.ok(asyncOutcome!.text.includes('云端生图失败'));
+    assert.ok(asyncOutcome!.text.includes('502'));
+  } finally {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('阶段2：自定义房间位置与人物自定义 Q 版姿势自动联动日程与 companion_room 工具', () => {
+  const dir = makeTempDir('cw-room-stage2-');
+  try {
+    const ch = upsertStudioEntry(dir, { category: 'characters', name: '猫猫' });
+    const { pose } = upsertStudioCustomChibiPose(dir, ch.id, {
+      id: 'gaming',
+      label: '打游戏',
+      keywords: ['游戏', '手柄'],
+      promptHint: '双手握着掌机专注微笑',
+    });
+    assert.equal(pose.id, 'gaming');
+    saveStudioChibiSprite(dir, ch.id, 'gaming', { dataUrl: TINY_PNG_DATA_URL });
+
+    const cur = readRoomState(dir);
+    writeRoomState(dir, {
+      ...cur,
+      spots: [
+        ...cur.spots,
+        {
+          id: 'game-corner',
+          label: '游戏角',
+          builtin: false,
+          isAway: false,
+          x: 62,
+          y: 68,
+          scale: 1.08,
+          defaultPose: 'gaming',
+          keywords: ['游戏', 'switch'],
+        },
+      ],
+    });
+
+    // 日程自动推演：命中自定义位置与自定义姿势
+    const snap = buildRoomSnapshot({
+      dataDir: dir,
+      tz: 'Asia/Shanghai',
+      sleeping: false,
+      activity: '窝着玩 Switch 游戏',
+      location: '房间里',
+      weather: null,
+      journal: [],
+      openTodosCount: 0,
+      openPromisesCount: 0,
+    });
+    assert.equal(snap.presence.spot, 'game-corner');
+    assert.equal(snap.presence.spotLabel, '游戏角');
+    assert.equal(snap.presence.x, 62);
+    assert.equal(snap.presence.y, 68);
+    assert.equal(snap.presence.pose, 'gaming');
+    assert.equal(snap.sprite.source, 'library');
+    assert.equal(snap.sprite.pose, 'gaming');
+    assert.ok(snap.activeCharacterPoses.some((p) => p.id === 'gaming' && p.hasSprite));
+
+    // AI 工具动态感知：look 列出自定义位置/姿态，move 支持中文名移动
+    const ctx = {
+      tz: 'Asia/Shanghai',
+      sleeping: false,
+      activity: '发呆',
+      location: '房间里',
+      weather: null,
+    };
+    const look = handleRoomTool(dir, { action: 'look' }, ctx);
+    assert.ok(look.includes('游戏角(game-corner)'));
+    assert.ok(look.includes('打游戏(gaming)'));
+
+    const move = handleRoomTool(dir, { action: 'move', spot: '游戏角', pose: '打游戏', note: '正在打 boss' }, ctx);
+    assert.ok(move.includes('游戏角'));
+    assert.equal(readRoomState(dir).character.manualSpot, 'game-corner');
+    assert.equal(readRoomState(dir).character.manualPose, 'gaming');
+
+    // 重新全量保存人物人设卡（replace 模式）绝不丢失已添加的自定义姿势
+    const reSavedChar = upsertStudioEntry(dir, {
+      category: 'characters',
+      id: ch.id,
+      name: '猫猫',
+      desc: '更新了一句人物描述',
+    });
+    assert.equal(reSavedChar.customChibiPoses?.length, 1);
+    assert.equal(reSavedChar.customChibiPoses?.[0].id, 'gaming');
+
+    // 「此刻」迷你橱窗预览同步携带可见内置摆件
+    const withProp = readRoomState(dir);
+    writeRoomState(dir, {
+      ...withProp,
+      objects: [
+        ...withProp.objects,
+        {
+          id: 'prop-vinyl-1',
+          label: '复古黑胶唱片机',
+          visible: true,
+          x: 42,
+          y: 58,
+          scale: 1.1,
+          zIndex: 24,
+          image: { kind: 'builtin', ref: 'vinyl_player' },
+          badge: 'none',
+          action: { type: 'room_note' },
+        },
+      ],
+    });
+    const nowPrev = buildRoomNowPreview({
+      dataDir: dir,
+      tz: 'Asia/Shanghai',
+      sleeping: false,
+      activity: '听歌',
+      location: '房间里',
+      weather: null,
+      journal: [],
+      openTodosCount: 0,
+      openPromisesCount: 0,
+    });
+    assert.ok(nowPrev.props?.some((p) => p.builtinRef === 'vinyl_player' && p.x === 42 && p.y === 58));
+
+    // 删除自定义姿态会同步清理贴纸与元数据
+    const afterDel = removeStudioCustomChibiPose(dir, ch.id, 'gaming');
+    assert.ok(afterDel);
+    assert.equal(afterDel.customChibiPoses, undefined);
+    assert.equal(afterDel.chibiSprites?.gaming, undefined);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

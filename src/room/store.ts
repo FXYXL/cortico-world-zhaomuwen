@@ -8,6 +8,7 @@ import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node
 import { dirname, join, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { ensureDir, readJson, writeJsonAtomic } from '../store.ts';
+import { isValidChibiPose } from '../studio/library.ts';
 import type { StudioChibiPose } from '../studio/types.ts';
 import type {
   RoomAction,
@@ -17,6 +18,7 @@ import type {
   RoomObject,
   RoomPresetCharacter,
   RoomSpot,
+  RoomSpotConfig,
   RoomState,
   RoomTheme,
 } from './types.ts';
@@ -25,10 +27,9 @@ const ROOM_STATE_FILE = 'room-state.json';
 const MAX_ROOM_ASSET_BYTES = 10 * 1024 * 1024;
 const VALID_THEMES = new Set<RoomTheme>(['cream', 'starlight', 'sea']);
 const VALID_LAMPS = new Set<RoomLampMode>(['auto', 'on', 'off']);
-const VALID_SPOTS = new Set<RoomSpot>(['desk', 'bed', 'sofa', 'window', 'away']);
-const VALID_POSES = new Set<StudioChibiPose>(['idle', 'sit', 'sleep', 'wave']);
 const VALID_PRESETS = new Set<RoomPresetCharacter>(['cat', 'whale']);
 const VALID_BADGES = new Set<RoomBadgeSource>(['none', 'journal', 'outfit', 'todos', 'weather', 'note']);
+const SPOT_ID_RE = /^[a-z0-9][a-z0-9_-]{0,31}$/;
 
 const MODULE_DIR = dirname(fileURLToPath(import.meta.url));
 const PRESETS_ROOT = resolve(MODULE_DIR, '..', '..', 'assets', 'room-presets');
@@ -144,6 +145,67 @@ export function defaultRoomObjects(): RoomObject[] {
   ];
 }
 
+/** 5 个内置默认房间位置（坐标与关键词均可被用户自由调整，同时允许新增任意自定义位置）。 */
+export function defaultRoomSpots(): RoomSpotConfig[] {
+  return [
+    {
+      id: 'desk',
+      label: '书桌前',
+      builtin: true,
+      isAway: false,
+      x: 24,
+      y: 74,
+      scale: 1,
+      defaultPose: 'sit',
+      keywords: ['写', '学习', '工作', '画', '手账', '看书', '电脑', '整理', '代码', '读书', '复盘'],
+    },
+    {
+      id: 'sofa',
+      label: '懒人沙发',
+      builtin: true,
+      isAway: false,
+      x: 49,
+      y: 76,
+      scale: 1.04,
+      defaultPose: 'idle',
+      keywords: ['沙发', '看剧', '听歌', '游戏', '追番', '放松', '喝茶', '吃零食'],
+    },
+    {
+      id: 'window',
+      label: '落地窗边',
+      builtin: true,
+      isAway: false,
+      x: 35,
+      y: 64,
+      scale: 0.96,
+      defaultPose: 'idle',
+      keywords: ['窗', '阳台', '晒太阳', '看雨', '看天', '拉伸', '早起', '伸懒腰', '浇花'],
+    },
+    {
+      id: 'bed',
+      label: '软床上',
+      builtin: true,
+      isAway: false,
+      x: 76,
+      y: 69,
+      scale: 0.96,
+      defaultPose: 'sleep',
+      keywords: ['睡', '午休', '补觉', '入梦', '赖床', '晚安'],
+    },
+    {
+      id: 'away',
+      label: '出门在外',
+      builtin: true,
+      isAway: true,
+      x: 50,
+      y: 50,
+      scale: 1,
+      defaultPose: 'wave',
+      keywords: ['外出', '出门', '散步', '逛街', '通勤', '买菜', '咖啡馆', '公园', '商场'],
+    },
+  ];
+}
+
 export function defaultRoomState(): RoomState {
   return {
     theme: 'cream',
@@ -155,8 +217,62 @@ export function defaultRoomState(): RoomState {
     },
     notes: [],
     objects: defaultRoomObjects(),
+    spots: defaultRoomSpots(),
     updatedAt: Date.now(),
   };
+}
+
+function sanitizeSpotKeywords(raw: unknown): string[] {
+  const parts = Array.isArray(raw)
+    ? raw.map((x) => cleanStr(x, 20))
+    : typeof raw === 'string'
+      ? raw.split(/[,，、;\s]+/).map((x) => cleanStr(x, 20))
+      : [];
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const k of parts) {
+    if (!k || seen.has(k)) continue;
+    seen.add(k);
+    out.push(k);
+    if (out.length >= 20) break;
+  }
+  return out;
+}
+
+function sanitizeSpots(raw: unknown): RoomSpotConfig[] {
+  const defaults = defaultRoomSpots();
+  if (!Array.isArray(raw) || raw.length === 0) return defaults;
+  const out: RoomSpotConfig[] = [];
+  const seen = new Set<string>();
+  for (const item of raw) {
+    if (!item || typeof item !== 'object') continue;
+    const r = item as Record<string, unknown>;
+    const rawId = cleanStr(r.id, 32).toLowerCase();
+    const id = SPOT_ID_RE.test(rawId) ? rawId : `spot-${randomUUID().slice(0, 6)}`;
+    if (seen.has(id)) continue;
+    seen.add(id);
+    const def = defaults.find((d) => d.id === id);
+    const label = cleanStr(r.label, 24) || def?.label || '自定义角落';
+    const rawPose = cleanStr(r.defaultPose, 32).toLowerCase();
+    const defaultPose = isValidChibiPose(rawPose) ? rawPose : (def?.defaultPose ?? 'idle');
+    const keywords = r.keywords !== undefined ? sanitizeSpotKeywords(r.keywords) : (def?.keywords ?? []);
+    out.push({
+      id,
+      label,
+      ...(def ? { builtin: true } : {}),
+      isAway: def ? Boolean(def.isAway) : r.isAway === true,
+      x: clamp(r.x, 4, 96, def?.x ?? 50),
+      y: clamp(r.y, 8, 94, def?.y ?? 70),
+      scale: clamp(r.scale, 0.45, 1.8, def?.scale ?? 1),
+      defaultPose,
+      keywords,
+    });
+    if (out.length >= 24) break;
+  }
+  for (const def of defaults) {
+    if (!seen.has(def.id)) out.push(def);
+  }
+  return out;
 }
 
 function sanitizeAction(raw: unknown, fallback: RoomAction): RoomAction {
@@ -267,6 +383,11 @@ export function normalizeRoomState(raw: unknown): RoomState {
   const bg = (r.background && typeof r.background === 'object' ? r.background : {}) as Record<string, unknown>;
   const ch = (r.character && typeof r.character === 'object' ? r.character : {}) as Record<string, unknown>;
 
+  const spots = sanitizeSpots(r.spots);
+  const validSpotIds = new Set<string>(spots.map((s) => s.id));
+  const rawManualSpot = cleanStr(ch.manualSpot, 32).toLowerCase();
+  const rawManualPose = cleanStr(ch.manualPose, 32).toLowerCase();
+
   return {
     theme: VALID_THEMES.has(r.theme as RoomTheme) ? (r.theme as RoomTheme) : base.theme,
     lampMode: VALID_LAMPS.has(r.lampMode as RoomLampMode) ? (r.lampMode as RoomLampMode) : base.lampMode,
@@ -279,8 +400,8 @@ export function normalizeRoomState(raw: unknown): RoomState {
       mode: ch.mode === 'preset' ? 'preset' : 'library',
       ...(cleanStr(ch.characterId, 80) ? { characterId: cleanStr(ch.characterId, 80) } : {}),
       presetId: VALID_PRESETS.has(ch.presetId as RoomPresetCharacter) ? (ch.presetId as RoomPresetCharacter) : 'cat',
-      ...(VALID_SPOTS.has(ch.manualSpot as RoomSpot) ? { manualSpot: ch.manualSpot as RoomSpot } : {}),
-      ...(VALID_POSES.has(ch.manualPose as StudioChibiPose) ? { manualPose: ch.manualPose as StudioChibiPose } : {}),
+      ...(rawManualSpot && validSpotIds.has(rawManualSpot) ? { manualSpot: rawManualSpot } : {}),
+      ...(rawManualPose && isValidChibiPose(rawManualPose) ? { manualPose: rawManualPose } : {}),
       ...(cleanStr(ch.manualStatus, 80) ? { manualStatus: cleanStr(ch.manualStatus, 80) } : {}),
       ...(Number.isFinite(Number(ch.manualSetAt)) && Number(ch.manualSetAt) > 0
         ? { manualSetAt: Number(ch.manualSetAt) }
@@ -289,6 +410,7 @@ export function normalizeRoomState(raw: unknown): RoomState {
     ...(cleanStr(r.frameGalleryId, 80) ? { frameGalleryId: cleanStr(r.frameGalleryId, 80) } : {}),
     notes: sanitizeNotes(r.notes),
     objects: sanitizeObjects(r.objects),
+    spots,
     updatedAt: Number(r.updatedAt) || Date.now(),
   };
 }

@@ -1,0 +1,423 @@
+/**
+ * 通用相册分类分页选择器弹窗：
+ * - 支持按用途分类筛选（工坊出图 / Q版现画 / 物件现画 / 房间底图 / 全部）与关键词检索；
+ * - 支持分页浏览与当前页按需懒加载缩略图（大相册不卡顿）；
+ * - 同时支持单选（小房间挂画、纪念卡片封面、AI 现画参考图）与多选（试画工坊附加参考图）。
+ */
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Check, ChevronLeft, ChevronRight, Image as ImageIcon, Search, X } from 'lucide-react';
+import type {
+  StudioGalleryCategory,
+  StudioGalleryRecord,
+  StudioImggenOverviewPayload,
+  WebUiPanelContext,
+} from '../api/types';
+
+export type GalleryCategoryFilter = 'all' | StudioGalleryCategory;
+
+export const GALLERY_CATEGORY_LABELS: Record<StudioGalleryCategory, string> = {
+  photo: '工坊出图',
+  chibi: 'Q版现画',
+  room_object: '物件现画',
+  room_bg: '房间底图',
+};
+
+export const GALLERY_CATEGORY_TABS: ReadonlyArray<{ id: GalleryCategoryFilter; label: string }> = [
+  { id: 'all', label: '全部' },
+  { id: 'photo', label: '工坊出图' },
+  { id: 'chibi', label: 'Q版现画' },
+  { id: 'room_object', label: '物件现画' },
+  { id: 'room_bg', label: '房间底图' },
+];
+
+/** 归一化历史记录用途分类（老记录缺省一律归为工坊常规出图 photo）。 */
+export function normalizeGalleryCategory(rec: Pick<StudioGalleryRecord, 'category'>): StudioGalleryCategory {
+  if (rec.category === 'chibi' || rec.category === 'room_object' || rec.category === 'room_bg') {
+    return rec.category;
+  }
+  return 'photo';
+}
+
+export interface GalleryPickerModalProps {
+  ctx: WebUiPanelContext;
+  title: string;
+  /** 可选：调用方已有相册记录列表时直接传入，避免重复拉取；不传则弹窗自动读取。 */
+  records?: StudioGalleryRecord[];
+  mode: 'single' | 'multi';
+  maxSelect?: number;
+  selectedIds: string[];
+  defaultCategory?: GalleryCategoryFilter;
+  /** 可选：单选场景底部左侧提供清除/恢复自动选项（例如相框自动挂最新图、纪念卡片清除封面）。 */
+  clearLabel?: string;
+  onClear?: () => void;
+  onCancel: () => void;
+  onConfirm: (selectedIds: string[], selectedRecords: StudioGalleryRecord[]) => void;
+}
+
+const PAGE_SIZE = 18;
+
+export function GalleryPickerModal({
+  ctx,
+  title,
+  records,
+  mode,
+  maxSelect = 3,
+  selectedIds,
+  defaultCategory = 'photo',
+  clearLabel,
+  onClear,
+  onCancel,
+  onConfirm,
+}: GalleryPickerModalProps) {
+  const [loadedRecords, setLoadedRecords] = useState<StudioGalleryRecord[]>(records ?? []);
+  const [loadingList, setLoadingList] = useState<boolean>(!records);
+  const [category, setCategory] = useState<GalleryCategoryFilter>(defaultCategory);
+  const [query, setQuery] = useState<string>('');
+  const [page, setPage] = useState<number>(1);
+  const [picked, setPicked] = useState<string[]>(selectedIds);
+  const [thumbs, setThumbs] = useState<Record<string, string>>({});
+  const inflightRef = useRef<Set<string>>(new Set());
+
+  useEffect(() => {
+    if (records) {
+      setLoadedRecords(records);
+      setLoadingList(false);
+      return;
+    }
+    let alive = true;
+    const load = async () => {
+      setLoadingList(true);
+      try {
+        const res = await ctx.invoke<StudioImggenOverviewPayload>('studio_imggen_overview');
+        if (alive && !ctx.signal.aborted && Array.isArray(res?.gallery)) {
+          setLoadedRecords(res.gallery);
+        }
+      } catch {
+        // 忽略未启用生图工坊时的拉取错误
+      } finally {
+        if (alive && !ctx.signal.aborted) setLoadingList(false);
+      }
+    };
+    void load();
+    return () => {
+      alive = false;
+    };
+  }, [ctx, records]);
+
+  const counts = useMemo(() => {
+    const map: Record<GalleryCategoryFilter, number> = {
+      all: loadedRecords.length,
+      photo: 0,
+      chibi: 0,
+      room_object: 0,
+      room_bg: 0,
+    };
+    for (const r of loadedRecords) {
+      map[normalizeGalleryCategory(r)] += 1;
+    }
+    return map;
+  }, [loadedRecords]);
+
+  const filtered = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    return loadedRecords.filter((r) => {
+      if (category !== 'all' && normalizeGalleryCategory(r) !== category) return false;
+      if (!q) return true;
+      const hay = `${r.filename} ${r.date} ${r.prompt} ${r.characters.join(' ')} ${r.outfits.join(' ')} ${r.scene}`.toLowerCase();
+      return hay.includes(q);
+    });
+  }, [loadedRecords, category, query]);
+
+  const totalPages = Math.max(1, Math.ceil(filtered.length / PAGE_SIZE));
+  const safePage = Math.min(page, totalPages);
+  const pageItems = useMemo(() => {
+    const start = (safePage - 1) * PAGE_SIZE;
+    return filtered.slice(start, start + PAGE_SIZE);
+  }, [filtered, safePage]);
+
+  const ensureThumb = useCallback(async (id: string) => {
+    if (inflightRef.current.has(id)) return;
+    inflightRef.current.add(id);
+    try {
+      const res = await ctx.invoke<{ ok: boolean; dataUrl?: string }>('studio_gallery_image', [id]);
+      if (!ctx.signal.aborted && res?.ok && res.dataUrl) {
+        setThumbs((prev) => (prev[id] ? prev : { ...prev, [id]: res.dataUrl! }));
+      }
+    } catch {
+      // 忽略单张加载失败
+    } finally {
+      inflightRef.current.delete(id);
+    }
+  }, [ctx]);
+
+  useEffect(() => {
+    for (const rec of pageItems) {
+      if (!thumbs[rec.id]) {
+        void ensureThumb(rec.id);
+      }
+    }
+  }, [pageItems, thumbs, ensureThumb]);
+
+  const togglePick = (id: string) => {
+    if (mode === 'single') {
+      setPicked([id]);
+      return;
+    }
+    setPicked((prev) => {
+      if (prev.includes(id)) return prev.filter((x) => x !== id);
+      if (prev.length >= maxSelect) return prev;
+      return [...prev, id];
+    });
+  };
+
+  const handleConfirm = () => {
+    const byId = new Map(loadedRecords.map((r) => [r.id, r]));
+    const recs = picked.map((id) => byId.get(id)).filter((r): r is StudioGalleryRecord => Boolean(r));
+    onConfirm(picked, recs);
+  };
+
+  return (
+    <div className="cw-studio-lightbox" onClick={onCancel}>
+      <div
+        className="cw-card cw-stack-sm"
+        style={{
+          width: 'min(94vw, 760px)',
+          maxHeight: '88vh',
+          display: 'flex',
+          flexDirection: 'column',
+          gap: 10,
+          background: 'var(--cw-surface)',
+          color: 'var(--cw-ink)',
+        }}
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
+          <b style={{ fontSize: 15 }}>
+            {title}
+            {mode === 'multi' && (
+              <span className="cw-time" style={{ marginLeft: 8, fontWeight: 400 }}>
+                已选 {picked.length}/{maxSelect}
+              </span>
+            )}
+          </b>
+          <button type="button" className="cw-btn is-sm is-ghost" onClick={onCancel}>
+            <X size={14} />
+          </button>
+        </div>
+
+        {/* 分类筛选 + 搜索栏 */}
+        <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between' }}>
+          <div className="cw-chips">
+            {GALLERY_CATEGORY_TABS.map((tab) => (
+              <button
+                key={tab.id}
+                type="button"
+                className={`cw-chip${category === tab.id ? ' is-active' : ''}`}
+                onClick={() => {
+                  setCategory(tab.id);
+                  setPage(1);
+                }}
+              >
+                {tab.label} <span className="cw-chip-count">{counts[tab.id]}</span>
+              </button>
+            ))}
+          </div>
+          <div className="cw-search-box" style={{ minWidth: 180, maxWidth: 240 }}>
+            <Search size={13} className="cw-search-icon" />
+            <input
+              type="text"
+              className="cw-input has-icon"
+              placeholder="搜提示词 / 日期 / 角色…"
+              value={query}
+              onChange={(e) => {
+                setQuery(e.target.value);
+                setPage(1);
+              }}
+            />
+          </div>
+        </div>
+
+        {/* 图片网格 */}
+        <div style={{ flex: 1, overflowY: 'auto', minHeight: 220, paddingRight: 2 }}>
+          {loadingList ? (
+            <div className="cw-empty">正在读取相册…</div>
+          ) : pageItems.length === 0 ? (
+            <div className="cw-empty">
+              {counts.all === 0 ? '相册里还没有生成过图片。' : '当前分类或搜索条件下暂无匹配图片。'}
+            </div>
+          ) : (
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(112px, 1fr))', gap: 8 }}>
+              {pageItems.map((rec) => {
+                const idx = picked.indexOf(rec.id);
+                const selected = idx >= 0;
+                const cat = normalizeGalleryCategory(rec);
+                const thumb = thumbs[rec.id];
+                return (
+                  <button
+                    key={rec.id}
+                    type="button"
+                    onClick={() => togglePick(rec.id)}
+                    onDoubleClick={() => {
+                      if (mode === 'single') {
+                        onConfirm([rec.id], [rec]);
+                      }
+                    }}
+                    title={`${rec.date} · ${GALLERY_CATEGORY_LABELS[cat]}\n${rec.prompt}`}
+                    style={{
+                      position: 'relative',
+                      padding: 0,
+                      borderRadius: 8,
+                      overflow: 'hidden',
+                      border: selected ? '2px solid var(--cw-accent)' : '1px solid var(--cw-border)',
+                      background: 'var(--cw-surface-muted)',
+                      cursor: 'pointer',
+                      textAlign: 'left',
+                      display: 'flex',
+                      flexDirection: 'column',
+                    }}
+                  >
+                    <div
+                      style={{
+                        width: '100%',
+                        aspectRatio: '1 / 1',
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                        overflow: 'hidden',
+                        background: 'var(--cw-surface-muted)',
+                      }}
+                    >
+                      {thumb ? (
+                        <img
+                          src={thumb}
+                          alt={rec.prompt}
+                          style={{ width: '100%', height: '100%', objectFit: 'cover', display: 'block' }}
+                        />
+                      ) : (
+                        <ImageIcon size={18} style={{ color: 'var(--cw-ink-3)' }} />
+                      )}
+                    </div>
+                    <div
+                      style={{
+                        padding: '4px 6px',
+                        fontSize: 10.5,
+                        color: 'var(--cw-ink-2)',
+                        background: 'var(--cw-surface)',
+                        whiteSpace: 'nowrap',
+                        overflow: 'hidden',
+                        textOverflow: 'ellipsis',
+                        width: '100%',
+                      }}
+                    >
+                      {rec.date.slice(5)} · {rec.prompt || rec.filename}
+                    </div>
+                    {cat !== 'photo' && (
+                      <span
+                        style={{
+                          position: 'absolute',
+                          left: 4,
+                          top: 4,
+                          padding: '1px 5px',
+                          borderRadius: 999,
+                          fontSize: 9.5,
+                          background: 'rgba(18, 22, 32, 0.72)',
+                          color: '#fff',
+                        }}
+                      >
+                        {GALLERY_CATEGORY_LABELS[cat]}
+                      </span>
+                    )}
+                    {selected && (
+                      <span
+                        style={{
+                          position: 'absolute',
+                          right: 4,
+                          top: 4,
+                          minWidth: 20,
+                          height: 20,
+                          padding: '0 5px',
+                          borderRadius: 999,
+                          background: 'var(--cw-accent)',
+                          color: '#fff',
+                          fontSize: 11,
+                          fontWeight: 700,
+                          display: 'inline-flex',
+                          alignItems: 'center',
+                          justifyContent: 'center',
+                        }}
+                      >
+                        {mode === 'multi' ? idx + 1 : <Check size={12} />}
+                      </span>
+                    )}
+                  </button>
+                );
+              })}
+            </div>
+          )}
+        </div>
+
+        {/* 底部翻页与操作栏 */}
+        <div
+          style={{
+            display: 'flex',
+            justifyContent: 'space-between',
+            alignItems: 'center',
+            gap: 8,
+            flexWrap: 'wrap',
+            paddingTop: 6,
+            borderTop: '1px solid var(--cw-border)',
+          }}
+        >
+          <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+            {clearLabel && onClear && (
+              <button
+                type="button"
+                className="cw-btn is-sm is-ghost"
+                onClick={onClear}
+              >
+                {clearLabel}
+              </button>
+            )}
+            <span className="cw-time">共 {filtered.length} 张</span>
+            {totalPages > 1 && (
+              <div style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+                <button
+                  type="button"
+                  className="cw-btn is-sm is-ghost"
+                  disabled={safePage <= 1}
+                  onClick={() => setPage((p) => Math.max(1, p - 1))}
+                >
+                  <ChevronLeft size={13} />
+                </button>
+                <span className="cw-time">
+                  {safePage} / {totalPages}
+                </span>
+                <button
+                  type="button"
+                  className="cw-btn is-sm is-ghost"
+                  disabled={safePage >= totalPages}
+                  onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
+                >
+                  <ChevronRight size={13} />
+                </button>
+              </div>
+            )}
+          </div>
+          <div style={{ display: 'flex', gap: 8 }}>
+            <button type="button" className="cw-btn is-sm is-ghost" onClick={onCancel}>
+              取消
+            </button>
+            <button
+              type="button"
+              className="cw-btn is-sm is-primary"
+              disabled={mode === 'single' && picked.length === 0}
+              onClick={handleConfirm}
+            >
+              确认选择{mode === 'multi' ? `（${picked.length}）` : ''}
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}

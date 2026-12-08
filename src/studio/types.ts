@@ -16,14 +16,27 @@ export const STUDIO_CATEGORY_LABELS: Record<StudioLibraryCategory, string> = {
 
 export const STUDIO_CHIBI_POSES = ['idle', 'sit', 'sleep', 'wave'] as const;
 
-export type StudioChibiPose = (typeof STUDIO_CHIBI_POSES)[number];
+export type StudioBuiltinChibiPose = (typeof STUDIO_CHIBI_POSES)[number];
 
-export const STUDIO_CHIBI_POSE_LABELS: Record<StudioChibiPose, string> = {
+/** 兼容 4 个内置核心姿态与人物卡自定义的任意姿态 ID（slug）。 */
+export type StudioChibiPose = string;
+
+export const STUDIO_CHIBI_POSE_LABELS: Record<StudioBuiltinChibiPose, string> = {
   idle: '站立 / 待机',
   sit: '坐姿 / 专注',
   sleep: '睡觉 / 休息',
   wave: '挥手 / 开心',
 };
+
+/** 人物人设卡自定义扩展的 Q 版姿态元数据。 */
+export interface StudioCustomChibiPose {
+  id: string;
+  label: string;
+  /** 可选：AI 现画该姿态时的参考动作描写。 */
+  promptHint?: string;
+  /** 可选：自动联动今日日程的活动/地点匹配关键词。 */
+  keywords?: string[];
+}
 
 /** 通用本地 ComfyUI LoRA 绑定（键可为 illustrious / anima / moss / krea2 / qwen 或任意自定义架构名）。 */
 export interface StudioLoraBinding {
@@ -57,8 +70,12 @@ export interface StudioLibraryEntry {
   cover: string;
   /** 该条目下的参考图文件名列表（封面始终排在首位）。 */
   images: string[];
-  /** 可选：人物卡绑定的透明底 Q 版房间贴纸（姿态 -> chibi/ 下文件名）。 */
-  chibiSprites?: Partial<Record<StudioChibiPose, string>>;
+  /** 可选：人物卡绑定的透明底 Q 版房间贴纸（姿态 ID -> chibi/ 下文件名）。 */
+  chibiSprites?: Record<string, string>;
+  /** 可选：人物卡自定义扩展的 Q 版姿态清单（除内置 idle/sit/sleep/wave 之外）。 */
+  customChibiPoses?: StudioCustomChibiPose[];
+  /** 可选：人物卡常驻的 Q 版三视图 / 基准参考图（存放在 chibi/ref.<ext>，独立于常规立绘）。 */
+  chibiRef?: string;
   /** 是否为根目录散图条目（无独立子目录与 entry.json）。 */
   loose: boolean;
   updatedAt: number;
@@ -81,6 +98,8 @@ export interface WardrobeHistoryItem {
 export interface WardrobeState {
   currentOutfit: string;
   currentOutfitId?: string;
+  /** 当前设为默认主角色的人物人设卡 ID（供小房间与生图工坊默认跟随）。 */
+  activeCharacterId?: string;
   situation?: string;
   note?: string;
   changedAt: number;

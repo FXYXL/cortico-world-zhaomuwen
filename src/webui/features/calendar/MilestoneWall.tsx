@@ -23,6 +23,7 @@ import type {
   StudioImggenOverview,
   WebUiPanelContext,
 } from '../../api/types';
+import { GalleryPickerModal } from '../../components/GalleryPickerModal';
 import { PaginationBar } from '../../components/PaginationBar';
 
 const KIND_LABELS: Record<MilestoneKind, string> = {
@@ -478,9 +479,10 @@ export function MilestoneWall({
                 <button
                   type="button"
                   className="cw-btn is-sm is-ghost"
-                  onClick={() => setCoverPickerOpen((v) => !v)}
+                  disabled={galleryList.length === 0}
+                  onClick={() => setCoverPickerOpen(true)}
                 >
-                  {coverPickerOpen ? '收起相册' : galleryList.length ? `从相册挑选（${galleryList.length}）` : '暂未发现相册图'}
+                  {galleryList.length ? `按分类从相册挑选（${galleryList.length}）` : '暂未发现相册图'}
                 </button>
               </div>
             </div>
@@ -492,74 +494,6 @@ export function MilestoneWall({
                   style={{ width: 64, height: 64, objectFit: 'cover', borderRadius: 8, border: '1px solid var(--cw-accent)' }}
                 />
                 <span className="cw-time">已选中封面图</span>
-              </div>
-            )}
-            {coverPickerOpen && galleryList.length > 0 && (
-              <div
-                style={{
-                  display: 'grid',
-                  gridTemplateColumns: 'repeat(auto-fill, minmax(64px, 1fr))',
-                  gap: 6,
-                  padding: 8,
-                  borderRadius: 'var(--cw-radius-sm)',
-                  background: 'var(--cw-surface-muted)',
-                  border: '1px solid var(--cw-border)',
-                  maxHeight: 170,
-                  overflowY: 'auto',
-                }}
-              >
-                {[
-                  ...galleryList.filter((g) => g.date === dateInput),
-                  ...galleryList.filter((g) => g.date !== dateInput),
-                ]
-                  .slice(0, 16)
-                  .map((g) => {
-                    const thumb = galleryThumbs[g.id];
-                    const active = coverGalleryIdInput === g.id;
-                    return (
-                      <button
-                        key={g.id}
-                        type="button"
-                        onClick={() => {
-                          setCoverGalleryIdInput(active ? '' : g.id);
-                          setCoverPickerOpen(false);
-                        }}
-                        title={`${g.date} · ${g.prompt}`}
-                        style={{
-                          padding: 0,
-                          aspectRatio: '1 / 1',
-                          borderRadius: 6,
-                          overflow: 'hidden',
-                          cursor: 'pointer',
-                          border: active ? '2px solid var(--cw-accent)' : '1px solid var(--cw-border)',
-                          background: 'var(--cw-surface)',
-                          position: 'relative',
-                        }}
-                      >
-                        {thumb ? (
-                          <img src={thumb} alt={g.filename} style={{ width: '100%', height: '100%', objectFit: 'cover' }} />
-                        ) : (
-                          <ImageIcon size={16} />
-                        )}
-                        {g.date === dateInput && (
-                          <span
-                            style={{
-                              position: 'absolute',
-                              bottom: 2,
-                              right: 2,
-                              fontSize: 9.5,
-                              padding: '1px 4px',
-                              borderRadius: 4,
-                              background: 'var(--cw-accent)',
-                              color: '#fff',
-                            }}
-                          >
-                            当日
-                          </span>
-                        )}
-                      </button>
-                    );
-                  })}
               </div>
             )}
           </div>
@@ -746,6 +680,33 @@ export function MilestoneWall({
             </div>
           </div>
         </div>
+      )}
+      {coverPickerOpen && (
+        <GalleryPickerModal
+          ctx={ctx}
+          title="为纪念卡片挑选封面图"
+          records={[
+            ...galleryList.filter((g) => g.date === dateInput),
+            ...galleryList.filter((g) => g.date !== dateInput),
+          ]}
+          mode="single"
+          selectedIds={coverGalleryIdInput ? [coverGalleryIdInput] : []}
+          defaultCategory="photo"
+          clearLabel="清除封面"
+          onClear={() => {
+            setCoverGalleryIdInput('');
+            setCoverPickerOpen(false);
+          }}
+          onCancel={() => setCoverPickerOpen(false)}
+          onConfirm={(ids) => {
+            const id = ids[0] || '';
+            setCoverGalleryIdInput(id);
+            if (id && !galleryThumbs[id]) {
+              void ensureGalleryThumb(id);
+            }
+            setCoverPickerOpen(false);
+          }}
+        />
       )}
     </div>
   );

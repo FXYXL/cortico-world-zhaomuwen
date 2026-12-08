@@ -4,7 +4,9 @@
  * - 云端多协议（火山 / GPT / OpenAI 中转 / Chat 多模态 / Gemini / 百炼 / 硅基流动 / 异步任务 / 自定义模板）；
  * - 本地 ComfyUI（wai_Illustrious / Anima / Krea2 / MOSS / Qwen-Image 2.1 + 任意自定义工作流 JSON + 多图参考 + 图生图重绘 + 单卡 FIFO 队列与异步完成通知）。
  */
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import type { ToolOutcome } from 'cortico/core/types.ts';
 import { generateCloudImages } from './cloud-provider.ts';
 import {
@@ -40,6 +42,7 @@ import {
 } from './imggen-store.ts';
 import type {
   ComfyLoraItem,
+  StudioGalleryCategory,
   StudioGalleryRecord,
   StudioImggenSettings,
   StudioProfile,
@@ -100,7 +103,13 @@ export interface StudioDrawRequest {
   denoise?: number;
   /** 可选：从工坊历史相册额外挑选的参考图 ID/文件名列表（用于 Qwen 2.1 多图或云端多参考图）。 */
   extraRefGalleryIds?: string[];
-  /** 是否以后台入队模式返回（仅对本地 ComfyUI 有效；工具调用默认跟随 settings.comfyAsyncTool）。 */
+  /** 可选：直接随本次请求上传的临时参考图 dataUrl 列表（最多 3 张，支持云端与 ComfyUI 多图参考）。 */
+  extraRefDataUrls?: string[];
+  /** 未显式指定 outfits 时是否自动沿用衣柜当前穿着与默认穿搭（默认 true；画贴纸/摆件/底图可设为 false）。 */
+  autoWardrobe?: boolean;
+  /** 相册用途分类（缺省为 'photo' 常规出图；AI 现画弹窗会按来源打标 chibi / room_object / room_bg）。 */
+  galleryCategory?: StudioGalleryCategory;
+  /** 是否以后台异步模式返回（本地 ComfyUI 遵循 comfyAsyncTool；云端遵循 cloudAsyncTool）。 */
   asyncMode?: boolean;
   /** 是否发送 QQ（未传时工具调用遵循 settings.qq.autoSend；面板试画默认不发除非显式传 true）。 */
   sendQq?: boolean;
@@ -200,6 +209,45 @@ function parseDataUrlBytes(dataUrl: string): { bytes: Buffer; filename: string }
   return { bytes: Buffer.from(m[2], 'base64'), filename: `upload-init.${ext}` };
 }
 
+/** 将前端直接传入的临时参考图 dataUrl 落盘到临时目录，供云端或本地 ComfyUI 统一作为 refPaths 使用，用完由调用方清理。 */
+function materializeExtraRefDataUrls(
+  dataUrls: string[] | undefined,
+  budget: number,
+): { paths: string[]; cleanup: () => void } {
+  if (!Array.isArray(dataUrls) || dataUrls.length === 0 || budget <= 0) {
+    return { paths: [], cleanup: () => {} };
+  }
+  const limit = Math.min(3, budget);
+  const parsedItems: Array<{ bytes: Buffer; ext: string }> = [];
+  for (const raw of dataUrls) {
+    if (parsedItems.length >= limit) break;
+    const parsed = parseDataUrlBytes(raw);
+    if (!parsed || parsed.bytes.length === 0 || parsed.bytes.length > 10 * 1024 * 1024) continue;
+    const ext = parsed.filename.split('.').pop() || 'png';
+    parsedItems.push({ bytes: parsed.bytes, ext });
+  }
+  if (parsedItems.length === 0) {
+    return { paths: [], cleanup: () => {} };
+  }
+  const dir = mkdtempSync(join(tmpdir(), 'cw-extra-ref-'));
+  const paths: string[] = [];
+  for (let i = 0; i < parsedItems.length; i += 1) {
+    const file = join(dir, `ref-${i + 1}.${parsedItems[i].ext}`);
+    writeFileSync(file, parsedItems[i].bytes);
+    paths.push(file);
+  }
+  return {
+    paths,
+    cleanup: () => {
+      try {
+        rmSync(dir, { recursive: true, force: true });
+      } catch {
+        // 忽略临时目录清理异常
+      }
+    },
+  };
+}
+
 /** 解析用户额外勾选的相册参考图 ID/文件名，去重并限制上限。 */
 function resolveExtraGalleryRefs(
   dataDir: string,
@@ -275,7 +323,8 @@ export function previewStudioDrawPrompt(
       pose: req.pose,
       shot: req.shot,
       light: req.light,
-      currentWardrobeOutfit: wardrobe?.currentOutfit || undefined,
+      currentWardrobeOutfit: req.autoWardrobe === false ? undefined : (wardrobe?.currentOutfit || undefined),
+      disableAutoOutfit: req.autoWardrobe === false,
       maxRefs: profile.maxRefs ?? 4,
       extraLoras: enrichLorasWithTriggers(dataDir, req.extraLoras, settings.comfyLaunchCommand),
       negative: req.negative,
@@ -320,7 +369,8 @@ export function previewStudioDrawPrompt(
     pose: req.pose,
     shot: req.shot,
     light: req.light,
-    currentWardrobeOutfit: wardrobe?.currentOutfit || undefined,
+    currentWardrobeOutfit: req.autoWardrobe === false ? undefined : (wardrobe?.currentOutfit || undefined),
+    disableAutoOutfit: req.autoWardrobe === false,
     maxRefs: profile?.maxRefs ?? 6,
     redrawDiscipline: settings.redrawDiscipline,
   });
@@ -459,7 +509,8 @@ export async function executeStudioDraw(
       pose: req.pose,
       shot: req.shot,
       light: req.light,
-      currentWardrobeOutfit: wardrobe?.currentOutfit || undefined,
+      currentWardrobeOutfit: req.autoWardrobe === false ? undefined : (wardrobe?.currentOutfit || undefined),
+      disableAutoOutfit: req.autoWardrobe === false,
       maxRefs: profile.maxRefs ?? 4,
       extraLoras: enrichLorasWithTriggers(dataDir, req.extraLoras, settings.comfyLaunchCommand),
       negative: req.negative,
@@ -497,26 +548,37 @@ export async function executeStudioDraw(
     const size = cleanStr(req.size, 32) || profile.size || '1024x1024';
 
     const runCore = async (ctx?: { signal?: AbortSignal; setProgress?: (text: string) => void }) => {
-      const gen = await generateComfyImages({
-        profile,
-        prompt: composed.prompt,
-        negative: composed.negative,
-        size,
-        count,
-        seed: req.seed,
-        steps: req.steps,
-        cfg: req.cfg,
-        loras: composed.loras.map((l) => ({ file: l.file, strength: l.strength })),
-        customWorkflowGraph,
-        refPaths: localRefPaths,
-        initImage,
-        denoise: req.denoise,
-        freeBeforeArchSwitch: settings.comfyFreeBeforeArchSwitch,
-        restartOnArchSwitch: settings.comfyRestartOnArchSwitch,
-        launchCommand: settings.comfyLaunchCommand,
-        signal: ctx?.signal,
-        onProgress: ctx?.setProgress,
-      });
+      const localMaxRefs = profile.maxRefs ?? 4;
+      const uploadedRefs = materializeExtraRefDataUrls(
+        req.extraRefDataUrls,
+        Math.max(0, localMaxRefs - localRefPaths.length),
+      );
+      const effectiveLocalRefPaths = [...localRefPaths, ...uploadedRefs.paths];
+      let gen: Awaited<ReturnType<typeof generateComfyImages>>;
+      try {
+        gen = await generateComfyImages({
+          profile,
+          prompt: composed.prompt,
+          negative: composed.negative,
+          size,
+          count,
+          seed: req.seed,
+          steps: req.steps,
+          cfg: req.cfg,
+          loras: composed.loras.map((l) => ({ file: l.file, strength: l.strength })),
+          customWorkflowGraph,
+          refPaths: effectiveLocalRefPaths,
+          initImage,
+          denoise: req.denoise,
+          freeBeforeArchSwitch: settings.comfyFreeBeforeArchSwitch,
+          restartOnArchSwitch: settings.comfyRestartOnArchSwitch,
+          launchCommand: settings.comfyLaunchCommand,
+          signal: ctx?.signal,
+          onProgress: ctx?.setProgress,
+        });
+      } finally {
+        uploadedRefs.cleanup();
+      }
 
       const savedItems: Array<{ record: StudioGalleryRecord; absPath: string; bytes: Buffer; mime: string }> = [];
       for (const img of gen.images) {
@@ -536,12 +598,13 @@ export async function executeStudioDraw(
             scene: composed.usedScene,
             props: composed.usedProps,
             keywords: composed.keywords,
-            refCount: localRefPaths.length + (initImage ? 1 : 0),
+            refCount: effectiveLocalRefPaths.length + (initImage ? 1 : 0),
             seed: gen.seed,
             arch: gen.arch,
             loras: composed.loras.map((l) => `${l.file} (${l.strength})`),
             ...(initImage ? { denoise: req.denoise ?? 0.55 } : {}),
             source: req.source ?? 'tool',
+            category: req.galleryCategory ?? 'photo',
           },
           settings.galleryDir || undefined,
         );
@@ -723,85 +786,157 @@ export async function executeStudioDraw(
     pose: req.pose,
     shot: req.shot,
     light: req.light,
-    currentWardrobeOutfit: wardrobe?.currentOutfit || undefined,
+    currentWardrobeOutfit: req.autoWardrobe === false ? undefined : (wardrobe?.currentOutfit || undefined),
+    disableAutoOutfit: req.autoWardrobe === false,
     maxRefs: profile.maxRefs,
     redrawDiscipline: settings.redrawDiscipline,
   });
 
   const apiKey = resolveProfileApiKey(dataDir, profile.id, profile.apiKeyEnv);
   const size = cleanStr(req.size, 32) || profile.size || '1024x1024';
+  const cloudMaxRefs = profile.maxRefs ?? 6;
   const extraGalleryRefs = resolveExtraGalleryRefs(
     dataDir,
     req.extraRefGalleryIds,
     composed.refs.map((r) => r.path),
-    profile.maxRefs ?? 6,
+    cloudMaxRefs,
   );
-  const cloudRefPaths = [...composed.refs.map((r) => r.path), ...extraGalleryRefs.map((g) => g.path)];
-
-  const generated = await generateCloudImages({
-    profile,
-    apiKey,
-    prompt: composed.prompt,
-    size,
-    count,
-    refPaths: cloudRefPaths,
-    compressRefs: settings.compressRefs,
-    compressRefMaxEdge: settings.compressRefMaxEdge,
-  });
-
-  const savedItems: Array<{ record: StudioGalleryRecord; absPath: string; bytes: Buffer; mime: string }> = [];
-  for (const img of generated) {
-    const { record, absPath } = saveGalleryImage(
-      dataDir,
-      img.bytes,
-      img.ext,
-      {
-        profileId: profile.id,
-        profileName: profile.name,
-        backend: profile.backend,
-        model: profile.model,
-        prompt: rawPrompt,
-        composedPrompt: composed.prompt,
-        characters: composed.usedCharacters,
-        outfits: composed.usedOutfits,
-        scene: composed.usedScene,
-        props: composed.usedProps,
-        keywords: composed.keywords,
-        refCount: cloudRefPaths.length,
-        source: req.source ?? 'tool',
-      },
-      settings.galleryDir || undefined,
+  const baseCloudRefPaths = [...composed.refs.map((r) => r.path), ...extraGalleryRefs.map((g) => g.path)];
+  const runCloudCore = async () => {
+    const uploadedCloudRefs = materializeExtraRefDataUrls(
+      req.extraRefDataUrls,
+      Math.max(0, cloudMaxRefs - baseCloudRefPaths.length),
     );
-    savedItems.push({ record, absPath, bytes: img.bytes, mime: img.mime });
-  }
+    const cloudRefPaths = [...baseCloudRefPaths, ...uploadedCloudRefs.paths];
 
-  let qqNote = '';
-  if (shouldSendQq && settings.qq.mode !== 'off') {
-    const secrets = readImggenSecrets(dataDir);
-    const qqRes = await deliverImagesToQq({
-      qq: settings.qq,
-      onebotToken: secrets.onebotToken,
-      targetRaw: req.qqTarget,
-      caption: req.caption,
-      images: savedItems.map((it) => ({ bytes: it.bytes, filePath: it.absPath })),
-    });
-    qqNote = qqRes.note;
-    if (qqNote) {
-      for (const it of savedItems) {
-        updateGalleryQqNote(dataDir, it.record.id, qqNote);
-        it.record.qqNote = qqNote;
+    let generated: Awaited<ReturnType<typeof generateCloudImages>>;
+    try {
+      generated = await generateCloudImages({
+        profile,
+        apiKey,
+        prompt: composed.prompt,
+        size,
+        count,
+        refPaths: cloudRefPaths,
+        compressRefs: settings.compressRefs,
+        compressRefMaxEdge: settings.compressRefMaxEdge,
+      });
+    } finally {
+      uploadedCloudRefs.cleanup();
+    }
+
+    const savedItems: Array<{ record: StudioGalleryRecord; absPath: string; bytes: Buffer; mime: string }> = [];
+    for (const img of generated) {
+      const { record, absPath } = saveGalleryImage(
+        dataDir,
+        img.bytes,
+        img.ext,
+        {
+          profileId: profile.id,
+          profileName: profile.name,
+          backend: profile.backend,
+          model: profile.model,
+          prompt: rawPrompt,
+          composedPrompt: composed.prompt,
+          characters: composed.usedCharacters,
+          outfits: composed.usedOutfits,
+          scene: composed.usedScene,
+          props: composed.usedProps,
+          keywords: composed.keywords,
+          refCount: cloudRefPaths.length,
+          source: req.source ?? 'tool',
+          category: req.galleryCategory ?? 'photo',
+        },
+        settings.galleryDir || undefined,
+      );
+      savedItems.push({ record, absPath, bytes: img.bytes, mime: img.mime });
+    }
+
+    let qqNote = '';
+    if (shouldSendQq && settings.qq.mode !== 'off') {
+      const secrets = readImggenSecrets(dataDir);
+      const qqRes = await deliverImagesToQq({
+        qq: settings.qq,
+        onebotToken: secrets.onebotToken,
+        targetRaw: req.qqTarget,
+        caption: req.caption,
+        images: savedItems.map((it) => ({ bytes: it.bytes, filePath: it.absPath })),
+      });
+      qqNote = qqRes.note;
+      if (qqNote) {
+        for (const it of savedItems) {
+          updateGalleryQqNote(dataDir, it.record.id, qqNote);
+          it.record.qqNote = qqNote;
+        }
       }
     }
+
+    return { savedItems, qqNote };
+  };
+
+  const useCloudAsync = hooks?.onAsyncDone
+    ? (req.asyncMode !== undefined ? req.asyncMode : req.source === 'tool' && settings.cloudAsyncTool)
+    : false;
+
+  if (useCloudAsync && hooks?.onAsyncDone) {
+    const jobId = `cloud-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
+    void (async () => {
+      try {
+        const res = await runCloudCore();
+        const done = buildCompletedOutcome({
+          profile,
+          savedItems: res.savedItems,
+          refCount: composed.refs.length,
+          outfitNote: composed.outfitNote,
+          missing: composed.missing,
+          noImage: composed.noImage,
+          qqNote: res.qqNote,
+          shouldSendQq,
+          settings,
+          isAsyncEvent: true,
+        });
+        await hooks.onAsyncDone?.({
+          ok: true,
+          jobId,
+          text: done.message,
+          blobs: done.blobs,
+          meta: { jobId, backend: 'cloud', filenames: res.savedItems.map((it) => it.record.filename) },
+        });
+      } catch (err) {
+        const errMsg = err instanceof Error ? err.message : String(err);
+        await hooks.onAsyncDone?.({
+          ok: false,
+          jobId,
+          text: `【云端生图失败】档案「${profile.name}」本次绘制未能完成：${errMsg}。本次未生成任何图片，请坦率告知对方失败原因（可询问是否重试或切换生图档案）。`,
+          meta: { jobId, backend: 'cloud', error: errMsg },
+        });
+      }
+    })();
+
+    return {
+      ok: true,
+      queued: true,
+      jobId,
+      message: [
+        `已提交云端后台生图任务 ${jobId}（档案：${profile.name} · ${profile.model || '云端'}），无需阻塞等待；画好或失败后都会立刻通过事件回调通知你。`,
+        composed.outfitNote ? `穿搭：${composed.outfitNote}。` : '',
+        '此刻可以先自然陪聊，切勿提前假装图片已经发出。',
+      ].filter(Boolean).join('\n'),
+      records: [],
+      composedPrompt: composed.prompt,
+      qqNote: '',
+    };
   }
 
+  const directCloud = await runCloudCore();
   const done = buildCompletedOutcome({
     profile,
-    savedItems,
+    savedItems: directCloud.savedItems,
     refCount: composed.refs.length,
     outfitNote: composed.outfitNote,
     missing: composed.missing,
     noImage: composed.noImage,
-    qqNote,
+    qqNote: directCloud.qqNote,
     shouldSendQq,
     settings,
   });
@@ -809,9 +944,9 @@ export async function executeStudioDraw(
   return {
     ok: true,
     message: done.message,
-    records: savedItems.map((it) => it.record),
+    records: directCloud.savedItems.map((it) => it.record),
     composedPrompt: composed.prompt,
-    qqNote,
+    qqNote: directCloud.qqNote,
     blobs: done.blobs,
   };
 }
@@ -993,8 +1128,10 @@ export async function handleImggenTool(
 
   if (action === 'list') {
     const limit = Math.max(1, Math.min(30, Math.round(Number(args.limit ?? 10)) || 10));
-    const records = readGalleryRecords(dataDir).slice(0, limit);
-    if (records.length === 0) return '工坊相册里还没有生成过图片。';
+    const records = readGalleryRecords(dataDir)
+      .filter((r) => !r.category || r.category === 'photo')
+      .slice(0, limit);
+    if (records.length === 0) return '工坊相册里还没有生成过常规照片。';
     const lines = [`【工坊相册 · 最近 ${records.length} 张】`];
     for (const r of records) {
       const tags = [r.outfits.length ? `穿着:${r.outfits.join('/')}` : '', r.scene ? `场景:${r.scene}` : ''].filter(Boolean);
@@ -1062,14 +1199,19 @@ export async function handleImggenTool(
       },
       hooks,
     );
-    if (!res.ok) return { text: `生成失败：${res.message}`, failed: true };
+    if (!res.ok) {
+      return {
+        text: `生成失败：${res.message}（本次未生成任何图片，请如实告知对方失败原因，切勿假装已发图）`,
+        failed: true,
+      };
+    }
     if (res.blobs?.length) {
       return { text: res.message, blobs: res.blobs };
     }
     return res.message;
   } catch (err) {
     return {
-      text: `生成失败：${err instanceof Error ? err.message : String(err)}`,
+      text: `生成失败：${err instanceof Error ? err.message : String(err)}（本次未生成任何图片，请如实告知对方失败原因，切勿假装已发图）`,
       failed: true,
     };
   }

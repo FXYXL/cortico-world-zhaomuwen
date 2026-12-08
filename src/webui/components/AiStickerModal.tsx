@@ -8,7 +8,8 @@
 import { useCallback, useEffect, useState } from 'react';
 import { Scissors, Sparkles, Upload, X } from 'lucide-react';
 import { toErrorMessage } from '../api/client';
-import type { StudioImggenOverviewPayload, WebUiPanelContext } from '../api/types';
+import type { StudioGalleryCategory, StudioImggenOverviewPayload, WebUiPanelContext } from '../api/types';
+import { GalleryPickerModal } from './GalleryPickerModal';
 
 export interface AiStickerModalProps {
   ctx: WebUiPanelContext;
@@ -18,6 +19,11 @@ export interface AiStickerModalProps {
   defaultPrompt: string;
   defaultSize?: string;
   defaultCharacterName?: string;
+  /** 可选：人物卡常驻的 Q 版三视图 / 基准参考图 dataUrl（提供时默认优先勾选此项，不混入常规立绘）。 */
+  defaultChibiRefDataUrl?: string;
+  defaultChibiRefLabel?: string;
+  /** 本次现画写入相册时的用途分类（缺省按 sticker->room_object / background->room_bg 归类）。 */
+  galleryCategory?: StudioGalleryCategory;
   onCancel: () => void;
   onConfirm: (dataUrl: string) => Promise<void> | void;
 }
@@ -240,6 +246,9 @@ export function AiStickerModal({
   defaultPrompt,
   defaultSize,
   defaultCharacterName,
+  defaultChibiRefDataUrl,
+  defaultChibiRefLabel,
+  galleryCategory,
   onCancel,
   onConfirm,
 }: AiStickerModalProps) {
@@ -247,8 +256,15 @@ export function AiStickerModal({
   const [profileId, setProfileId] = useState<string>('');
   const [prompt, setPrompt] = useState<string>(defaultPrompt);
   const [size, setSize] = useState<string>(defaultSize || (mode === 'sticker' ? '1024x1024' : '1280x768'));
-  const [useCharacterRef, setUseCharacterRef] = useState<boolean>(Boolean(defaultCharacterName));
+  const [useChibiRef, setUseChibiRef] = useState<boolean>(Boolean(defaultChibiRefDataUrl));
+  const [useCharacterRef, setUseCharacterRef] = useState<boolean>(
+    Boolean(defaultCharacterName) && !defaultChibiRefDataUrl,
+  );
+  /** 服饰选择：'none'（默认不带衣柜服装） | 'current'（跟随此刻穿着） | 'pick:<name>'（指定衣柜服饰）。 */
+  const [outfitChoice, setOutfitChoice] = useState<string>('none');
   const [extraRefGalleryId, setExtraRefGalleryId] = useState<string>('');
+  const [galleryPickerOpen, setGalleryPickerOpen] = useState<boolean>(false);
+  const [uploadedRefs, setUploadedRefs] = useState<Array<{ name: string; dataUrl: string }>>([]);
   const [autoCutout, setAutoCutout] = useState<boolean>(mode === 'sticker');
   const [tolerance, setTolerance] = useState<number>(36);
   const [drawing, setDrawing] = useState<boolean>(false);
@@ -303,6 +319,18 @@ export function AiStickerModal({
     setDrawing(true);
     setError('');
     try {
+      const extraRefDataUrls: string[] = [];
+      if (useChibiRef && defaultChibiRefDataUrl) {
+        extraRefDataUrls.push(defaultChibiRefDataUrl);
+      }
+      for (const item of uploadedRefs) {
+        if (extraRefDataUrls.length >= 3) break;
+        extraRefDataUrls.push(item.dataUrl);
+      }
+      const selectedOutfits = outfitChoice.startsWith('pick:')
+        ? [outfitChoice.slice('pick:'.length)]
+        : [];
+      const autoWardrobe = outfitChoice === 'current';
       const res = await ctx.invoke<{
         ok: boolean;
         message: string;
@@ -312,9 +340,13 @@ export function AiStickerModal({
         prompt: prompt.trim(),
         profileId: profileId || undefined,
         characters: useCharacterRef && defaultCharacterName ? [defaultCharacterName] : [],
+        outfits: selectedOutfits,
+        autoWardrobe,
+        galleryCategory: galleryCategory ?? (mode === 'background' ? 'room_bg' : 'room_object'),
         size: size.trim() || undefined,
         count: 1,
         ...(extraRefGalleryId ? { extraRefGalleryIds: [extraRefGalleryId] } : {}),
+        ...(extraRefDataUrls.length > 0 ? { extraRefDataUrls } : {}),
         asyncMode: false,
         sendQq: false,
       }]);
@@ -349,6 +381,22 @@ export function AiStickerModal({
       }
     };
     reader.readAsDataURL(file);
+  };
+
+  const handleUploadRefFiles = (files: FileList | null) => {
+    if (!files || files.length === 0) return;
+    const remain = Math.max(0, 3 - uploadedRefs.length);
+    const picked = Array.from(files).slice(0, remain);
+    for (const file of picked) {
+      const reader = new FileReader();
+      reader.onload = () => {
+        if (typeof reader.result === 'string') {
+          const url = reader.result;
+          setUploadedRefs((prev) => (prev.length >= 3 ? prev : [...prev, { name: file.name, dataUrl: url }]));
+        }
+      };
+      reader.readAsDataURL(file);
+    }
   };
 
   const handleApply = async () => {
@@ -422,34 +470,149 @@ export function AiStickerModal({
           </label>
         </div>
 
-        <div style={{ display: 'flex', gap: 12, flexWrap: 'wrap', alignItems: 'center', fontSize: 12.5 }}>
-          {defaultCharacterName && (
-            <label style={{ display: 'inline-flex', alignItems: 'center', gap: 5, cursor: 'pointer' }}>
+        <div
+          className="cw-stack-sm"
+          style={{
+            gap: 8,
+            padding: '10px 12px',
+            borderRadius: 'var(--cw-radius-sm)',
+            background: 'var(--cw-surface-muted)',
+            border: '1px solid var(--cw-border)',
+            fontSize: 12.5,
+          }}
+        >
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+            <span style={{ fontWeight: 600, color: 'var(--cw-ink-2)' }}>参考图设置（云端 / 本地 ComfyUI 均生效）</span>
+            <label
+              className="cw-btn is-sm is-ghost"
+              style={{ cursor: uploadedRefs.length >= 3 ? 'not-allowed' : 'pointer', opacity: uploadedRefs.length >= 3 ? 0.5 : 1 }}
+              title="直接从本地上传 1~3 张参考图参与本次生图"
+            >
+              <Upload size={12} /> 上传本地参考图（{uploadedRefs.length}/3）
               <input
-                type="checkbox"
-                checked={useCharacterRef}
-                onChange={(e) => setUseCharacterRef(e.target.checked)}
+                type="file"
+                accept="image/*"
+                multiple
+                disabled={uploadedRefs.length >= 3 || drawing}
+                style={{ display: 'none' }}
+                onChange={(e) => {
+                  handleUploadRefFiles(e.target.files);
+                  e.target.value = '';
+                }}
               />
-              <span>自动带入人物参考图与 LoRA（{defaultCharacterName}）</span>
             </label>
-          )}
-          {(overview?.gallery?.length ?? 0) > 0 && (
-            <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
-              <span style={{ color: 'var(--cw-ink-3)' }}>可选附加相册参考图：</span>
-              <select
-                className="cw-select"
-                style={{ width: 170 }}
-                value={extraRefGalleryId}
-                onChange={(e) => setExtraRefGalleryId(e.target.value)}
-              >
-                <option value="">（不附带）</option>
-                {(overview?.gallery ?? []).slice(0, 20).map((g) => (
-                  <option key={g.id} value={g.id}>
-                    {g.filename} · {g.prompt.slice(0, 14)}
-                  </option>
-                ))}
-              </select>
-            </label>
+          </div>
+
+          <div style={{ display: 'flex', gap: 12, flexWrap: 'wrap', alignItems: 'center' }}>
+            {defaultChibiRefDataUrl && (
+              <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6, cursor: 'pointer' }}>
+                <input
+                  type="checkbox"
+                  checked={useChibiRef}
+                  onChange={(e) => setUseChibiRef(e.target.checked)}
+                />
+                <img
+                  src={defaultChibiRefDataUrl}
+                  alt="Q版三视图参考"
+                  style={{ width: 24, height: 24, objectFit: 'cover', borderRadius: 4, border: '1px solid var(--cw-border)' }}
+                />
+                <span>使用常驻 Q 版三视图参考（{defaultChibiRefLabel || '推荐，头身比更稳'}）</span>
+              </label>
+            )}
+            {defaultCharacterName && (
+              <label style={{ display: 'inline-flex', alignItems: 'center', gap: 5, cursor: 'pointer' }}>
+                <input
+                  type="checkbox"
+                  checked={useCharacterRef}
+                  onChange={(e) => setUseCharacterRef(e.target.checked)}
+                />
+                <span>带入人物常规参考图与 LoRA（{defaultCharacterName}）</span>
+              </label>
+            )}
+            {(defaultCharacterName || defaultChibiRefDataUrl) && (
+              <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                <span style={{ color: 'var(--cw-ink-3)' }}>服饰搭配：</span>
+                <select
+                  className="cw-select"
+                  style={{ width: 210 }}
+                  value={outfitChoice}
+                  onChange={(e) => setOutfitChoice(e.target.value)}
+                >
+                  <option value="none">不带衣柜服装（按三视图/提示词）</option>
+                  {overview?.currentOutfit && (
+                    <option value="current">跟随此刻穿着（{overview.currentOutfit}）</option>
+                  )}
+                  {(overview?.libraryOptions?.outfits ?? []).map((o) => (
+                    <option key={o.id} value={`pick:${o.name}`}>
+                      {o.hasImage ? '• ' : ''}{o.name}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            )}
+            {(overview?.gallery?.length ?? 0) > 0 && (() => {
+              const pickedRec = extraRefGalleryId
+                ? overview?.gallery.find((g) => g.id === extraRefGalleryId)
+                : undefined;
+              return (
+                <div style={{ display: 'inline-flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                  <span style={{ color: 'var(--cw-ink-3)' }}>附加相册参考图：</span>
+                  <button
+                    type="button"
+                    className="cw-btn is-sm is-ghost"
+                    onClick={() => setGalleryPickerOpen(true)}
+                  >
+                    {pickedRec ? `已选：${pickedRec.filename}` : '从分类相册选图…'}
+                  </button>
+                  {pickedRec && (
+                    <button
+                      type="button"
+                      className="cw-link-btn"
+                      title="取消附加相册参考图"
+                      onClick={() => setExtraRefGalleryId('')}
+                    >
+                      <X size={12} />
+                    </button>
+                  )}
+                </div>
+              );
+            })()}
+          </div>
+
+          {uploadedRefs.length > 0 && (
+            <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
+              {uploadedRefs.map((item, idx) => (
+                <div
+                  key={`${item.name}-${idx}`}
+                  style={{
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: 6,
+                    padding: '4px 6px',
+                    borderRadius: 6,
+                    border: '1px solid var(--cw-border)',
+                    background: 'var(--cw-surface)',
+                  }}
+                >
+                  <img
+                    src={item.dataUrl}
+                    alt={item.name}
+                    style={{ width: 32, height: 32, objectFit: 'cover', borderRadius: 4 }}
+                  />
+                  <span style={{ fontSize: 11.5, maxWidth: 110, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                    {item.name}
+                  </span>
+                  <button
+                    type="button"
+                    className="cw-link-btn"
+                    title="移除这张参考图"
+                    onClick={() => setUploadedRefs((prev) => prev.filter((_, i) => i !== idx))}
+                  >
+                    <X size={12} />
+                  </button>
+                </div>
+              ))}
+            </div>
           )}
         </div>
 
@@ -569,6 +732,26 @@ export function AiStickerModal({
           </button>
         </div>
       </div>
+      {galleryPickerOpen && (
+        <GalleryPickerModal
+          ctx={ctx}
+          title="从相册挑选附加参考图"
+          records={overview?.gallery}
+          mode="single"
+          selectedIds={extraRefGalleryId ? [extraRefGalleryId] : []}
+          defaultCategory="photo"
+          clearLabel="不附带相册图"
+          onClear={() => {
+            setExtraRefGalleryId('');
+            setGalleryPickerOpen(false);
+          }}
+          onCancel={() => setGalleryPickerOpen(false)}
+          onConfirm={(ids) => {
+            setExtraRefGalleryId(ids[0] || '');
+            setGalleryPickerOpen(false);
+          }}
+        />
+      )}
     </div>
   );
 }

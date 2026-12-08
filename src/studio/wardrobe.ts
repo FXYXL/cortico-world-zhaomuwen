@@ -60,6 +60,7 @@ export function readWardrobeState(dataDir: string): WardrobeState {
     return {
       currentOutfit: cleanStr(raw.currentOutfit, 60),
       ...(cleanStr(raw.currentOutfitId, 60) ? { currentOutfitId: cleanStr(raw.currentOutfitId, 60) } : {}),
+      ...(cleanStr(raw.activeCharacterId, 80) ? { activeCharacterId: cleanStr(raw.activeCharacterId, 80) } : {}),
       ...(cleanStr(raw.situation, 32) ? { situation: cleanStr(raw.situation, 32) } : {}),
       ...(cleanStr(raw.note, 140) ? { note: cleanStr(raw.note, 140) } : {}),
       changedAt: Number(raw.changedAt) || 0,
@@ -75,6 +76,7 @@ export function writeWardrobeState(dataDir: string, next: WardrobeState): Wardro
   const normalized: WardrobeState = {
     currentOutfit: cleanStr(next.currentOutfit, 60),
     ...(cleanStr(next.currentOutfitId, 60) ? { currentOutfitId: cleanStr(next.currentOutfitId, 60) } : {}),
+    ...(cleanStr(next.activeCharacterId, 80) ? { activeCharacterId: cleanStr(next.activeCharacterId, 80) } : {}),
     ...(cleanStr(next.situation, 32) ? { situation: cleanStr(next.situation, 32) } : {}),
     ...(cleanStr(next.note, 140) ? { note: cleanStr(next.note, 140) } : {}),
     changedAt: Number(next.changedAt) || Date.now(),
@@ -111,6 +113,7 @@ export function wearOutfit(
   const saved = writeWardrobeState(dataDir, {
     currentOutfit: displayName,
     ...(found ? { currentOutfitId: found.id } : {}),
+    ...(cur.activeCharacterId ? { activeCharacterId: cur.activeCharacterId } : {}),
     ...(situation ? { situation } : {}),
     ...(note ? { note } : {}),
     changedAt: now,
@@ -124,6 +127,21 @@ export function wearOutfit(
     matchedName: displayName,
     inLibrary: Boolean(found),
   };
+}
+
+/** 设定当前默认主角色人设卡（供 2D 小房间与生图工坊自动跟随）。 */
+export function setActiveCharacter(dataDir: string, characterId: string): WardrobeState {
+  const id = cleanStr(characterId, 80);
+  const cur = readWardrobeState(dataDir);
+  if (!id) {
+    return writeWardrobeState(dataDir, { ...cur, activeCharacterId: undefined });
+  }
+  const snap = scanStudioLibrary(dataDir);
+  const hit = snap.byCategory.characters.find((c) => c.id === id || c.name === id);
+  if (!hit) {
+    throw new Error(`未找到对应人物人设卡：${id}`);
+  }
+  return writeWardrobeState(dataDir, { ...cur, activeCharacterId: hit.id });
 }
 
 /** 构造给环境提示词的极简穿搭摘要（不开内置衣柜时不调用；绝不常驻平铺整份衣柜清单）。 */

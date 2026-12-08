@@ -3,7 +3,7 @@
  * 支持手动邀请猫猫写手记、配置每日定时提醒（含可选提示词）与手记字数上限调节；
  * 阅读流支持按天折叠、日期真分页、主题筛选与关键词搜索。
  */
-import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { Bell, BookOpen, Camera, Image as ImageIcon, Save, Search, Send, Sliders } from 'lucide-react';
 import {
   formatFriendlyDay,
@@ -52,6 +52,8 @@ export function JournalView({ ctx, dashboard, loadingDashboard, refreshDashboard
   /** 同日生图相册配图联动（不侵入 journal.jsonl 结构） */
   const [galleryByDay, setGalleryByDay] = useState<Record<string, StudioGalleryRecord[]>>({});
   const [galleryThumbs, setGalleryThumbs] = useState<Record<string, string>>({});
+  const [expandedPhotoDays, setExpandedPhotoDays] = useState<Record<string, boolean>>({});
+  const loadingThumbIdsRef = useRef<Set<string>>(new Set());
   const [lightbox, setLightbox] = useState<{ url: string; record: StudioGalleryRecord } | null>(null);
 
   useEffect(() => {
@@ -83,6 +85,8 @@ export function JournalView({ ctx, dashboard, loadingDashboard, refreshDashboard
         if (!alive || ctx.signal.aborted || !Array.isArray(ov?.gallery)) return;
         const grouped: Record<string, StudioGalleryRecord[]> = {};
         for (const item of ov.gallery) {
+          // 生活手记当日配图只聚合常规工坊照片，过滤 Q 版贴纸、物件与房间底图素材
+          if (item.category && item.category !== 'photo') continue;
           const day = item.createdAt
             ? formatLocalDayKey(new Date(item.createdAt).toISOString())
             : item.date;
@@ -102,6 +106,8 @@ export function JournalView({ ctx, dashboard, loadingDashboard, refreshDashboard
   }, [ctx]);
 
   const ensureGalleryThumb = useCallback(async (id: string) => {
+    if (loadingThumbIdsRef.current.has(id)) return '';
+    loadingThumbIdsRef.current.add(id);
     try {
       const res = await ctx.invoke<{ ok: boolean; dataUrl?: string }>('studio_gallery_image', [id]);
       if (!ctx.signal.aborted && res?.ok && res.dataUrl) {
@@ -110,6 +116,8 @@ export function JournalView({ ctx, dashboard, loadingDashboard, refreshDashboard
       }
     } catch {
       // 忽略单张加载失败
+    } finally {
+      loadingThumbIdsRef.current.delete(id);
     }
     return '';
   }, [ctx]);
@@ -158,13 +166,14 @@ export function JournalView({ ctx, dashboard, loadingDashboard, refreshDashboard
   useEffect(() => {
     for (const [day] of pageGroups) {
       const photos = galleryByDay[day] ?? [];
-      for (const photo of photos.slice(0, 6)) {
+      const visiblePhotos = expandedPhotoDays[day] ? photos : photos.slice(0, 8);
+      for (const photo of visiblePhotos) {
         if (!galleryThumbs[photo.id]) {
           void ensureGalleryThumb(photo.id);
         }
       }
     }
-  }, [pageGroups, galleryByDay, galleryThumbs, ensureGalleryThumb]);
+  }, [pageGroups, galleryByDay, galleryThumbs, expandedPhotoDays, ensureGalleryThumb]);
 
   const isDayOpen = (day: string, indexInPage: number): boolean => {
     if (day in expandedDays) return expandedDays[day];
@@ -454,7 +463,7 @@ export function JournalView({ ctx, dashboard, loadingDashboard, refreshDashboard
                       >
                         <Camera size={12} /> 当日配图
                       </span>
-                      {dayPhotos.slice(0, 8).map((photo) => {
+                      {(expandedPhotoDays[day] ? dayPhotos : dayPhotos.slice(0, 8)).map((photo) => {
                         const thumb = galleryThumbs[photo.id];
                         return (
                           <button
@@ -492,6 +501,16 @@ export function JournalView({ ctx, dashboard, loadingDashboard, refreshDashboard
                           </button>
                         );
                       })}
+                      {dayPhotos.length > 8 && (
+                        <button
+                          type="button"
+                          className="cw-btn is-sm is-ghost"
+                          style={{ flexShrink: 0, height: 58, padding: '0 10px' }}
+                          onClick={() => setExpandedPhotoDays((prev) => ({ ...prev, [day]: !prev[day] }))}
+                        >
+                          {expandedPhotoDays[day] ? '收起' : `+${dayPhotos.length - 8} 张`}
+                        </button>
+                      )}
                     </div>
                   )}
                   {list.map((entry, entryIdx) => (
