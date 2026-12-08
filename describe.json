@@ -998,7 +998,7 @@
     },
     {
       "name": "companion_milestone",
-      "description": "查看、创建或补充双向纪念卡片与纪念日。action=list 查看已有纪念卡片；action=create 新建一张纪念日/纪念卡片/倒数日；action=update 给已有卡片写下或更新你的寄语（companionNote）。",
+      "description": "查看、创建或续写双向纪念卡片与纪念日。action=list 查看已有纪念卡片；action=create 新建一张纪念日/纪念卡片/倒数日；action=append（推荐续写）或 action=update 给已有卡片追加你的新寄语（默认保留原寄语不覆盖，仅 overwrite=true 时改写首条）。",
       "parameters": {
         "type": "object",
         "additionalProperties": false,
@@ -1008,12 +1008,13 @@
             "enum": [
               "list",
               "create",
-              "update"
+              "update",
+              "append"
             ]
           },
           "id": {
             "type": "string",
-            "description": "update 时填写纪念卡片 id"
+            "description": "append / update 时填写纪念卡片 id"
           },
           "date": {
             "type": "string",
@@ -1048,11 +1049,15 @@
           },
           "companionNote": {
             "type": "string",
-            "description": "你写给这一天的纪念寄语"
+            "description": "你写给这一天的纪念寄语（已有寄语时默认追加不覆盖旧内容）"
           },
           "companionMood": {
             "type": "string",
             "description": "写卡片时的心情落款，如「暖暖的」「有点得意」"
+          },
+          "overwrite": {
+            "type": "boolean",
+            "description": "仅 update 且确实要改写首条旧寄语时传 true；默认 false 保留原寄语追加"
           },
           "remember": {
             "type": "boolean",
@@ -1275,7 +1280,7 @@
           },
           "size": {
             "type": "string",
-            "description": "可选尺寸覆盖，如 1024x1024 或 3:4"
+            "description": "可选尺寸/画幅覆盖（云端与本地档案均支持）：想画横版/竖版/方图时务必显式传此参数，如 16:9、3:4、9:16、1:1、1920x1080、横版、竖版，不要只在 prompt 里写；系统会自动适配目标服务商合法尺寸"
           },
           "count": {
             "type": "integer",
