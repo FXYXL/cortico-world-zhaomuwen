@@ -1038,7 +1038,7 @@ export function ImggenDeliveryTab({
             <input
               type="text"
               className="cw-input"
-              placeholder="如 D:\Coopanion-Gemini\data\home\companion\images"
+              placeholder="如 <Coopanion实例目录>\data\home\companion\images"
               value={draft.qq.qqImageDir}
               onChange={(e) => {
                 setDraft((prev) => ({ ...prev, qq: { ...prev.qq, qqImageDir: e.target.value } }));

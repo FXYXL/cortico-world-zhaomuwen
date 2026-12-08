@@ -16,9 +16,9 @@
     "life",
     "reflection"
   ],
-  "author": "yaya-super",
+  "author": "FXYXL (based on YaYa-super)",
   "license": "MIT",
-  "homepage": "https://github.com/YaYa-super/cortico-world-private-companion",
+  "homepage": "https://github.com/FXYXL/cortico-world-private-companion-custom",
   "engines": {
     "node": ">=22"
   },
@@ -67,10 +67,10 @@
   },
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/YaYa-super/cortico-world-private-companion.git"
+    "url": "git+https://github.com/FXYXL/cortico-world-private-companion-custom.git"
   },
   "bugs": {
-    "url": "https://github.com/YaYa-super/cortico-world-private-companion/issues"
+    "url": "https://github.com/FXYXL/cortico-world-private-companion-custom/issues"
   },
   "dependencies": {},
   "devDependencies": {
