@@ -25133,151 +25133,151 @@ function Dj({ ctx: c, petDisplayName: u, initialSubTab: f }) {
                 },
                 g.id
               ))
-            ] }),
-            o.gallery.length > 0 && /* @__PURE__ */ a.jsxs(
-              "div",
-              {
-                className: "cw-stack-sm",
-                style: {
-                  gap: 6,
-                  paddingTop: 6,
-                  borderTop: "1px dashed var(--cw-border)"
-                },
-                children: [
-                  /* @__PURE__ */ a.jsxs("div", { style: { display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }, children: [
-                    /* @__PURE__ */ a.jsxs("span", { style: { fontSize: 12, color: "var(--cw-ink-3)" }, children: [
-                      "附加相册参考图（已选 ",
-                      B.length,
-                      "/3，可用于 Qwen 多图参考或云端融合）："
-                    ] }),
-                    /* @__PURE__ */ a.jsxs(
-                      "button",
-                      {
-                        type: "button",
-                        className: "cw-btn is-ghost is-sm",
-                        onClick: () => Ne((g) => !g),
-                        children: [
-                          /* @__PURE__ */ a.jsx(Ht, { size: 12 }),
-                          " ",
-                          ue ? "收起选图" : "从相册选图"
-                        ]
-                      }
-                    ),
-                    B.length > 0 && /* @__PURE__ */ a.jsxs(
-                      "button",
-                      {
-                        type: "button",
-                        className: "cw-btn is-ghost is-sm",
-                        onClick: () => re([]),
-                        children: [
-                          /* @__PURE__ */ a.jsx(Gs, { size: 12 }),
-                          " 清空参考"
-                        ]
-                      }
-                    )
+            ] })
+          ] }),
+          o.gallery.length > 0 && /* @__PURE__ */ a.jsxs(
+            "div",
+            {
+              className: "cw-stack-sm",
+              style: {
+                gap: 6,
+                paddingTop: 8,
+                borderTop: "1px dashed var(--cw-border)"
+              },
+              children: [
+                /* @__PURE__ */ a.jsxs("div", { style: { display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }, children: [
+                  /* @__PURE__ */ a.jsxs("span", { style: { fontSize: 12, color: "var(--cw-ink-3)" }, children: [
+                    "附加相册参考图（已选 ",
+                    B.length,
+                    "/3，可用于 Qwen 多图参考或云端融合）："
                   ] }),
-                  B.length > 0 && /* @__PURE__ */ a.jsx("div", { style: { display: "flex", gap: 8, flexWrap: "wrap" }, children: B.map((g) => {
-                    const de = o.gallery.find((ht) => ht.id === g), Te = it[g];
-                    return /* @__PURE__ */ a.jsxs(
-                      "div",
-                      {
-                        style: {
-                          display: "inline-flex",
-                          alignItems: "center",
-                          gap: 6,
-                          padding: "3px 8px 3px 4px",
-                          borderRadius: 999,
-                          border: "1px solid var(--cw-accent)",
-                          background: "var(--cw-surface)",
-                          fontSize: 11.5
-                        },
-                        children: [
-                          Te ? /* @__PURE__ */ a.jsx(
-                            "img",
-                            {
-                              src: Te,
-                              alt: de?.filename || g,
-                              style: { width: 22, height: 22, borderRadius: "50%", objectFit: "cover" }
-                            }
-                          ) : /* @__PURE__ */ a.jsx(Ja, { size: 14 }),
-                          /* @__PURE__ */ a.jsx("span", { children: de?.filename || g }),
-                          /* @__PURE__ */ a.jsx(
-                            "button",
-                            {
-                              type: "button",
-                              className: "cw-link-btn",
-                              title: "移除此参考图",
-                              onClick: () => re((ht) => ht.filter((pa) => pa !== g)),
-                              style: { display: "inline-flex", alignItems: "center" },
-                              children: /* @__PURE__ */ a.jsx(Gs, { size: 12 })
-                            }
-                          )
-                        ]
-                      },
-                      g
-                    );
-                  }) }),
-                  ue && /* @__PURE__ */ a.jsx(
+                  /* @__PURE__ */ a.jsxs(
+                    "button",
+                    {
+                      type: "button",
+                      className: "cw-btn is-ghost is-sm",
+                      onClick: () => Ne((g) => !g),
+                      children: [
+                        /* @__PURE__ */ a.jsx(Ht, { size: 12 }),
+                        " ",
+                        ue ? "收起选图" : "从相册选图"
+                      ]
+                    }
+                  ),
+                  B.length > 0 && /* @__PURE__ */ a.jsxs(
+                    "button",
+                    {
+                      type: "button",
+                      className: "cw-btn is-ghost is-sm",
+                      onClick: () => re([]),
+                      children: [
+                        /* @__PURE__ */ a.jsx(Gs, { size: 12 }),
+                        " 清空参考"
+                      ]
+                    }
+                  )
+                ] }),
+                B.length > 0 && /* @__PURE__ */ a.jsx("div", { style: { display: "flex", gap: 8, flexWrap: "wrap" }, children: B.map((g) => {
+                  const de = o.gallery.find((ht) => ht.id === g), Te = it[g];
+                  return /* @__PURE__ */ a.jsxs(
                     "div",
                     {
                       style: {
-                        display: "grid",
-                        gridTemplateColumns: "repeat(auto-fill, minmax(66px, 1fr))",
+                        display: "inline-flex",
+                        alignItems: "center",
                         gap: 6,
-                        padding: 8,
-                        borderRadius: "var(--cw-radius-sm)",
+                        padding: "3px 8px 3px 4px",
+                        borderRadius: 999,
+                        border: "1px solid var(--cw-accent)",
                         background: "var(--cw-surface)",
-                        border: "1px solid var(--cw-border)",
-                        maxHeight: 168,
-                        overflowY: "auto"
+                        fontSize: 11.5
                       },
-                      children: o.gallery.slice(0, 24).map((g) => {
-                        const de = it[g.id], Te = B.includes(g.id);
-                        return /* @__PURE__ */ a.jsxs(
+                      children: [
+                        Te ? /* @__PURE__ */ a.jsx(
+                          "img",
+                          {
+                            src: Te,
+                            alt: de?.filename || g,
+                            style: { width: 22, height: 22, borderRadius: "50%", objectFit: "cover" }
+                          }
+                        ) : /* @__PURE__ */ a.jsx(Ja, { size: 14 }),
+                        /* @__PURE__ */ a.jsx("span", { children: de?.filename || g }),
+                        /* @__PURE__ */ a.jsx(
                           "button",
                           {
                             type: "button",
-                            onClick: () => gs(g),
-                            title: `${g.filename} · ${g.prompt}`,
-                            style: {
-                              padding: 0,
-                              aspectRatio: "1 / 1",
-                              borderRadius: 6,
-                              overflow: "hidden",
-                              border: Te ? "2px solid var(--cw-accent)" : "1px solid var(--cw-border)",
-                              background: "var(--cw-surface-muted)",
-                              cursor: "pointer",
-                              position: "relative"
-                            },
-                            children: [
-                              de ? /* @__PURE__ */ a.jsx("img", { src: de, alt: g.filename, style: { width: "100%", height: "100%", objectFit: "cover" } }) : /* @__PURE__ */ a.jsx(Ja, { size: 16 }),
-                              Te && /* @__PURE__ */ a.jsx(
-                                "span",
-                                {
-                                  style: {
-                                    position: "absolute",
-                                    top: 2,
-                                    right: 2,
-                                    fontSize: 10,
-                                    padding: "0 4px",
-                                    borderRadius: 4,
-                                    background: "var(--cw-accent)",
-                                    color: "#fff"
-                                  },
-                                  children: "✓"
-                                }
-                              )
-                            ]
+                            className: "cw-link-btn",
+                            title: "移除此参考图",
+                            onClick: () => re((ht) => ht.filter((pa) => pa !== g)),
+                            style: { display: "inline-flex", alignItems: "center" },
+                            children: /* @__PURE__ */ a.jsx(Gs, { size: 12 })
+                          }
+                        )
+                      ]
+                    },
+                    g
+                  );
+                }) }),
+                ue && /* @__PURE__ */ a.jsx(
+                  "div",
+                  {
+                    style: {
+                      display: "grid",
+                      gridTemplateColumns: "repeat(auto-fill, minmax(66px, 1fr))",
+                      gap: 6,
+                      padding: 8,
+                      borderRadius: "var(--cw-radius-sm)",
+                      background: "var(--cw-surface)",
+                      border: "1px solid var(--cw-border)",
+                      maxHeight: 168,
+                      overflowY: "auto"
+                    },
+                    children: o.gallery.slice(0, 24).map((g) => {
+                      const de = it[g.id], Te = B.includes(g.id);
+                      return /* @__PURE__ */ a.jsxs(
+                        "button",
+                        {
+                          type: "button",
+                          onClick: () => gs(g),
+                          title: `${g.filename} · ${g.prompt}`,
+                          style: {
+                            padding: 0,
+                            aspectRatio: "1 / 1",
+                            borderRadius: 6,
+                            overflow: "hidden",
+                            border: Te ? "2px solid var(--cw-accent)" : "1px solid var(--cw-border)",
+                            background: "var(--cw-surface-muted)",
+                            cursor: "pointer",
+                            position: "relative"
                           },
-                          g.id
-                        );
-                      })
-                    }
-                  )
-                ]
-              }
-            )
-          ] })
+                          children: [
+                            de ? /* @__PURE__ */ a.jsx("img", { src: de, alt: g.filename, style: { width: "100%", height: "100%", objectFit: "cover" } }) : /* @__PURE__ */ a.jsx(Ja, { size: 16 }),
+                            Te && /* @__PURE__ */ a.jsx(
+                              "span",
+                              {
+                                style: {
+                                  position: "absolute",
+                                  top: 2,
+                                  right: 2,
+                                  fontSize: 10,
+                                  padding: "0 4px",
+                                  borderRadius: 4,
+                                  background: "var(--cw-accent)",
+                                  color: "#fff"
+                                },
+                                children: "✓"
+                              }
+                            )
+                          ]
+                        },
+                        g.id
+                      );
+                    })
+                  }
+                )
+              ]
+            }
+          )
         ] }),
         /* @__PURE__ */ a.jsxs("div", { style: { display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(150px, 1fr))", gap: 8 }, children: [
           /* @__PURE__ */ a.jsxs("label", { className: "cw-stack-sm", style: { gap: 3 }, children: [
@@ -25329,8 +25329,8 @@ function Dj({ ctx: c, petDisplayName: u, initialSubTab: f }) {
             },
             children: [
               /* @__PURE__ */ a.jsx("div", { style: { fontSize: 12, fontWeight: 600, color: "var(--cw-ink-2)" }, children: "本地 ComfyUI 可选参数（角色/服饰 LoRA 会按当前架构自动联动，这里仅做单次微调或重绘）" }),
-              /* @__PURE__ */ a.jsxs("div", { style: { display: "grid", gridTemplateColumns: "1.5fr 140px 1.4fr", gap: 8 }, children: [
-                /* @__PURE__ */ a.jsxs("label", { className: "cw-stack-sm", style: { gap: 3 }, children: [
+              /* @__PURE__ */ a.jsxs("div", { style: { display: "grid", gridTemplateColumns: "minmax(0, 1fr) 180px", gap: 10 }, children: [
+                /* @__PURE__ */ a.jsxs("label", { className: "cw-stack-sm", style: { gap: 3, minWidth: 0 }, children: [
                   /* @__PURE__ */ a.jsx("span", { style: { fontSize: 11.5, color: "var(--cw-ink-3)" }, children: "单次追加负面词（会拼在档案默认负面词后）" }),
                   /* @__PURE__ */ a.jsx(
                     "input",
@@ -25343,7 +25343,7 @@ function Dj({ ctx: c, petDisplayName: u, initialSubTab: f }) {
                     }
                   )
                 ] }),
-                /* @__PURE__ */ a.jsxs("label", { className: "cw-stack-sm", style: { gap: 3 }, children: [
+                /* @__PURE__ */ a.jsxs("label", { className: "cw-stack-sm", style: { gap: 3, minWidth: 0 }, children: [
                   /* @__PURE__ */ a.jsx("span", { style: { fontSize: 11.5, color: "var(--cw-ink-3)" }, children: "随机种子 Seed" }),
                   /* @__PURE__ */ a.jsx(
                     "input",
@@ -25355,44 +25355,44 @@ function Dj({ ctx: c, petDisplayName: u, initialSubTab: f }) {
                       onChange: (g) => Le(g.target.value.replace(/[^\d]/g, "").slice(0, 16))
                     }
                   )
-                ] }),
-                /* @__PURE__ */ a.jsxs("label", { className: "cw-stack-sm", style: { gap: 3 }, children: [
-                  /* @__PURE__ */ a.jsx("span", { style: { fontSize: 11.5, color: "var(--cw-ink-3)" }, children: "临时叠加画风 LoRA（文件名:权重 或 文件名:权重:激活词，已识别的激活词会自动带入）" }),
-                  /* @__PURE__ */ a.jsxs("div", { style: { display: "flex", gap: 6 }, children: [
-                    /* @__PURE__ */ a.jsx(
-                      "input",
-                      {
-                        type: "text",
-                        className: "cw-input",
-                        style: { flex: 1, minWidth: 0 },
-                        placeholder: "如 style.safetensors:0.75 或 style.safetensors:0.75:触发词",
-                        value: lt,
-                        onChange: (g) => ut(g.target.value)
-                      }
-                    ),
-                    Nt?.loras && Nt.loras.length > 0 && /* @__PURE__ */ a.jsxs(
-                      "select",
-                      {
-                        className: "cw-input",
-                        style: { minWidth: 128, width: "auto", flexShrink: 0 },
-                        value: "",
-                        title: "从本机 LoRA 列表快捷追加（自动套用已识别权重与激活词）",
-                        onChange: (g) => {
-                          const de = g.target.value;
-                          if (!de) return;
-                          const ht = Nt.loraMeta?.[de]?.strength ?? 0.75, pa = `${de}:${ht}`;
-                          ut((xs) => xs.trim() ? `${xs.trim()}, ${pa}` : pa);
-                        },
-                        children: [
-                          /* @__PURE__ */ a.jsx("option", { value: "", children: "+选 LoRA" }),
-                          Nt.loras.map((g) => {
-                            const de = Nt.loraMeta?.[g]?.trigger;
-                            return /* @__PURE__ */ a.jsx("option", { value: g, children: de ? `${g}（${de}）` : g }, g);
-                          })
-                        ]
-                      }
-                    )
-                  ] })
+                ] })
+              ] }),
+              /* @__PURE__ */ a.jsxs("label", { className: "cw-stack-sm", style: { gap: 3 }, children: [
+                /* @__PURE__ */ a.jsx("span", { style: { fontSize: 11.5, color: "var(--cw-ink-3)" }, children: "临时叠加画风 LoRA（文件名:权重 或 文件名:权重:激活词，已识别的激活词会自动带入）" }),
+                /* @__PURE__ */ a.jsxs("div", { style: { display: "flex", gap: 8, alignItems: "center" }, children: [
+                  /* @__PURE__ */ a.jsx(
+                    "input",
+                    {
+                      type: "text",
+                      className: "cw-input",
+                      style: { flex: 1, minWidth: 0 },
+                      placeholder: "如 style.safetensors:0.75 或 style.safetensors:0.75:触发词",
+                      value: lt,
+                      onChange: (g) => ut(g.target.value)
+                    }
+                  ),
+                  Nt?.loras && Nt.loras.length > 0 && /* @__PURE__ */ a.jsxs(
+                    "select",
+                    {
+                      className: "cw-input",
+                      style: { width: 150, maxWidth: 180, flexShrink: 0 },
+                      value: "",
+                      title: "从本机 LoRA 列表快捷追加（自动套用已识别权重与激活词）",
+                      onChange: (g) => {
+                        const de = g.target.value;
+                        if (!de) return;
+                        const ht = Nt.loraMeta?.[de]?.strength ?? 0.75, pa = `${de}:${ht}`;
+                        ut((xs) => xs.trim() ? `${xs.trim()}, ${pa}` : pa);
+                      },
+                      children: [
+                        /* @__PURE__ */ a.jsx("option", { value: "", children: "+ 选 LoRA" }),
+                        Nt.loras.map((g) => {
+                          const de = Nt.loraMeta?.[g]?.trigger;
+                          return /* @__PURE__ */ a.jsx("option", { value: g, children: de ? `${g}（${de}）` : g }, g);
+                        })
+                      ]
+                    }
+                  )
                 ] })
               ] }),
               /* @__PURE__ */ a.jsxs("div", { style: { display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap", paddingTop: 4, borderTop: "1px dashed var(--cw-border)" }, children: [

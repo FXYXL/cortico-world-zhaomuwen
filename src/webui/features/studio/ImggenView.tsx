@@ -896,17 +896,18 @@ export function ImggenView({ ctx, petDisplayName, initialSubTab }: ModuleRuntime
                     ))}
                   </div>
                 )}
+              </div>
 
-                {/* 从历史相册附加多张参考图（Qwen 2.1 多图参考 / 云端多图融合） */}
-                {data.gallery.length > 0 && (
-                  <div
-                    className="cw-stack-sm"
-                    style={{
-                      gap: 6,
-                      paddingTop: 6,
-                      borderTop: '1px dashed var(--cw-border)',
-                    }}
-                  >
+              {/* 从历史相册附加多张参考图（独占整行，避免挤在场景栏右侧） */}
+              {data.gallery.length > 0 && (
+                <div
+                  className="cw-stack-sm"
+                  style={{
+                    gap: 6,
+                    paddingTop: 8,
+                    borderTop: '1px dashed var(--cw-border)',
+                  }}
+                >
                     <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
                       <span style={{ fontSize: 12, color: 'var(--cw-ink-3)' }}>
                         附加相册参考图（已选 {extraRefGalleryIds.length}/3，可用于 Qwen 多图参考或云端融合）：
@@ -1033,9 +1034,8 @@ export function ImggenView({ ctx, petDisplayName, initialSubTab }: ModuleRuntime
                         })}
                       </div>
                     )}
-                  </div>
-                )}
-              </div>
+                </div>
+              )}
             </div>
 
             {/* 5 组关键词下拉 */}
@@ -1092,8 +1092,8 @@ export function ImggenView({ ctx, petDisplayName, initialSubTab }: ModuleRuntime
                 <div style={{ fontSize: 12, fontWeight: 600, color: 'var(--cw-ink-2)' }}>
                   本地 ComfyUI 可选参数（角色/服饰 LoRA 会按当前架构自动联动，这里仅做单次微调或重绘）
                 </div>
-                <div style={{ display: 'grid', gridTemplateColumns: '1.5fr 140px 1.4fr', gap: 8 }}>
-                  <label className="cw-stack-sm" style={{ gap: 3 }}>
+                <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1fr) 180px', gap: 10 }}>
+                  <label className="cw-stack-sm" style={{ gap: 3, minWidth: 0 }}>
                     <span style={{ fontSize: 11.5, color: 'var(--cw-ink-3)' }}>单次追加负面词（会拼在档案默认负面词后）</span>
                     <input
                       type="text"
@@ -1103,7 +1103,7 @@ export function ImggenView({ ctx, petDisplayName, initialSubTab }: ModuleRuntime
                       onChange={(e) => setLocalNegative(e.target.value)}
                     />
                   </label>
-                  <label className="cw-stack-sm" style={{ gap: 3 }}>
+                  <label className="cw-stack-sm" style={{ gap: 3, minWidth: 0 }}>
                     <span style={{ fontSize: 11.5, color: 'var(--cw-ink-3)' }}>随机种子 Seed</span>
                     <input
                       type="text"
@@ -1113,48 +1113,50 @@ export function ImggenView({ ctx, petDisplayName, initialSubTab }: ModuleRuntime
                       onChange={(e) => setLocalSeed(e.target.value.replace(/[^\d]/g, '').slice(0, 16))}
                     />
                   </label>
-                  <label className="cw-stack-sm" style={{ gap: 3 }}>
-                    <span style={{ fontSize: 11.5, color: 'var(--cw-ink-3)' }}>
-                      临时叠加画风 LoRA（文件名:权重 或 文件名:权重:激活词，已识别的激活词会自动带入）
-                    </span>
-                    <div style={{ display: 'flex', gap: 6 }}>
-                      <input
-                        type="text"
-                        className="cw-input"
-                        style={{ flex: 1, minWidth: 0 }}
-                        placeholder="如 style.safetensors:0.75 或 style.safetensors:0.75:触发词"
-                        value={extraLorasText}
-                        onChange={(e) => setExtraLorasText(e.target.value)}
-                      />
-                      {comfyProbe?.loras && comfyProbe.loras.length > 0 && (
-                        <select
-                          className="cw-input"
-                          style={{ minWidth: 128, width: 'auto', flexShrink: 0 }}
-                          value=""
-                          title="从本机 LoRA 列表快捷追加（自动套用已识别权重与激活词）"
-                          onChange={(e) => {
-                            const picked = e.target.value;
-                            if (!picked) return;
-                            const meta = comfyProbe.loraMeta?.[picked];
-                            const weight = meta?.strength ?? 0.75;
-                            const entry = `${picked}:${weight}`;
-                            setExtraLorasText((prev) => (prev.trim() ? `${prev.trim()}, ${entry}` : entry));
-                          }}
-                        >
-                          <option value="">+选 LoRA</option>
-                          {comfyProbe.loras.map((lf) => {
-                            const trig = comfyProbe.loraMeta?.[lf]?.trigger;
-                            return (
-                              <option key={lf} value={lf}>
-                                {trig ? `${lf}（${trig}）` : lf}
-                              </option>
-                            );
-                          })}
-                        </select>
-                      )}
-                    </div>
-                  </label>
                 </div>
+
+                {/* 临时叠加画风 LoRA 独立一行，下拉框固定宽度避免被超长文件名撑爆 */}
+                <label className="cw-stack-sm" style={{ gap: 3 }}>
+                  <span style={{ fontSize: 11.5, color: 'var(--cw-ink-3)' }}>
+                    临时叠加画风 LoRA（文件名:权重 或 文件名:权重:激活词，已识别的激活词会自动带入）
+                  </span>
+                  <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+                    <input
+                      type="text"
+                      className="cw-input"
+                      style={{ flex: 1, minWidth: 0 }}
+                      placeholder="如 style.safetensors:0.75 或 style.safetensors:0.75:触发词"
+                      value={extraLorasText}
+                      onChange={(e) => setExtraLorasText(e.target.value)}
+                    />
+                    {comfyProbe?.loras && comfyProbe.loras.length > 0 && (
+                      <select
+                        className="cw-input"
+                        style={{ width: 150, maxWidth: 180, flexShrink: 0 }}
+                        value=""
+                        title="从本机 LoRA 列表快捷追加（自动套用已识别权重与激活词）"
+                        onChange={(e) => {
+                          const picked = e.target.value;
+                          if (!picked) return;
+                          const meta = comfyProbe.loraMeta?.[picked];
+                          const weight = meta?.strength ?? 0.75;
+                          const entry = `${picked}:${weight}`;
+                          setExtraLorasText((prev) => (prev.trim() ? `${prev.trim()}, ${entry}` : entry));
+                        }}
+                      >
+                        <option value="">+ 选 LoRA</option>
+                        {comfyProbe.loras.map((lf) => {
+                          const trig = comfyProbe.loraMeta?.[lf]?.trigger;
+                          return (
+                            <option key={lf} value={lf}>
+                              {trig ? `${lf}（${trig}）` : lf}
+                            </option>
+                          );
+                        })}
+                      </select>
+                    )}
+                  </div>
+                </label>
 
                 {/* 图生图重绘底图 */}
                 <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap', paddingTop: 4, borderTop: '1px dashed var(--cw-border)' }}>
