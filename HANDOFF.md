@@ -1,7 +1,7 @@
 # 朝暮温-夕拾温：开发交接指南
 
 最后更新：2026-12-08（Asia/Shanghai）  
-当前版本：`0.10.1-custom.34`
+当前版本：`0.1.0`（npm 包名：`cortico-world-zhaomuwen`）
 
 这份文档面向后续维护者与协作模型，说明本插件的架构边界、数据保护约定与标准验证流程。
 
@@ -9,8 +9,9 @@
 
 本仓库是从开源项目 [YaYa-super/cortico-world-private-companion](https://github.com/YaYa-super/cortico-world-private-companion)（`0.10.1`）继续定制的独立版本：
 
-- 包名：`cortico-world-private-companion-custom`
-- World ID：`chaomuwen-xishuwen`
+- 包名：`cortico-world-zhaomuwen`
+- GitHub 仓库：`https://github.com/FXYXL/cortico-world-zhaomuwen`
+- World ID：`chaomuwen-xishuwen`（保持与已有实例配置键 `worlds.chaomuwen-xishuwen` 兼容）
 - 展示名：`朝暮温-夕拾温`
 - 配置组 ID：`world:chaomuwen-xishuwen`、`world:chaomuwen-xishuwen:memory`、`world:chaomuwen-xishuwen:experimental`
 - 运行时依赖：`dependencies: {}`（零运行时第三方依赖）

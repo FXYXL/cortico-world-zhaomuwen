@@ -1,24 +1,25 @@
 {
-  "name": "cortico-world-private-companion-custom",
-  "version": "0.10.1-custom.34",
+  "name": "cortico-world-zhaomuwen",
+  "version": "0.1.0",
   "type": "module",
-  "description": "朝暮温-夕拾温：本地陪伴、生活面板、关系记录与兼容记忆库。",
+  "description": "朝暮温-夕拾温：Coopanion 综合陪伴工作台——长期记忆与健康体检、动态日型与24h日程/时光月历/纪念墙/三轨待办、衣柜素材库、云端与本地 ComfyUI 生图工坊。",
   "keywords": [
     "cortico-world",
     "cortico",
     "coopanion",
     "companion",
-    "persona",
-    "proactive",
     "memory",
-    "portable-memory",
-    "memory-import",
-    "life",
-    "reflection"
+    "schedule",
+    "calendar",
+    "wardrobe",
+    "comfyui",
+    "image-generation",
+    "creative",
+    "local"
   ],
   "author": "FXYXL (based on YaYa-super)",
   "license": "MIT",
-  "homepage": "https://github.com/FXYXL/cortico-world-private-companion-custom",
+  "homepage": "https://github.com/FXYXL/cortico-world-zhaomuwen#readme",
   "engines": {
     "node": ">=22"
   },
@@ -33,13 +34,13 @@
     "webUiStyle": "dist/webui.css",
     "tags": [
       "companion",
-      "persona",
-      "proactive",
-      "life",
       "memory",
-      "import-export",
-      "migration",
-      "reflection"
+      "internal-state",
+      "creative",
+      "internet",
+      "local",
+      "requires-key",
+      "external-setup"
     ]
   },
   "files": [
@@ -67,10 +68,10 @@
   },
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/FXYXL/cortico-world-private-companion-custom.git"
+    "url": "git+https://github.com/FXYXL/cortico-world-zhaomuwen.git"
   },
   "bugs": {
-    "url": "https://github.com/FXYXL/cortico-world-private-companion-custom/issues"
+    "url": "https://github.com/FXYXL/cortico-world-zhaomuwen/issues"
   },
   "dependencies": {},
   "devDependencies": {
