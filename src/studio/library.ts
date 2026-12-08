@@ -20,7 +20,9 @@ import {
 import { basename, extname, join, resolve, sep } from 'node:path';
 import { ensureDir, writeJsonAtomic } from '../store.ts';
 import {
+  STUDIO_CHIBI_POSES,
   STUDIO_LIBRARY_CATEGORIES,
+  type StudioChibiPose,
   type StudioLibraryCategory,
   type StudioLibraryEntry,
   type StudioLibrarySnapshot,
@@ -181,6 +183,23 @@ function listImagesInDir(dir: string): string[] {
     .sort((a, b) => a.localeCompare(b, 'zh-CN'));
 }
 
+function listChibiSpritesInDir(entryDir: string): Partial<Record<StudioChibiPose, string>> {
+  const chibiDir = join(entryDir, 'chibi');
+  if (!existsSync(chibiDir)) return {};
+  const out: Partial<Record<StudioChibiPose, string>> = {};
+  let names: string[] = [];
+  try {
+    names = readdirSync(chibiDir);
+  } catch {
+    return out;
+  }
+  for (const pose of STUDIO_CHIBI_POSES) {
+    const found = names.find((n) => n.toLowerCase().startsWith(`${pose}.`) && IMAGE_EXT_RE.test(n));
+    if (found) out[pose] = found;
+  }
+  return out;
+}
+
 function parseEntryJson(file: string, problems: string[]): Record<string, unknown> {
   if (!existsSync(file)) return {};
   try {
@@ -243,6 +262,7 @@ export function scanStudioLibrary(dataDir: string): StudioLibrarySnapshot {
         const ordered = explicitCover && imgs.includes(explicitCover)
           ? [explicitCover, ...imgs.filter((i) => i !== explicitCover)]
           : imgs;
+        const chibiSprites = category === 'characters' ? listChibiSpritesInDir(full) : undefined;
         byCategory[category].push({
           id: itemName,
           category,
@@ -259,6 +279,7 @@ export function scanStudioLibrary(dataDir: string): StudioLibrarySnapshot {
           loras: cleanLoras(meta.loras),
           cover: ordered[0] ?? '',
           images: ordered,
+          ...(chibiSprites && Object.keys(chibiSprites).length > 0 ? { chibiSprites } : {}),
           loose: false,
           updatedAt: Number(meta.updatedAt) || Math.round(st.mtimeMs),
         });
@@ -692,4 +713,134 @@ export function readStudioImageDataUrl(
   } catch (err) {
     return { ok: false, error: err instanceof Error ? err.message : String(err) };
   }
+}
+
+export function isValidChibiPose(value: unknown): value is StudioChibiPose {
+  return typeof value === 'string' && (STUDIO_CHIBI_POSES as readonly string[]).includes(value);
+}
+
+/** 为人物人设卡保存一张透明底 Q 版贴纸（存放在 <entryDir>/chibi/<pose>.<ext>）。 */
+export function saveStudioChibiSprite(
+  dataDir: string,
+  entryId: string,
+  pose: StudioChibiPose,
+  input: { dataUrl?: string; filePath?: string },
+): { entry: StudioLibraryEntry; filename: string } {
+  if (!isValidChibiPose(pose)) {
+    throw new Error(`不支持的 Q 版姿态：${String(pose)}`);
+  }
+  const safeId = safeSlug(entryId);
+  if (!safeId) throw new Error('人物条目 ID 不能为空');
+  const dir = ensureEntryDirectory(dataDir, 'characters', safeId);
+  const chibiDir = assertInside(dir, join(dir, 'chibi'));
+  ensureDir(chibiDir);
+
+  let bytes: Buffer;
+  let ext: string;
+  if (input.dataUrl) {
+    const decoded = decodeImageDataUrl(input.dataUrl);
+    bytes = decoded.bytes;
+    ext = decoded.ext;
+  } else if (input.filePath) {
+    const srcPath = String(input.filePath).trim();
+    if (!srcPath || !existsSync(srcPath) || !statSync(srcPath).isFile()) {
+      throw new Error('指定的 Q 版贴纸文件不存在');
+    }
+    const st = statSync(srcPath);
+    if (st.size <= 0 || st.size > MAX_IMAGE_BYTES) {
+      throw new Error('Q 版贴纸文件为空或超过 10MB 上限');
+    }
+    bytes = readFileSync(srcPath);
+    const sniffed = sniffStudioImage(bytes);
+    if (!sniffed) throw new Error('指定文件不是受支持的图片格式');
+    ext = sniffed.ext;
+  } else {
+    throw new Error('需要提供图片内容（dataUrl）或本地文件路径（filePath）');
+  }
+
+  try {
+    for (const old of readdirSync(chibiDir)) {
+      if (old.toLowerCase().startsWith(`${pose}.`)) {
+        unlinkSync(assertInside(chibiDir, join(chibiDir, old)));
+      }
+    }
+  } catch {
+    // 忽略旧文件清理异常
+  }
+
+  const filename = `${pose}.${ext}`;
+  writeFileSync(assertInside(chibiDir, join(chibiDir, filename)), bytes);
+
+  const snap = scanStudioLibrary(dataDir);
+  const entry = snap.byCategory.characters.find((e) => e.id === safeId);
+  if (!entry) throw new Error('保存 Q 版贴纸后刷新人物卡失败');
+  return { entry, filename };
+}
+
+/** 删除人物人设卡指定姿态的 Q 版贴纸。 */
+export function removeStudioChibiSprite(
+  dataDir: string,
+  entryId: string,
+  pose: StudioChibiPose,
+): StudioLibraryEntry | null {
+  if (!isValidChibiPose(pose)) return null;
+  const safeId = safeSlug(entryId);
+  if (!safeId) return null;
+  const dir = assertInside(join(studioLibraryRoot(dataDir), 'characters'), join(studioLibraryRoot(dataDir), 'characters', safeId));
+  const chibiDir = join(dir, 'chibi');
+  if (existsSync(chibiDir)) {
+    try {
+      for (const old of readdirSync(chibiDir)) {
+        if (old.toLowerCase().startsWith(`${pose}.`)) {
+          unlinkSync(assertInside(chibiDir, join(chibiDir, old)));
+        }
+      }
+    } catch {
+      // 忽略
+    }
+  }
+  const snap = scanStudioLibrary(dataDir);
+  return snap.byCategory.characters.find((e) => e.id === safeId) ?? null;
+}
+
+/** 读取人物人设卡指定姿态的 Q 版贴纸为 dataUrl（无精确姿态时可按回退顺序读取）。 */
+export function readStudioChibiDataUrl(
+  dataDir: string,
+  entryId: string,
+  pose: StudioChibiPose,
+  allowFallback = false,
+): { ok: true; pose: StudioChibiPose; mime: string; dataUrl: string } | { ok: false; error: string } {
+  const safeId = safeSlug(entryId);
+  if (!safeId) return { ok: false, error: '无效人物条目 ID' };
+  const snap = scanStudioLibrary(dataDir);
+  const entry = snap.byCategory.characters.find((e) => e.id === safeId);
+  if (!entry?.chibiSprites) return { ok: false, error: '该人物尚未配置 Q 版贴纸' };
+
+  const order: StudioChibiPose[] = allowFallback
+    ? [pose, 'idle', 'sit', 'wave', 'sleep']
+    : [pose];
+  let hitPose: StudioChibiPose | null = null;
+  let filename = '';
+  for (const p of order) {
+    const f = entry.chibiSprites[p];
+    if (f) {
+      hitPose = p;
+      filename = f;
+      break;
+    }
+  }
+  if (!hitPose || !filename) return { ok: false, error: '未找到对应姿态的 Q 版贴纸' };
+
+  const dir = join(studioLibraryRoot(dataDir), 'characters', safeId, 'chibi');
+  const full = assertInside(dir, join(dir, filename));
+  if (!existsSync(full)) return { ok: false, error: '贴纸文件已不在磁盘上' };
+  const bytes = readFileSync(full);
+  const sniffed = sniffStudioImage(bytes);
+  const mime = sniffed?.mime || 'image/png';
+  return {
+    ok: true,
+    pose: hitPose,
+    mime,
+    dataUrl: `data:${mime};base64,${bytes.toString('base64')}`,
+  };
 }

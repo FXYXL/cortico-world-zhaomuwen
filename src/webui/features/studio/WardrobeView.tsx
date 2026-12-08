@@ -28,6 +28,7 @@ import {
 } from 'lucide-react';
 import { toErrorMessage } from '../../api/client';
 import type {
+  StudioChibiPose,
   StudioLibraryCategory,
   StudioLibraryEntry,
   StudioLibraryOverviewPayload,
@@ -35,7 +36,15 @@ import type {
   WardrobeListConfigPayload,
   WardrobeState,
 } from '../../api/types';
+import { AiStickerModal } from '../../components/AiStickerModal';
 import type { ModuleRuntimeProps } from '../../shell/types';
+
+const CHIBI_POSE_META: ReadonlyArray<{ id: StudioChibiPose; label: string; promptHint: string }> = [
+  { id: 'idle', label: '站立 / 待机', promptHint: '开心站立，微微歪头露出温柔笑容，姿态自然可爱' },
+  { id: 'sit', label: '坐姿 / 专注', promptHint: '乖巧端正坐姿，手里捧着热饮或小书本，神情柔和专注' },
+  { id: 'sleep', label: '睡觉 / 休息', promptHint: '甜甜蜷缩或趴睡熟睡姿态，闭眼安稳浅笑，抱着软软的小抱枕' },
+  { id: 'wave', label: '挥手 / 开心', promptHint: '元气单手挥手打招呼，眼神明亮开心，充满迎接感' },
+];
 
 const CATEGORY_TABS: ReadonlyArray<{
   id: StudioLibraryCategory;
@@ -215,6 +224,17 @@ export function WardrobeView({ ctx, petDisplayName, refreshDashboard }: ModuleRu
   const inflightRef = useRef<Set<string>>(new Set());
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
+  /** 人物人设卡：2D 房间透明 Q 版贴纸缓存与 AI 现画弹窗状态 */
+  const [chibiCache, setChibiCache] = useState<Record<string, string>>({});
+  const [chibiBusyPose, setChibiBusyPose] = useState<string>('');
+  const [aiChibiModal, setAiChibiModal] = useState<{
+    entryId: string;
+    characterName: string;
+    pose: StudioChibiPose;
+    poseLabel: string;
+    promptHint: string;
+  } | null>(null);
+
   const load = useCallback(async () => {
     setLoading(true);
     setError('');
@@ -233,6 +253,75 @@ export function WardrobeView({ ctx, petDisplayName, refreshDashboard }: ModuleRu
   useEffect(() => {
     void load();
   }, [load]);
+
+  const loadChibiForEntry = useCallback(async (entryId: string, poses: StudioChibiPose[]) => {
+    for (const pose of poses) {
+      const key = `${entryId}:${pose}`;
+      try {
+        const res = await ctx.invoke<{ ok: boolean; dataUrl?: string }>('studio_chibi_image', [entryId, pose]);
+        if (!ctx.signal.aborted && res?.ok && res.dataUrl) {
+          setChibiCache((prev) => ({ ...prev, [key]: res.dataUrl! }));
+        }
+      } catch {
+        // 忽略
+      }
+    }
+  }, [ctx]);
+
+  useEffect(() => {
+    if (!editing || editing.isNew || editing.category !== 'characters' || !editing.id || !data) return;
+    const entry = data.byCategory.characters.find((e) => e.id === editing.id);
+    const poses = Object.keys(entry?.chibiSprites ?? {}) as StudioChibiPose[];
+    if (poses.length > 0) {
+      void loadChibiForEntry(editing.id, poses);
+    }
+  }, [editing, data, loadChibiForEntry]);
+
+  const handleSaveChibi = async (
+    entryId: string,
+    pose: StudioChibiPose,
+    payload: { dataUrl?: string; presetId?: 'cat' | 'whale' },
+  ) => {
+    setChibiBusyPose(pose);
+    setError('');
+    try {
+      const res = await ctx.invoke<{
+        byCategory: Record<StudioLibraryCategory, StudioLibraryEntry[]>;
+        problems: string[];
+      }>('studio_chibi_save', [{ id: entryId, pose, ...payload }]);
+      setData((prev) => (prev ? { ...prev, byCategory: res.byCategory, problems: res.problems } : prev));
+      const img = await ctx.invoke<{ ok: boolean; dataUrl?: string }>('studio_chibi_image', [entryId, pose]);
+      if (img?.ok && img.dataUrl) {
+        setChibiCache((prev) => ({ ...prev, [`${entryId}:${pose}`]: img.dataUrl! }));
+      }
+      setNotice(`已更新 Q 版贴纸（${CHIBI_POSE_META.find((m) => m.id === pose)?.label ?? pose}）`);
+    } catch (err) {
+      setError(toErrorMessage(err));
+    } finally {
+      setChibiBusyPose('');
+    }
+  };
+
+  const handleRemoveChibi = async (entryId: string, pose: StudioChibiPose) => {
+    setChibiBusyPose(pose);
+    setError('');
+    try {
+      const res = await ctx.invoke<{
+        byCategory: Record<StudioLibraryCategory, StudioLibraryEntry[]>;
+        problems: string[];
+      }>('studio_chibi_remove', [entryId, pose]);
+      setData((prev) => (prev ? { ...prev, byCategory: res.byCategory, problems: res.problems } : prev));
+      setChibiCache((prev) => {
+        const next = { ...prev };
+        delete next[`${entryId}:${pose}`];
+        return next;
+      });
+    } catch (err) {
+      setError(toErrorMessage(err));
+    } finally {
+      setChibiBusyPose('');
+    }
+  };
 
   const ensureImageLoaded = useCallback(
     async (category: StudioLibraryCategory, id: string, filename: string) => {
@@ -1224,6 +1313,151 @@ export function WardrobeView({ ctx, petDisplayName, refreshDashboard }: ModuleRu
             )}
           </div>
 
+          {/* 人物人设卡专属：2D 小房间透明底 Q 版小人贴纸槽 */}
+          {editing.category === 'characters' && !editing.isNew && editing.id && (() => {
+            const currentEntry = data?.byCategory.characters.find((e) => e.id === editing.id);
+            return (
+              <div
+                className="cw-stack-sm"
+                style={{
+                  gap: 8,
+                  padding: '10px 12px',
+                  borderRadius: 'var(--cw-radius-sm)',
+                  background: 'var(--cw-surface-muted)',
+                  border: '1px solid var(--cw-border)',
+                }}
+              >
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                  <span style={{ fontSize: 12, fontWeight: 600, color: 'var(--cw-ink-2)' }}>
+                    2D 小房间 · 透明底 Q 版小人贴纸（按日程自动切换姿态）
+                  </span>
+                  <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                    <button
+                      type="button"
+                      className="cw-btn is-ghost is-sm"
+                      disabled={Boolean(chibiBusyPose)}
+                      onClick={async () => {
+                        for (const p of ['idle', 'sit', 'sleep'] as StudioChibiPose[]) {
+                          await handleSaveChibi(editing.id, p, { presetId: 'cat' });
+                        }
+                      }}
+                    >
+                      一键套用猫猫预设
+                    </button>
+                    <button
+                      type="button"
+                      className="cw-btn is-ghost is-sm"
+                      disabled={Boolean(chibiBusyPose)}
+                      onClick={async () => {
+                        for (const p of ['idle', 'sit', 'sleep'] as StudioChibiPose[]) {
+                          await handleSaveChibi(editing.id, p, { presetId: 'whale' });
+                        }
+                      }}
+                    >
+                      一键套用小鲸鱼预设
+                    </button>
+                  </div>
+                </div>
+                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(150px, 1fr))', gap: 8 }}>
+                  {CHIBI_POSE_META.map((meta) => {
+                    const hasSprite = Boolean(currentEntry?.chibiSprites?.[meta.id]);
+                    const thumb = chibiCache[`${editing.id}:${meta.id}`] || '';
+                    const busy = chibiBusyPose === meta.id;
+                    return (
+                      <div
+                        key={meta.id}
+                        style={{
+                          padding: 8,
+                          borderRadius: 8,
+                          border: '1px solid var(--cw-border)',
+                          background: 'var(--cw-surface)',
+                          display: 'flex',
+                          flexDirection: 'column',
+                          gap: 6,
+                        }}
+                      >
+                        <div style={{ fontSize: 11.5, fontWeight: 600 }}>{meta.label}</div>
+                        <div
+                          style={{
+                            height: 92,
+                            borderRadius: 6,
+                            display: 'flex',
+                            alignItems: 'center',
+                            justifyContent: 'center',
+                            backgroundImage:
+                              'linear-gradient(45deg, #eceef2 25%, transparent 25%), linear-gradient(-45deg, #eceef2 25%, transparent 25%), linear-gradient(45deg, transparent 75%, #eceef2 75%), linear-gradient(-45deg, transparent 75%, #eceef2 75%)',
+                            backgroundSize: '12px 12px',
+                            backgroundPosition: '0 0, 0 6px, 6px -6px, -6px 0px',
+                            backgroundColor: '#fff',
+                            overflow: 'hidden',
+                            cursor: thumb ? 'pointer' : 'default',
+                          }}
+                          onClick={() => thumb && setLightboxUrl(thumb)}
+                        >
+                          {thumb ? (
+                            <img src={thumb} alt={meta.label} style={{ maxHeight: 88, maxWidth: '100%', objectFit: 'contain' }} />
+                          ) : (
+                            <span className="cw-time">{hasSprite ? '加载中…' : '未配置'}</span>
+                          )}
+                        </div>
+                        <div style={{ display: 'flex', gap: 4, flexWrap: 'wrap' }}>
+                          <label className="cw-btn is-ghost is-sm" style={{ cursor: 'pointer', flex: 1, justifyContent: 'center' }}>
+                            <Upload size={11} /> 上传
+                            <input
+                              type="file"
+                              accept="image/png,image/webp,image/jpeg"
+                              style={{ display: 'none' }}
+                              disabled={busy}
+                              onChange={(e) => {
+                                const f = e.target.files?.[0];
+                                e.target.value = '';
+                                if (!f) return;
+                                const reader = new FileReader();
+                                reader.onload = () => {
+                                  if (typeof reader.result === 'string') {
+                                    void handleSaveChibi(editing.id, meta.id, { dataUrl: reader.result });
+                                  }
+                                };
+                                reader.readAsDataURL(f);
+                              }}
+                            />
+                          </label>
+                          <button
+                            type="button"
+                            className="cw-btn is-sm"
+                            disabled={busy}
+                            style={{ flex: 1, justifyContent: 'center' }}
+                            title="复用生图工坊档案现场生成并自动抠底"
+                            onClick={() => setAiChibiModal({
+                              entryId: editing.id,
+                              characterName: editing.name || currentEntry?.name || '',
+                              pose: meta.id,
+                              poseLabel: meta.label,
+                              promptHint: meta.promptHint,
+                            })}
+                          >
+                            <Sparkles size={11} /> AI 现画
+                          </button>
+                          {hasSprite && (
+                            <button
+                              type="button"
+                              className="cw-btn is-danger is-sm"
+                              disabled={busy}
+                              title="移除该姿态贴纸"
+                              onClick={() => void handleRemoveChibi(editing.id, meta.id)}
+                            >
+                              <Trash2 size={11} />
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            );
+          })()}
+
           {/* 本地 ComfyUI LoRA 绑定（可折叠） */}
           <div style={{ borderTop: '1px dashed var(--cw-border)', paddingTop: 8 }}>
             <button
@@ -1563,6 +1797,26 @@ export function WardrobeView({ ctx, petDisplayName, refreshDashboard }: ModuleRu
         <div className="cw-studio-lightbox" onClick={() => setLightboxUrl('')}>
           <img src={lightboxUrl} alt="参考图预览" onClick={(e) => e.stopPropagation()} />
         </div>
+      )}
+
+      {/* 人物人设卡 · AI 现画透明底 Q 版贴纸弹窗 */}
+      {aiChibiModal && (
+        <AiStickerModal
+          ctx={ctx}
+          title={`为「${aiChibiModal.characterName || '角色'}」现画 Q 版贴纸（${aiChibiModal.poseLabel}）`}
+          mode="sticker"
+          defaultCharacterName={aiChibiModal.characterName}
+          defaultSize="1024x1024"
+          defaultPrompt={[
+            `单人完整全身 Q 版二头身萌系贴纸立绘，严格还原角色外貌与服装特征，姿态：${aiChibiModal.promptHint}。`,
+            '必须使用绝对干净均匀的纯绿色背景（#00FF00 pure flat bright neon green chroma key background），人物脚下和四周严禁任何投影、地板、光晕或文字，画面居中四周留出 10% 纯绿边距，边缘清晰干净以便一键去底。',
+          ].join('\n')}
+          onCancel={() => setAiChibiModal(null)}
+          onConfirm={async (dataUrl) => {
+            await handleSaveChibi(aiChibiModal.entryId, aiChibiModal.pose, { dataUrl });
+            setAiChibiModal(null);
+          }}
+        />
       )}
     </div>
   );

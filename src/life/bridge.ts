@@ -35,6 +35,7 @@ import {
 import { buildWardrobeEnvLine } from '../studio/wardrobe.ts';
 import { buildImggenEnvLine } from '../studio/imggen-service.ts';
 import { readGalleryRecords } from '../studio/imggen-store.ts';
+import { buildRoomEnvLine } from '../room/service.ts';
 import {
   ensureStatutoryYear,
   getStatutoryYearDays,
@@ -452,6 +453,7 @@ export class LifeService {
     return {
       wardrobe: cfg.builtinWardrobeEnabled === true,
       imggen: cfg.builtinImggenEnabled === true,
+      room: cfg.builtinRoomEnabled === true,
     };
   }
 
@@ -472,6 +474,9 @@ export class LifeService {
     }
     if (cfg.builtinImggenEnabled) {
       parts.push(buildImggenEnvLine(this.host.dataDir));
+    }
+    if (cfg.builtinRoomEnabled) {
+      parts.push(buildRoomEnvLine(this.host.dataDir));
     }
     return parts.join('\n');
   }

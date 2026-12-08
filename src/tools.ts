@@ -522,6 +522,28 @@ export const TOOL_SPECS: ToolSpec[] = [
     tags: ['read', 'write'],
     usage: '对方要自拍/生活照或你在外出、吃饭、换新衣服想留一张照片时使用；连续出图前记得克制。',
   },
+  {
+    name: 'companion_room',
+    description:
+      '内置 2D 温馨小房间联动工具：action=look 查看房间此刻天色、暖灯、墙上挂画与主人留的小纸条；'
+      + 'action=move 移动到房间某个角落（desk/bed/sofa/window/away）并附一句状态；'
+      + 'action=note 在房间书桌上留一张小纸条给主人看；'
+      + 'action=lamp 开关暖灯或恢复自动（on/off/auto/toggle）；'
+      + 'action=frame 把相册里的某张照片挂进墙上相框。',
+    parameters: obj(
+      {
+        action: { type: 'string', enum: ['look', 'move', 'note', 'lamp', 'frame'] },
+        spot: { type: 'string', enum: ['desk', 'bed', 'sofa', 'window', 'away'], description: 'move 时的目标房间角落' },
+        pose: { type: 'string', enum: ['idle', 'sit', 'sleep', 'wave'], description: 'move 时可选 Q 版姿态' },
+        note: { type: 'string', description: 'move 时的简短状态，或 note 时的桌上小纸条内容' },
+        lamp: { type: 'string', enum: ['on', 'off', 'auto', 'toggle'], description: 'lamp 时的暖灯模式' },
+        file: { type: 'string', description: 'frame 时指定相册图片文件名或 ID，留空则挂最新一张' },
+      },
+      ['action'],
+    ),
+    tags: ['read', 'write'],
+    usage: '切换房间活动角落、画完新图挂进相框、开关暖灯或想给主人留一张桌上小纸条时使用。',
+  },
 ];
 
 /** 给人看的一句话（设置页与市场）。 */
@@ -545,4 +567,5 @@ export const TOOL_SUMMARIES: Record<string, string> = {
   companion_milestone: '查看、创建或续写共同的纪念日与纪念卡片。',
   companion_wardrobe: '查看内置衣柜与素材库、换装或收录新服饰与人设图。',
   companion_draw: '使用内置生图工坊画图、存相册、查词表或发往 QQ。',
+  companion_room: '查看或同步 2D 温馨小房间位置、暖灯、墙上挂画与桌上小纸条。',
 };

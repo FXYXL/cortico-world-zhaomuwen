@@ -46,14 +46,32 @@ import { buildLocalHolidaysForYear } from './life/chinese-calendar.ts';
 import { LifeService } from './life/bridge.ts';
 import {
   addStudioEntryImage,
+  isValidChibiPose,
   isValidLibraryCategory,
+  readStudioChibiDataUrl,
   readStudioImageDataUrl,
+  removeStudioChibiSprite,
   removeStudioEntry,
   removeStudioEntryImage,
+  saveStudioChibiSprite,
   scanStudioLibrary,
   setStudioEntryCover,
   upsertStudioEntry,
 } from './studio/library.ts';
+import {
+  buildRoomNowPreview,
+  buildRoomSnapshot,
+  handleRoomTool,
+} from './room/service.ts';
+import {
+  addRoomNote,
+  deleteRoomNote,
+  readBuiltinPresetSpriteDataUrl,
+  resolveBuiltinPresetSpritePath,
+  saveRoomAsset,
+  writeRoomState,
+} from './room/store.ts';
+import type { RoomPresetCharacter, RoomState } from './room/types.ts';
 import { handleWardrobeTool, readWardrobeState, wearOutfit } from './studio/wardrobe.ts';
 import { testCloudProfile } from './studio/cloud-provider.ts';
 import {
@@ -273,6 +291,7 @@ export class CompanionWorld implements World {
       if (spec.name === 'companion_web' && !this.cfg().webSearchEnabled) return false;
       if (spec.name === 'companion_wardrobe' && !this.cfg().builtinWardrobeEnabled) return false;
       if (spec.name === 'companion_draw' && !this.cfg().builtinImggenEnabled) return false;
+      if (spec.name === 'companion_room' && !this.cfg().builtinRoomEnabled) return false;
       return true;
     });
     return specs.map((spec) => ({
@@ -346,6 +365,19 @@ export class CompanionWorld implements World {
       }
       case 'companion_draw':
         return handleImggenTool(this.dataDir, args, this.studioDrawHooks());
+      case 'companion_room': {
+        const live = this.life.getTodayDashboardLive(new Date());
+        return Promise.resolve(
+          handleRoomTool(this.dataDir, args, {
+            tz: this.tz(),
+            sleeping: this.state.sleeping,
+            activity: this.state.activity,
+            location: this.state.location,
+            weather: this.state.weather,
+            currentSegment: live?.currentSegment ?? null,
+          }),
+        );
+      }
       default:
         return Promise.resolve(`未知工具 ${name}`);
     }
@@ -415,9 +447,10 @@ export class CompanionWorld implements World {
           getMethods: [
             'dashboard', 'overview', 'constellation', 'search', 'records', 'recent', 'mind', 'merges', 'unmerge', 'memory_health',
             'life_overview', 'life_preview_weights', 'calendar_month', 'calendar_day', 'todos_list',
-            'studio_library_overview', 'studio_library_image',
+            'studio_library_overview', 'studio_library_image', 'studio_chibi_image',
             'studio_imggen_overview', 'studio_gallery_image',
             'studio_comfy_probe', 'studio_comfy_queue',
+            'room_snapshot', 'room_preset_sprite',
           ],
         },
         { id: 'settings', title: '配置', description: '按生活场景浏览和搜索配置。' },
@@ -886,7 +919,98 @@ export class CompanionWorld implements World {
         },
       };
     }
+    if (method === 'studio_chibi_image') {
+      const id = String(args[0] ?? '');
+      const pose = args[1];
+      if (!isValidChibiPose(pose)) return { ok: false, error: '无效的 Q 版姿态' };
+      return readStudioChibiDataUrl(this.dataDir, id, pose, false);
+    }
+    if (method === 'studio_chibi_save') {
+      const payload = (args[0] && typeof args[0] === 'object' ? args[0] : {}) as Record<string, unknown>;
+      const id = String(payload.id ?? '');
+      const pose = payload.pose;
+      if (!isValidChibiPose(pose)) throw new Error('无效的 Q 版姿态');
+      let filePath: string | undefined;
+      if (typeof payload.presetId === 'string' && (payload.presetId === 'cat' || payload.presetId === 'whale')) {
+        const resolved = resolveBuiltinPresetSpritePath(payload.presetId, pose);
+        if (!resolved) throw new Error('未找到对应的内置预设贴纸');
+        filePath = resolved;
+      }
+      const res = saveStudioChibiSprite(this.dataDir, id, pose, {
+        dataUrl: typeof payload.dataUrl === 'string' ? payload.dataUrl : undefined,
+        filePath,
+      });
+      const library = scanStudioLibrary(this.dataDir);
+      return { ...res, byCategory: library.byCategory, problems: library.problems };
+    }
+    if (method === 'studio_chibi_remove') {
+      const id = String(args[0] ?? '');
+      const pose = args[1];
+      if (!isValidChibiPose(pose)) throw new Error('无效的 Q 版姿态');
+      const entry = removeStudioChibiSprite(this.dataDir, id, pose);
+      const library = scanStudioLibrary(this.dataDir);
+      return { entry, byCategory: library.byCategory, problems: library.problems };
+    }
+    if (method === 'room_snapshot') {
+      return this.buildCurrentRoomSnapshot();
+    }
+    if (method === 'room_preset_sprite') {
+      const presetId: RoomPresetCharacter = args[0] === 'whale' ? 'whale' : 'cat';
+      const pose = isValidChibiPose(args[1]) ? args[1] : 'idle';
+      const hit = readBuiltinPresetSpriteDataUrl(presetId, pose);
+      return hit ? { ok: true, ...hit } : { ok: false, error: '未找到内置预设贴纸' };
+    }
+    if (method === 'room_save_state') {
+      const next = (args[0] && typeof args[0] === 'object' ? args[0] : {}) as RoomState;
+      writeRoomState(this.dataDir, next);
+      return this.buildCurrentRoomSnapshot();
+    }
+    if (method === 'room_upload_asset') {
+      const payload = (args[0] && typeof args[0] === 'object' ? args[0] : {}) as Record<string, unknown>;
+      const dataUrl = String(payload.dataUrl ?? '');
+      const prefix = typeof payload.prefix === 'string' ? payload.prefix : 'room';
+      return saveRoomAsset(this.dataDir, dataUrl, prefix);
+    }
+    if (method === 'room_add_note') {
+      const payload = (args[0] && typeof args[0] === 'object' ? args[0] : {}) as Record<string, unknown>;
+      const text = String(payload.text ?? '');
+      const by = payload.by === 'companion' ? 'companion' : 'owner';
+      addRoomNote(this.dataDir, { by, text });
+      return this.buildCurrentRoomSnapshot();
+    }
+    if (method === 'room_delete_note') {
+      const id = String(args[0] ?? '');
+      deleteRoomNote(this.dataDir, id);
+      return this.buildCurrentRoomSnapshot();
+    }
+    if (method === 'room_send_cue') {
+      const text = String(args[0] ?? '').trim().slice(0, 240);
+      if (!text) throw new Error('提示内容不能为空');
+      const pushed = await this.push('companion.life.free', `【来自小房间的轻互动】${text}`, 'flush');
+      return { ok: true, delivered: pushed?.delivered === true };
+    }
     return undefined;
+  }
+
+  /** 构造当前时刻的 2D 小房间实时快照。 */
+  private buildCurrentRoomSnapshot(now = new Date()) {
+    const live = this.life.getTodayDashboardLive(now);
+    const todos = this.life.listUnifiedTodos();
+    const openTodos = todos.filter((t) => t.status === 'open');
+    const openPromises = openTodos.filter((t) => t.track === 'promise');
+    return buildRoomSnapshot({
+      dataDir: this.dataDir,
+      tz: this.tz(),
+      now,
+      sleeping: this.state.sleeping,
+      activity: this.state.activity,
+      location: this.state.location,
+      weather: this.state.weather,
+      currentSegment: live?.currentSegment ?? null,
+      journal: readJournal(this.dataDir, 20),
+      openTodosCount: openTodos.length,
+      openPromisesCount: openPromises.length,
+    });
   }
 
   /** 记忆面板的服务端方法：只读为主，唯一写操作是撤销合并。 */
@@ -1032,8 +1156,25 @@ export class CompanionWorld implements World {
         builtins: {
           wardrobe: this.cfg().builtinWardrobeEnabled === true,
           imggen: this.cfg().builtinImggenEnabled === true,
+          room: this.cfg().builtinRoomEnabled === true,
+          roomShowInNow: this.cfg().roomShowInNow !== false,
         },
         wardrobeNow: this.cfg().builtinWardrobeEnabled ? readWardrobeState(this.dataDir) : null,
+        roomPreview: this.cfg().builtinRoomEnabled && this.cfg().roomShowInNow !== false
+          ? buildRoomNowPreview({
+              dataDir: this.dataDir,
+              tz: this.tz(),
+              now,
+              sleeping: this.state.sleeping,
+              activity: this.state.activity,
+              location: this.state.location,
+              weather: this.state.weather,
+              currentSegment: this.life.getTodayDashboardLive(now)?.currentSegment ?? null,
+              journal,
+              openTodosCount: 0,
+              openPromisesCount: store.openThreads(0).length,
+            })
+          : null,
         timeline,
         mind: mind.slice(-8),
         memory: {

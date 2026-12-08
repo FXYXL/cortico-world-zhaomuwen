@@ -14,6 +14,17 @@ export const STUDIO_CATEGORY_LABELS: Record<StudioLibraryCategory, string> = {
   props: '道具库',
 };
 
+export const STUDIO_CHIBI_POSES = ['idle', 'sit', 'sleep', 'wave'] as const;
+
+export type StudioChibiPose = (typeof STUDIO_CHIBI_POSES)[number];
+
+export const STUDIO_CHIBI_POSE_LABELS: Record<StudioChibiPose, string> = {
+  idle: '站立 / 待机',
+  sit: '坐姿 / 专注',
+  sleep: '睡觉 / 休息',
+  wave: '挥手 / 开心',
+};
+
 /** 通用本地 ComfyUI LoRA 绑定（键可为 illustrious / anima / moss / krea2 / qwen 或任意自定义架构名）。 */
 export interface StudioLoraBinding {
   file: string;
@@ -46,6 +57,8 @@ export interface StudioLibraryEntry {
   cover: string;
   /** 该条目下的参考图文件名列表（封面始终排在首位）。 */
   images: string[];
+  /** 可选：人物卡绑定的透明底 Q 版房间贴纸（姿态 -> chibi/ 下文件名）。 */
+  chibiSprites?: Partial<Record<StudioChibiPose, string>>;
   /** 是否为根目录散图条目（无独立子目录与 entry.json）。 */
   loose: boolean;
   updatedAt: number;

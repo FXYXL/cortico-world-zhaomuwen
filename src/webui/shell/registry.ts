@@ -11,6 +11,7 @@ import {
   Camera,
   CheckSquare,
   Heart,
+  Home,
   Shirt,
   Sparkles,
   Sun,
@@ -21,6 +22,7 @@ import { JournalView } from '../features/journal/JournalView';
 import { MemoryView } from '../features/memory/MemoryView';
 import { MindView } from '../features/mind/MindView';
 import { NowView } from '../features/now/NowView';
+import { RoomView } from '../features/room/RoomView';
 import { ScheduleView } from '../features/schedule/ScheduleView';
 import { ImggenView } from '../features/studio/ImggenView';
 import { WardrobeView } from '../features/studio/WardrobeView';
@@ -36,6 +38,16 @@ export const WORKSPACE_MODULES: readonly WorkspaceModule[] = [
     icon: Sun,
     layout: 'wide',
     Component: NowView,
+  },
+  {
+    id: 'room',
+    title: '小房间',
+    subtitle: '2.5D 实时昼夜天气小屋、Q 版贴纸落位与自定义互动',
+    group: 'daily',
+    icon: Home,
+    layout: 'canvas',
+    enabled: (d) => d?.builtins?.room === true,
+    Component: RoomView,
   },
   {
     id: 'schedule',

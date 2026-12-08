@@ -593,17 +593,17 @@ export const DEFAULT_CAPABILITY_SLOTS: readonly CapabilitySlotConfig[] = [
   },
   {
     slot: 'room',
-    label: '房间姿势同步',
-    description: '活动切换时顺手同步 2D 房间姿势与简短备注（如 sleeping / reading / gaming）。',
+    label: '2D 温馨小房间',
+    description: '实时呈现昼夜天气、活动落位、墙上相框、手记穿搭联动与桌上小纸条（支持内置小房间或外接第三方房间插件）。',
     provider: 'off',
     builtin: true,
-    builtinAvailable: false,
+    builtinAvailable: true,
     triggerStages: ['moment', 'free', 'env'],
-    triggerCategories: ['sleep', 'meal', 'work', 'commute', 'entertainment', 'personal'],
+    triggerCategories: ['sleep', 'meal', 'work', 'commute', 'entertainment', 'personal', 'outing'],
     priority: 'secondary',
     prepareTools: [],
     executeTools: [],
-    promptNote: '仅在活动切换时同步一次房间姿势，同一活动延续不重复调用。',
+    promptNote: '活动切换或想留纸条、开关暖灯、换墙上挂画时顺手同步小房间状态，同一活动延续不重复调用。',
   },
 ];
 

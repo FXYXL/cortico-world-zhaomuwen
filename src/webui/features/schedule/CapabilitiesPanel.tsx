@@ -64,7 +64,7 @@ const WINDOW_LABELS: Record<TimeWindowTag, string> = {
 interface CapabilitiesPanelProps {
   petName?: string;
   capabilities: LifeCapabilitiesConfig;
-  builtinFlags?: { wardrobe?: boolean; imggen?: boolean };
+  builtinFlags?: { wardrobe?: boolean; imggen?: boolean; room?: boolean };
   saving: boolean;
   onSave: (next: LifeCapabilitiesConfig) => Promise<void>;
 }
@@ -72,7 +72,7 @@ interface CapabilitiesPanelProps {
 const BUILTIN_SLOT_PREVIEWS: Record<
   string,
   {
-    flagKey: 'wardrobe' | 'imggen';
+    flagKey: 'wardrobe' | 'imggen' | 'room';
     settingName: string;
     prepareDesc: string;
     executeDesc: string;
@@ -89,6 +89,12 @@ const BUILTIN_SLOT_PREVIEWS: Record<
     settingName: '内置生图工坊',
     prepareDesc: '（规划阶段无需调用，出图前可按需查 companion_draw(action="keywords")）',
     executeDesc: 'companion_draw(prompt="...", characters=[...], situation="...") · 拍照出图存相册（可选发 QQ）',
+  },
+  room: {
+    flagKey: 'room',
+    settingName: '内置 2D 温馨小房间',
+    prepareDesc: '（无需规划阶段调用）',
+    executeDesc: 'companion_room(action="move|note|lamp|frame") · 同步房间角落、留纸条、开关暖灯或换挂画',
   },
 };
 

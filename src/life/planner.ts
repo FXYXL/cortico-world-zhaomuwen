@@ -121,6 +121,7 @@ export function selectSuggestedActions(
 export interface BuiltinCapabilityFlags {
   wardrobe?: boolean;
   imggen?: boolean;
+  room?: boolean;
 }
 
 const BUILTIN_SLOT_SPECS: Record<
@@ -161,6 +162,18 @@ const BUILTIN_SLOT_SPECS: Record<
       },
     ],
     defaultNote: '拍照或画日常图时调用 companion_draw，自动沿用此刻衣柜穿着与当前日程的场景/道具；不确定关键词可先调 action="keywords"。',
+  },
+  room: {
+    flagKey: 'room',
+    prepareTools: [],
+    executeTools: [
+      {
+        toolName: 'companion_room',
+        purpose: '查看或同步 2D 小房间状态（移动角落、留纸条、开关暖灯、把刚画的图挂进墙上相框）',
+        argsHint: 'action="move", spot="desk|bed|sofa|window|away", note="简短状态"',
+      },
+    ],
+    defaultNote: '切换活动角落、画完新图想挂墙上、或想在房间书桌留小纸条时调用 companion_room，不必每次对话都重复调。',
   },
 };
 

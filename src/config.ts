@@ -13,6 +13,10 @@ export interface CompanionConfig {
   builtinWardrobeEnabled: boolean;
   /** 启用内置生图工坊模块（开启后工作台「工坊」显示生图工坊面板并开放 companion_draw 工具）。 */
   builtinImggenEnabled: boolean;
+  /** 启用内置 2D 温馨小房间模块（开启后侧栏「日常」显示小房间面板并开放 companion_room 工具）。 */
+  builtinRoomEnabled: boolean;
+  /** 开启内置小房间时，是否在「此刻」页签顶部展示精巧的迷你房间橱窗。 */
+  roomShowInNow: boolean;
   /** 模型调用 companion_wardrobe(list) 时附带自定义标签（用于简要说明服装大体样子与风格）。 */
   wardrobeListIncludeTags: boolean;
   /** 模型调用 companion_wardrobe(list) 时附带季节与场合标签。 */
@@ -147,6 +151,8 @@ export const COMPANION_DEFAULTS: CompanionConfig = {
   lifeEngineEnabled: true,
   builtinWardrobeEnabled: false,
   builtinImggenEnabled: false,
+  builtinRoomEnabled: false,
+  roomShowInNow: true,
   wardrobeListIncludeTags: true,
   wardrobeListIncludeSeasonsOccasions: true,
   wardrobeListIncludeDesc: false,
@@ -264,6 +270,18 @@ export const COMPANION_CONFIG_GROUP: CompanionConfigGroup = {
         type: 'boolean',
         title: '内置生图工坊',
         description: '开启后在工作台「工坊」显示生图工坊面板（云端多协议档案、关键词词表、试画、相册与可选 QQ 通道），并向角色开放 companion_draw 工具。',
+        'x-hot': true,
+      },
+      'worlds.chaomuwen-xishuwen.builtinRoomEnabled': {
+        type: 'boolean',
+        title: '内置 2D 温馨小房间',
+        description: '开启后在工作台「日常」显示 2D 温馨小房间面板（实时昼夜天气、日程落位、相框/手记/穿搭联动与自定义交互摆件），并向角色开放 companion_room 工具。',
+        'x-hot': true,
+      },
+      'worlds.chaomuwen-xishuwen.roomShowInNow': {
+        type: 'boolean',
+        title: '在「此刻」页顶部显示迷你小房间橱窗',
+        description: '开启内置 2D 小房间后，在「此刻」总览页优雅嵌入一张精巧的房间实时预览卡片，方便一眼看到她在哪并一键推门进入。',
         'x-hot': true,
       },
       'worlds.chaomuwen-xishuwen.wardrobeListIncludeTags': {
@@ -754,6 +772,8 @@ const MEMORY_KEYS = [
 const BUILTIN_KEYS = [
   'builtinWardrobeEnabled',
   'builtinImggenEnabled',
+  'builtinRoomEnabled',
+  'roomShowInNow',
   'wardrobeListIncludeTags',
   'wardrobeListIncludeSeasonsOccasions',
   'wardrobeListIncludeDesc',

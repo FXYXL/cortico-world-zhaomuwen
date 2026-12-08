@@ -8,7 +8,10 @@ import {
   CalendarClock,
   CalendarHeart,
   Heart,
+  Home,
+  LampDesk,
   Sparkles,
+  StickyNote,
   Sun,
 } from 'lucide-react';
 import {
@@ -18,7 +21,16 @@ import {
   formatLocalClock,
   normalizeDisplayName,
 } from '../../api/client';
+import type { RoomSpot } from '../../api/types';
 import type { ModuleRuntimeProps } from '../../shell/types';
+import { RoomSceneSvg } from '../room/RoomSceneSvg';
+
+const MINI_SPOT_POS: Record<Exclude<RoomSpot, 'away'>, { x: number; y: number }> = {
+  desk: { x: 24, y: 74 },
+  sofa: { x: 49, y: 76 },
+  bed: { x: 76, y: 70 },
+  window: { x: 35, y: 66 },
+};
 
 function RingGauge({
   value,
@@ -184,6 +196,154 @@ export function NowView({
           </div>
         </div>
       </section>
+
+      {/* 迷你 2D 小房间实时橱窗（开启内置小房间且勾选「在此刻页展示」时显示） */}
+      {d.builtins?.room && d.roomPreview && (() => {
+        const rp = d.roomPreview;
+        const pos = rp.spot !== 'away' ? MINI_SPOT_POS[rp.spot] : null;
+        return (
+          <section
+            className="cw-card"
+            style={{
+              padding: 14,
+              display: 'grid',
+              gridTemplateColumns: 'repeat(auto-fit, minmax(260px, 1fr))',
+              gap: 16,
+              alignItems: 'center',
+            }}
+          >
+            <div
+              role="button"
+              tabIndex={0}
+              onClick={() => navigate('room')}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' || e.key === ' ') navigate('room');
+              }}
+              title="点击推门进入 2D 小房间"
+              style={{
+                position: 'relative',
+                width: '100%',
+                aspectRatio: '16 / 9',
+                borderRadius: 'var(--cw-radius-md)',
+                overflow: 'hidden',
+                border: '1px solid var(--cw-border)',
+                cursor: 'pointer',
+              }}
+            >
+              <RoomSceneSvg
+                theme={rp.theme}
+                phase={rp.phase}
+                weatherKind={rp.weatherKind}
+                lampOn={rp.lampOn}
+                frameDataUrl={rp.frameDataUrl}
+                compact
+              />
+              {pos && rp.spriteDataUrl ? (
+                <img
+                  src={rp.spriteDataUrl}
+                  alt={name}
+                  style={{
+                    position: 'absolute',
+                    left: `${pos.x}%`,
+                    top: `${pos.y}%`,
+                    transform: 'translate(-50%, -78%)',
+                    width: '32%',
+                    maxWidth: 112,
+                    aspectRatio: '1 / 1',
+                    objectFit: 'contain',
+                    filter: 'drop-shadow(0 5px 8px rgba(40, 28, 18, 0.28))',
+                    pointerEvents: 'none',
+                  }}
+                />
+              ) : !pos ? (
+                <div
+                  style={{
+                    position: 'absolute',
+                    left: '50%',
+                    top: '54%',
+                    transform: 'translate(-50%, -50%) rotate(-2deg)',
+                    padding: '6px 12px',
+                    borderRadius: 8,
+                    background: '#FFF8D6',
+                    color: '#5C442B',
+                    border: '1px solid #DFC484',
+                    fontSize: 11.5,
+                    fontWeight: 600,
+                    boxShadow: '0 4px 12px rgba(40, 28, 16, 0.16)',
+                  }}
+                >
+                  ✉️ 出门在外 · 留了张纸条
+                </div>
+              ) : null}
+            </div>
+
+            <div className="cw-stack-sm" style={{ gap: 10 }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                <h3 className="cw-card-title" style={{ margin: 0 }}>
+                  <Home size={14} /> {name}的小房间
+                </h3>
+                <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                  <span className="cw-pill">{rp.weatherText}</span>
+                  <span className={`cw-pill${rp.lampOn ? ' tone-warn' : ''}`} style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+                    <LampDesk size={11} /> {rp.lampOn ? '暖灯亮着' : '自然光'}
+                  </span>
+                </div>
+              </div>
+
+              <div style={{ fontSize: 14.5, fontWeight: 600, color: 'var(--cw-ink)' }}>
+                {rp.statusText}
+              </div>
+
+              {rp.awayNote && (
+                <div className="cw-callout" style={{ padding: '7px 10px', fontSize: 12.5 }}>
+                  {rp.awayNote}
+                </div>
+              )}
+
+              {rp.latestNoteText && (
+                <div
+                  style={{
+                    padding: '7px 10px',
+                    borderRadius: 'var(--cw-radius-sm)',
+                    background: 'var(--cw-surface-muted)',
+                    border: '1px solid var(--cw-border)',
+                    fontSize: 12.5,
+                    color: 'var(--cw-ink-2)',
+                    display: 'flex',
+                    alignItems: 'flex-start',
+                    gap: 6,
+                  }}
+                >
+                  <StickyNote size={13} style={{ flexShrink: 0, marginTop: 2, color: 'var(--cw-accent)' }} />
+                  <span>
+                    <b>{rp.latestNoteBy === 'companion' ? name : '你'}留的纸条：</b>
+                    {rp.latestNoteText}
+                  </span>
+                </div>
+              )}
+
+              <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginTop: 2 }}>
+                <button
+                  type="button"
+                  className="cw-btn is-sm is-primary"
+                  onClick={() => navigate('room')}
+                >
+                  推门看看 <ArrowRight size={13} />
+                </button>
+                {d.builtins.wardrobe && (
+                  <button
+                    type="button"
+                    className="cw-btn is-sm is-ghost"
+                    onClick={() => navigate('wardrobe')}
+                  >
+                    衣柜与 Q 版贴纸
+                  </button>
+                )}
+              </div>
+            </div>
+          </section>
+        );
+      })()}
 
       {/* 双栏速览：记忆库与关系 */}
       <div className="cw-grid-2">
