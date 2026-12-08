@@ -7,7 +7,7 @@ import { join } from 'node:path';
 import { companionDefaults } from '../src/config.ts';
 import { buildSegmentMomentText } from '../src/life/planner.ts';
 import { readCapabilities, writeCapabilities } from '../src/life/store.ts';
-import { formatCloudHttpError, resolveCloudStyle, resolveCloudUrls } from '../src/studio/cloud-provider.ts';
+import { formatCloudHttpError, resolveCloudSize, resolveCloudStyle, resolveCloudUrls } from '../src/studio/cloud-provider.ts';
 import { composeCloudDrawPrompt } from '../src/studio/compose.ts';
 import { executeStudioDraw, handleImggenTool } from '../src/studio/imggen-service.ts';
 import {
@@ -399,6 +399,64 @@ test('内置生图开关、能力槽 builtin 联动与 CompanionWorld 面板 RPC
     };
     assert.ok(ov.settings.profiles.length >= 2);
     assert.ok(ov.presets.situations.length >= 6);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('云端全协议尺寸智能适配与 profiles 默认尺寸提示', async () => {
+  const baseProfile = {
+    id: 'p',
+    name: 'test',
+    backend: 'cloud' as const,
+    endpoint: 'https://ark.cn-beijing.volces.com/api/v3',
+    model: 'doubao-seedream-5-5-261028',
+    requestStyle: 'openai' as const,
+    refMode: 'auto' as const,
+    size: '1080x1920',
+    maxRefs: 6,
+    timeoutSec: 120,
+    extraBody: '',
+    extraHeaders: '',
+  };
+
+  // 1. 火山 Seedream：比例与口语换算为高清晰 WxH，2K 保留原样
+  assert.equal(resolveCloudSize('16:9', baseProfile, 'openai'), '1920x1080');
+  assert.equal(resolveCloudSize('横版', baseProfile, 'openai'), '1920x1080');
+  assert.equal(resolveCloudSize('竖版', baseProfile, 'openai'), '1080x1920');
+  assert.equal(resolveCloudSize('3:4', baseProfile, 'openai'), '1248x1664');
+  assert.equal(resolveCloudSize('方图', baseProfile, 'openai'), '1440x1440');
+  assert.equal(resolveCloudSize('2K', baseProfile, 'openai'), '2K');
+
+  // 2. OpenAI gpt-image-*（含中转站 /images/edits）：吸附到官方合法尺寸集合
+  const gptProfile = { ...baseProfile, endpoint: 'https://newapi.0z.hk/v1', model: 'gpt-image-2', refMode: 'edits' as const };
+  assert.equal(resolveCloudSize('16:9', gptProfile, 'openai'), '1536x1024');
+  assert.equal(resolveCloudSize('1920x1080', gptProfile, 'openai'), '1536x1024');
+  assert.equal(resolveCloudSize('横图', gptProfile, 'openai'), '1536x1024');
+  assert.equal(resolveCloudSize('3:4', gptProfile, 'openai'), '1024x1536');
+  assert.equal(resolveCloudSize('1080x1920', gptProfile, 'openai'), '1024x1536');
+  assert.equal(resolveCloudSize('1:1', gptProfile, 'openai'), '1024x1024');
+  assert.equal(resolveCloudSize('auto', gptProfile, 'openai'), 'auto');
+
+  // 3. Google Gemini 原生：像素自动吸附到标准 aspectRatio
+  const gemProfile = { ...baseProfile, endpoint: 'https://generativelanguage.googleapis.com/v1beta', model: 'gemini-2.5-flash-image-preview' };
+  assert.equal(resolveCloudSize('1920x1080', gemProfile, 'gemini'), '16:9');
+  assert.equal(resolveCloudSize('1080x1920', gemProfile, 'gemini'), '9:16');
+  assert.equal(resolveCloudSize('3:4', gemProfile, 'gemini'), '3:4');
+  assert.equal(resolveCloudSize('横版', gemProfile, 'gemini'), '16:9');
+
+  // 4. 阿里百炼 DashScope：比例换算并转为 * 分隔
+  const bailianProfile = { ...baseProfile, endpoint: 'bailian', model: 'wanx2.1-t2i-turbo' };
+  assert.equal(resolveCloudSize('16:9', bailianProfile, 'openai'), '1344*768');
+  assert.equal(resolveCloudSize('3:4', bailianProfile, 'openai'), '896*1152');
+
+  // 5. companion_draw(action="profiles") 展示默认尺寸与 size 参数覆盖说明
+  const dir = makeTempDir('cw-imggen-size-');
+  try {
+    const profilesText = await handleImggenTool(dir, { action: 'profiles' });
+    assert.equal(typeof profilesText, 'string');
+    assert.ok(String(profilesText).includes('默认尺寸'));
+    assert.ok(String(profilesText).includes('size 参数'));
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

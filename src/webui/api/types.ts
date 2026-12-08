@@ -595,6 +595,14 @@ export interface DayWeatherRecord {
 export type MilestoneKind = 'anniversary' | 'moment' | 'countdown';
 export type MilestoneTheme = 'rose' | 'amber' | 'sage' | 'plum';
 
+export interface MilestoneNoteEntry {
+  id: string;
+  author: 'user' | 'companion';
+  text: string;
+  mood?: string;
+  createdAt: string;
+}
+
 export interface MilestoneCard {
   id: string;
   date: string;
@@ -603,9 +611,11 @@ export interface MilestoneCard {
   repeatYearly: boolean;
   theme: MilestoneTheme;
   userNote: string;
+  userUpdatedAt?: string;
   companionNote: string;
   companionMood?: string;
   companionUpdatedAt?: string;
+  entries?: MilestoneNoteEntry[];
   author: 'user' | 'companion' | 'both';
   memoryId?: string;
   coverGalleryId?: string;

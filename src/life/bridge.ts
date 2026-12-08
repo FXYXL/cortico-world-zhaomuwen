@@ -13,10 +13,13 @@ import { buildCalendarDayDetail, buildCalendarMonth } from './calendar.ts';
 import { getChineseCalendarDay } from './chinese-calendar.ts';
 import { computeDynamicDayTypeWeights, pickDynamicDayType } from './day-types.ts';
 import {
+  appendMilestoneEntry,
   deleteMilestone,
   listUpcomingMilestones as calcUpcomingMilestones,
   matchMilestonesForDate,
   readMilestones,
+  removeMilestoneEntry,
+  updateMilestoneEntry,
   upsertMilestone,
 } from './milestones.ts';
 import {
@@ -32,7 +35,7 @@ import {
   evaluateFreeTick,
   type BuiltinCapabilityFlags,
 } from './planner.ts';
-import { buildWardrobeEnvLine } from '../studio/wardrobe.ts';
+import { buildWardrobeEnvLine, syncWardrobeFromScheduleSegment } from '../studio/wardrobe.ts';
 import { buildImggenEnvLine } from '../studio/imggen-service.ts';
 import { readGalleryRecords } from '../studio/imggen-store.ts';
 import { buildRoomEnvLine } from '../room/service.ts';
@@ -326,6 +329,22 @@ export class LifeService {
       state.energy = Math.min(100, state.energy + 0.25);
     } else if ((cur.category === 'entertainment' || cur.category === 'meal' || cur.category === 'outing') && state.mood < 68) {
       state.mood = Math.min(100, state.mood + 0.15);
+    }
+
+    // 开启内置衣柜且当前时段指定了服装时，自动与衣柜当前穿搭同步（不覆盖当前时段内手动或角色主动换装）
+    if (cfg.builtinWardrobeEnabled === true && cur.outfit) {
+      const startMinutes = hmToMinutes(cur.start);
+      const segmentStartMs = startMinutes !== null
+        ? now.getTime() - Math.max(0, p.minutes - startMinutes) * 60_000
+        : undefined;
+      const segKey = `${plan.date}|${cur.start}-${cur.end}|${cur.outfit}`;
+      syncWardrobeFromScheduleSegment(this.host.dataDir, {
+        segmentKey: segKey,
+        outfit: cur.outfit,
+        situation: cur.situation,
+        segmentStartMs,
+        nowMs: now.getTime(),
+      });
     }
   }
 
@@ -891,6 +910,13 @@ export class LifeService {
       title: existing?.title || cleanStr(opts.title, 80),
       kind: existing?.kind,
       userNote: existing?.userNote,
+      companionNote: existing?.companionNote,
+      previousEntries: existing?.entries?.map((e) => ({
+        author: e.author,
+        text: e.text,
+        date: localDate(e.createdAt, this.host.tz()),
+        mood: e.mood,
+      })),
       extraPrompt: cleanStr(opts.extraPrompt, 200),
       weatherHint,
       holidayName: cn?.festival || state.holidays?.[safeDate] || '',
@@ -916,12 +942,15 @@ export class LifeService {
       if (list.length === 0) return '目前还没有纪念卡片。';
       return list
         .slice(0, 20)
-        .map((c) => `[${c.id.slice(0, 8)}] ${c.date} 「${c.title}」（${c.kind}${c.repeatYearly ? '·每年循环' : ''}）${c.userNote ? ` 主人：${c.userNote.slice(0, 40)}` : ''}${c.companionNote ? ` 我：${c.companionNote.slice(0, 40)}` : ''}`)
+        .map((c) => {
+          const extraCnt = c.entries?.length ? `（另含 ${c.entries.length} 条续写）` : '';
+          return `[${c.id.slice(0, 8)}] ${c.date} 「${c.title}」（${c.kind}${c.repeatYearly ? '·每年循环' : ''}）${c.userNote ? ` 主人：${c.userNote.slice(0, 40)}` : ''}${c.companionNote ? ` 我：${c.companionNote.slice(0, 40)}` : ''}${extraCnt}`;
+        })
         .join('\n');
     }
 
     const remember = args.remember === true;
-    if (action === 'update') {
+    if (action === 'update' || action === 'append') {
       const rawId = cleanStr(args.id, 64);
       const all = readMilestones(this.host.dataDir);
       const target = all.find((c) => c.id === rawId || c.id.startsWith(rawId));
@@ -929,11 +958,15 @@ export class LifeService {
       const companionNote = cleanStr(args.companionNote, 800);
       if (!companionNote) return '请填写你想写给这张纪念卡片的寄语（companionNote）。';
       const companionMood = cleanStr(args.companionMood, 24);
+      const shouldOverwrite = action === 'update' && args.overwrite === true;
+      const isAppending = action === 'append' || (Boolean(target.companionNote) && !shouldOverwrite);
+
       let memoryId = target.memoryId;
-      if (remember && !memoryId) {
+      let rememberedNew = false;
+      if (remember && (isAppending || !memoryId)) {
         const added = this.host.memoryStore.add({
           kind: 'episode',
-          text: `纪念日「${target.title}」（${target.date}）：${companionNote}`,
+          text: `纪念日「${target.title}」（${target.date}）${isAppending ? '续写' : ''}：${companionNote}`,
           scope: this.host.activeScope(),
           importance: 0.85,
           confidence: 0.95,
@@ -941,17 +974,35 @@ export class LifeService {
           tags: ['milestone', target.kind],
           details: { ...(companionMood ? { howIFelt: companionMood } : {}) },
         });
-        memoryId = added?.id;
+        if (added?.id) {
+          rememberedNew = true;
+          if (!memoryId) memoryId = added.id;
+        }
       }
-      const saved = upsertMilestone(this.host.dataDir, {
-        id: target.id,
-        companionNote,
-        companionMood,
-        companionUpdatedAt: new Date().toISOString(),
-        memoryId,
-      });
-      this.host.mind('action', `为纪念卡片「${saved.title}」写下了寄语`, { date: saved.date });
-      return `已为纪念卡片「${saved.title}」（${saved.date}）写好寄语${memoryId ? '，并同步珍藏进记忆' : ''}。`;
+
+      const saved = isAppending
+        ? appendMilestoneEntry(this.host.dataDir, {
+            id: target.id,
+            author: 'companion',
+            text: companionNote,
+            mood: companionMood || undefined,
+            memoryId,
+          })
+        : upsertMilestone(this.host.dataDir, {
+            id: target.id,
+            companionNote,
+            companionMood,
+            companionUpdatedAt: new Date().toISOString(),
+            memoryId,
+          });
+      this.host.mind(
+        'action',
+        isAppending ? `为纪念卡片「${saved.title}」追加了一条新寄语` : `为纪念卡片「${saved.title}」写下了寄语`,
+        { date: saved.date },
+      );
+      return isAppending
+        ? `已为纪念卡片「${saved.title}」（${saved.date}）追加了一条新寄语（原寄语完整保留）${rememberedNew ? '，并同步珍藏进记忆' : ''}。`
+        : `已为纪念卡片「${saved.title}」（${saved.date}）写好寄语${memoryId ? '，并同步珍藏进记忆' : ''}。`;
     }
 
     if (action === 'create') {
@@ -1806,6 +1857,54 @@ export class LifeService {
       deleteMilestone(this.host.dataDir, id);
       const items = readMilestones(this.host.dataDir);
       return {
+        items,
+        upcoming: calcUpcomingMilestones(items, p.date, 30),
+      };
+    }
+
+    if (method === 'milestones_append_note') {
+      const payload = (list[0] && typeof list[0] === 'object' ? list[0] : {}) as Record<string, unknown>;
+      const id = cleanStr(payload.id, 64);
+      const text = cleanStr(payload.text, 800);
+      if (!id) throw new Error('缺少纪念卡片 ID');
+      if (!text) throw new Error('寄语内容不能为空');
+      const saved = appendMilestoneEntry(this.host.dataDir, {
+        id,
+        author: 'user',
+        text,
+      });
+      const items = readMilestones(this.host.dataDir);
+      return {
+        item: items.find((c) => c.id === saved.id) ?? saved,
+        items,
+        upcoming: calcUpcomingMilestones(items, p.date, 30),
+      };
+    }
+
+    if (method === 'milestones_entry_update') {
+      const payload = (list[0] && typeof list[0] === 'object' ? list[0] : {}) as Record<string, unknown>;
+      const cardId = cleanStr(payload.cardId, 64);
+      const entryId = cleanStr(payload.entryId, 64);
+      const text = cleanStr(payload.text, 800);
+      if (!cardId || !entryId) throw new Error('缺少卡片或寄语条目 ID');
+      const saved = updateMilestoneEntry(this.host.dataDir, cardId, entryId, text);
+      const items = readMilestones(this.host.dataDir);
+      return {
+        item: items.find((c) => c.id === saved.id) ?? saved,
+        items,
+        upcoming: calcUpcomingMilestones(items, p.date, 30),
+      };
+    }
+
+    if (method === 'milestones_entry_delete') {
+      const payload = (list[0] && typeof list[0] === 'object' ? list[0] : {}) as Record<string, unknown>;
+      const cardId = cleanStr(payload.cardId, 64);
+      const entryId = cleanStr(payload.entryId, 64);
+      if (!cardId || !entryId) throw new Error('缺少卡片或寄语条目 ID');
+      const saved = removeMilestoneEntry(this.host.dataDir, cardId, entryId);
+      const items = readMilestones(this.host.dataDir);
+      return {
+        item: items.find((c) => c.id === saved.id) ?? saved,
         items,
         upcoming: calcUpcomingMilestones(items, p.date, 30),
       };

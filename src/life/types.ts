@@ -262,6 +262,14 @@ export type MilestoneKind = 'anniversary' | 'moment' | 'countdown';
 
 export type MilestoneTheme = 'rose' | 'amber' | 'sage' | 'plum';
 
+export interface MilestoneNoteEntry {
+  id: string;
+  author: 'user' | 'companion';
+  text: string;
+  mood?: string;
+  createdAt: string;
+}
+
 export interface MilestoneCard {
   id: string;
   date: string;
@@ -270,9 +278,12 @@ export interface MilestoneCard {
   repeatYearly: boolean;
   theme: MilestoneTheme;
   userNote: string;
+  userUpdatedAt?: string;
   companionNote: string;
   companionMood?: string;
   companionUpdatedAt?: string;
+  /** 后续双人追加的时光续写时间线（保留原有首条 userNote/companionNote 零迁移兼容）。 */
+  entries?: MilestoneNoteEntry[];
   author: 'user' | 'companion' | 'both';
   memoryId?: string;
   /** 可选：关联的生图相册封面图片 ID。 */

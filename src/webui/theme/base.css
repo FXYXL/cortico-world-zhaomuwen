@@ -2165,6 +2165,184 @@
   margin-top: auto;
   padding-top: 6px;
   border-top: 1px dashed var(--cw-border);
+  flex-wrap: wrap;
+}
+
+.cw-milestone-more-btn {
+  appearance: none;
+  border: 1px dashed var(--cw-border);
+  background: var(--cw-surface-muted);
+  color: var(--cw-ink-2);
+  font-size: 11.5px;
+  padding: 5px 10px;
+  border-radius: var(--cw-radius-sm);
+  cursor: pointer;
+  width: 100%;
+  text-align: center;
+  transition: background 0.15s ease, color 0.15s ease, border-color 0.15s ease;
+}
+
+.cw-milestone-more-btn:hover {
+  background: color-mix(in srgb, var(--cw-accent) 10%, var(--cw-surface));
+  color: var(--cw-accent);
+  border-color: color-mix(in srgb, var(--cw-accent) 45%, var(--cw-border));
+}
+
+/* 纪念卡片沉浸式左图右信画册弹窗 */
+.cw-milestone-book {
+  display: flex;
+  background: var(--cw-surface);
+  color: var(--cw-ink);
+  border-radius: 16px;
+  overflow: hidden;
+  border: 1px solid var(--cw-border);
+  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.36);
+  max-height: 88vh;
+}
+
+.cw-milestone-book.has-cover {
+  width: min(94vw, 1080px);
+  height: min(86vh, 720px);
+}
+
+.cw-milestone-book.is-text-only {
+  width: min(92vw, 580px);
+  max-height: 84vh;
+}
+
+.cw-milestone-book.is-pure-image {
+  width: min(94vw, 1180px);
+  height: min(88vh, 840px);
+  background: #141418;
+}
+
+.cw-milestone-book-media {
+  position: relative;
+  flex: 1 1 62%;
+  min-width: 0;
+  background: #18171c;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+}
+
+.cw-milestone-book.is-pure-image .cw-milestone-book-media {
+  flex: 1 1 100%;
+}
+
+.cw-milestone-book-img {
+  max-width: 100%;
+  max-height: 100%;
+  object-fit: contain;
+  cursor: zoom-in;
+  display: block;
+}
+
+.cw-milestone-book.is-pure-image .cw-milestone-book-img {
+  cursor: zoom-out;
+}
+
+.cw-milestone-book-media-bar {
+  position: absolute;
+  top: 12px;
+  right: 12px;
+  display: flex;
+  gap: 6px;
+  z-index: 2;
+}
+
+.cw-milestone-book-letter {
+  flex: 0 0 38%;
+  min-width: 310px;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  background: var(--cw-surface);
+  border-left: 1px solid var(--cw-border);
+}
+
+.cw-milestone-book.is-text-only .cw-milestone-book-letter {
+  flex: 1 1 auto;
+  min-width: 0;
+  border-left: 0;
+}
+
+.cw-milestone-book-head {
+  padding: 14px 16px 12px;
+  border-bottom: 1px solid var(--cw-border);
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+  flex-shrink: 0;
+}
+
+.cw-milestone-book-title {
+  font-size: 15.5px;
+  font-weight: 700;
+  color: var(--cw-ink);
+  line-height: 1.4;
+}
+
+.cw-milestone-book-meta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  margin-top: 6px;
+  font-size: 11.5px;
+  color: var(--cw-ink-3);
+}
+
+.cw-milestone-book-scroll {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 14px 16px;
+}
+
+.cw-milestone-timeline {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.cw-milestone-book-empty {
+  padding: 26px 14px;
+  text-align: center;
+  font-size: 13px;
+  color: var(--cw-ink-3);
+  border: 1px dashed var(--cw-border);
+  border-radius: var(--cw-radius-md);
+  line-height: 1.6;
+}
+
+.cw-milestone-book-foot {
+  padding: 10px 14px;
+  border-top: 1px solid var(--cw-border);
+  background: var(--cw-surface-muted);
+  flex-shrink: 0;
+}
+
+@media (max-width: 860px) {
+  .cw-milestone-book.has-cover {
+    flex-direction: column;
+    height: min(92vh, 780px);
+    width: 94vw;
+  }
+
+  .cw-milestone-book-media {
+    flex: 0 0 42%;
+    max-height: 44vh;
+  }
+
+  .cw-milestone-book-letter {
+    flex: 1 1 58%;
+    min-width: 0;
+    border-left: 0;
+    border-top: 1px solid var(--cw-border);
+  }
 }
 
 .cw-link-btn {

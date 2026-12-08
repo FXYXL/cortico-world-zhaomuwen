@@ -65,6 +65,7 @@ export function readWardrobeState(dataDir: string): WardrobeState {
       ...(cleanStr(raw.note, 140) ? { note: cleanStr(raw.note, 140) } : {}),
       changedAt: Number(raw.changedAt) || 0,
       changedBy: raw.changedBy === 'companion' || raw.changedBy === 'schedule' ? raw.changedBy : 'owner',
+      ...(cleanStr(raw.syncedSegmentKey, 160) ? { syncedSegmentKey: cleanStr(raw.syncedSegmentKey, 160) } : {}),
       history,
     };
   } catch {
@@ -81,6 +82,7 @@ export function writeWardrobeState(dataDir: string, next: WardrobeState): Wardro
     ...(cleanStr(next.note, 140) ? { note: cleanStr(next.note, 140) } : {}),
     changedAt: Number(next.changedAt) || Date.now(),
     changedBy: next.changedBy === 'companion' || next.changedBy === 'schedule' ? next.changedBy : 'owner',
+    ...(cleanStr(next.syncedSegmentKey, 160) ? { syncedSegmentKey: cleanStr(next.syncedSegmentKey, 160) } : {}),
     history: (next.history ?? []).slice(-24),
   };
   writeJsonAtomic(wardrobeStatePath(dataDir), normalized);
@@ -90,7 +92,14 @@ export function writeWardrobeState(dataDir: string, next: WardrobeState): Wardro
 /** 换装：支持按衣柜正名/别名自动关联服饰条目，也可记一套临时穿搭。 */
 export function wearOutfit(
   dataDir: string,
-  input: { outfit: string; situation?: string; note?: string; by?: 'owner' | 'companion' | 'schedule' },
+  input: {
+    outfit: string;
+    situation?: string;
+    note?: string;
+    by?: 'owner' | 'companion' | 'schedule';
+    syncedSegmentKey?: string;
+    nowMs?: number;
+  },
 ): { state: WardrobeState; matchedId?: string; matchedName: string; inLibrary: boolean } {
   const rawOutfit = cleanStr(input.outfit, 60);
   if (!rawOutfit) {
@@ -100,10 +109,11 @@ export function wearOutfit(
   const found = findStudioEntry(snap, rawOutfit, 'outfits');
   const displayName = found ? found.name : rawOutfit;
   const cur = readWardrobeState(dataDir);
-  const now = Date.now();
+  const now = typeof input.nowMs === 'number' && Number.isFinite(input.nowMs) ? input.nowMs : Date.now();
   const by = input.by ?? 'companion';
   const note = cleanStr(input.note, 140);
   const situation = cleanStr(input.situation, 32);
+  const syncedSegmentKey = cleanStr(input.syncedSegmentKey, 160) || cur.syncedSegmentKey;
 
   const history: WardrobeHistoryItem[] = [
     ...cur.history,
@@ -118,6 +128,7 @@ export function wearOutfit(
     ...(note ? { note } : {}),
     changedAt: now,
     changedBy: by,
+    ...(syncedSegmentKey ? { syncedSegmentKey } : {}),
     history,
   });
 
@@ -127,6 +138,64 @@ export function wearOutfit(
     matchedName: displayName,
     inLibrary: Boolean(found),
   };
+}
+
+/** 根据当前进行中的日程时段自动同步衣柜穿搭（仅匹配库内有效服饰，且尊重本时段内的手动/角色换装）。 */
+export function syncWardrobeFromScheduleSegment(
+  dataDir: string,
+  input: {
+    segmentKey: string;
+    outfit?: string;
+    situation?: string;
+    segmentStartMs?: number;
+    nowMs?: number;
+  },
+): {
+  synced: boolean;
+  reason: 'synced' | 'empty' | 'not_in_library' | 'already_synced' | 'manual_override' | 'same_outfit';
+  state?: WardrobeState;
+} {
+  const segKey = cleanStr(input.segmentKey, 160);
+  const rawOutfit = cleanStr(input.outfit, 60);
+  if (!segKey || !rawOutfit) {
+    return { synced: false, reason: 'empty' };
+  }
+  const cur = readWardrobeState(dataDir);
+  if (cur.syncedSegmentKey === segKey) {
+    return { synced: false, reason: 'already_synced', state: cur };
+  }
+  const snap = scanStudioLibrary(dataDir);
+  const found = findStudioEntry(snap, rawOutfit, 'outfits');
+  if (!found) {
+    return { synced: false, reason: 'not_in_library', state: cur };
+  }
+  if (
+    cur.changedBy !== 'schedule'
+    && typeof input.segmentStartMs === 'number'
+    && Number.isFinite(input.segmentStartMs)
+    && cur.changedAt >= input.segmentStartMs
+  ) {
+    const marked = writeWardrobeState(dataDir, { ...cur, syncedSegmentKey: segKey });
+    return { synced: false, reason: 'manual_override', state: marked };
+  }
+  if (cur.currentOutfit === found.name || (cur.currentOutfitId && cur.currentOutfitId === found.id)) {
+    const marked = writeWardrobeState(dataDir, {
+      ...cur,
+      currentOutfit: found.name,
+      currentOutfitId: found.id,
+      syncedSegmentKey: segKey,
+    });
+    return { synced: false, reason: 'same_outfit', state: marked };
+  }
+  const res = wearOutfit(dataDir, {
+    outfit: found.name,
+    situation: cleanStr(input.situation, 32) || undefined,
+    note: '随日程时段自动换装',
+    by: 'schedule',
+    syncedSegmentKey: segKey,
+    nowMs: input.nowMs,
+  });
+  return { synced: true, reason: 'synced', state: res.state };
 }
 
 /** 设定当前默认主角色人设卡（供 2D 小房间与生图工坊自动跟随）。 */

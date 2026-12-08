@@ -289,7 +289,7 @@ export function buildImggenEnvLine(dataDir: string): string {
     const guide = resolveLocalPromptGuide(active);
     return `内置生图工坊已启用：当前档案「${active.name}」（本地 ComfyUI · ${comfyArchLabel(active.comfyArch)}，${qqText}）。写词要求：${guide} 人物/服饰 LoRA 与激活词由系统按衣柜自动拼接，无需手写。`;
   }
-  return `内置生图工坊已启用：当前档案「${active.name}」（云端 · ${active.model || '未填模型'}，${qqText}）。拍照/画图用 companion_draw，查关键词词表用 companion_draw(action="keywords")。`;
+  return `内置生图工坊已启用：当前档案「${active.name}」（云端 · ${active.model || '未填模型'}，默认尺寸 ${active.size || '1024x1024'}，${qqText}）。拍照/画图用 companion_draw（云端同样支持传 size 参数如 16:9/3:4/横版/竖版 覆盖画幅），查关键词词表用 companion_draw(action="keywords")。`;
 }
 
 /** 免费预览拼词（供试画工坊使用，云端与本地自动分流）。 */
@@ -1047,11 +1047,13 @@ export async function handleImggenTool(
     const lines = ['【生图工坊后端档案】'];
     for (const p of settings.profiles) {
       const mark = p.id === settings.activeProfileId ? '（当前）' : '';
+      const sizeText = `默认尺寸 ${p.size || '1024x1024'}`;
       const desc = p.backend === 'cloud'
-        ? `云端 ${p.model || '未填模型'}`
-        : `本地 ComfyUI · ${comfyArchLabel(p.comfyArch)}（写词：${resolveLocalPromptGuide(p)}）`;
+        ? `云端 ${p.model || '未填模型'}，${sizeText}`
+        : `本地 ComfyUI · ${comfyArchLabel(p.comfyArch)}，${sizeText}（写词：${resolveLocalPromptGuide(p)}）`;
       lines.push(`- ${p.name} [id=${p.id}]${mark}：${desc}`);
     }
+    lines.push('提示：以上所有云端与本地档案均可在 companion_draw 中通过 size 参数（如 16:9 / 3:4 / 9:16 / 1920x1080 / 横版 / 竖版）按次覆盖画幅。');
     return lines.join('\n');
   }
 

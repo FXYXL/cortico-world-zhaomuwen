@@ -104,5 +104,7 @@ export interface WardrobeState {
   note?: string;
   changedAt: number;
   changedBy: 'owner' | 'companion' | 'schedule';
+  /** 最近一次已自动同步过的日程时段键，用于避免同段重复写入或覆盖时段内手动换装。 */
+  syncedSegmentKey?: string;
   history: WardrobeHistoryItem[];
 }

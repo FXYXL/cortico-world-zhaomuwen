@@ -7,7 +7,13 @@ import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
 import { ensureDir, readJson, writeJsonAtomic } from '../store.ts';
 import { isValidDateKey } from './schedule.ts';
-import type { MilestoneCard, MilestoneKind, MilestoneTheme, UpcomingMilestone } from './types.ts';
+import type {
+  MilestoneCard,
+  MilestoneKind,
+  MilestoneNoteEntry,
+  MilestoneTheme,
+  UpcomingMilestone,
+} from './types.ts';
 
 const MILESTONES_FILE = 'milestones.json';
 
@@ -22,6 +28,39 @@ function cleanStr(v: unknown, max: number): string {
   return typeof v === 'string' ? v.trim().slice(0, max) : '';
 }
 
+function sanitizeEntries(raw: unknown, fallbackIso: string): MilestoneNoteEntry[] | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  const out: MilestoneNoteEntry[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== 'object') continue;
+    const e = item as Record<string, unknown>;
+    const text = cleanStr(e.text, 800);
+    if (!text) continue;
+    const author: 'user' | 'companion' = e.author === 'companion' ? 'companion' : 'user';
+    const mood = cleanStr(e.mood, 24) || undefined;
+    out.push({
+      id: cleanStr(e.id, 64) || randomUUID(),
+      author,
+      text,
+      ...(mood ? { mood } : {}),
+      createdAt: cleanStr(e.createdAt, 40) || fallbackIso,
+    });
+  }
+  return out.length > 0 ? out.slice(-60) : undefined;
+}
+
+function resolveAuthor(
+  userNote: string,
+  companionNote: string,
+  entries?: MilestoneNoteEntry[],
+): MilestoneCard['author'] {
+  const hasUser = Boolean(userNote) || Boolean(entries?.some((e) => e.author === 'user'));
+  const hasCompanion = Boolean(companionNote) || Boolean(entries?.some((e) => e.author === 'companion'));
+  if (hasUser && hasCompanion) return 'both';
+  if (hasCompanion) return 'companion';
+  return 'user';
+}
+
 function sanitizeCard(raw: unknown): MilestoneCard | null {
   if (!raw || typeof raw !== 'object') return null;
   const r = raw as Record<string, unknown>;
@@ -34,15 +73,11 @@ function sanitizeCard(raw: unknown): MilestoneCard | null {
   const theme: MilestoneTheme = VALID_THEMES.has(r.theme as MilestoneTheme)
     ? (r.theme as MilestoneTheme)
     : 'rose';
+  const nowIso = new Date().toISOString();
   const userNote = cleanStr(r.userNote, 800);
   const companionNote = cleanStr(r.companionNote, 800);
-  const author: MilestoneCard['author'] =
-    userNote && companionNote
-      ? 'both'
-      : companionNote
-        ? 'companion'
-        : 'user';
-  const nowIso = new Date().toISOString();
+  const entries = sanitizeEntries(r.entries, cleanStr(r.updatedAt, 40) || nowIso);
+  const author = resolveAuthor(userNote, companionNote, entries);
   return {
     id: cleanStr(r.id, 64) || randomUUID(),
     date,
@@ -51,9 +86,11 @@ function sanitizeCard(raw: unknown): MilestoneCard | null {
     repeatYearly: typeof r.repeatYearly === 'boolean' ? r.repeatYearly : kind === 'anniversary',
     theme,
     userNote,
+    userUpdatedAt: cleanStr(r.userUpdatedAt, 40) || undefined,
     companionNote,
     companionMood: cleanStr(r.companionMood, 24) || undefined,
     companionUpdatedAt: cleanStr(r.companionUpdatedAt, 40) || undefined,
+    ...(entries ? { entries } : {}),
     author,
     memoryId: cleanStr(r.memoryId, 64) || undefined,
     coverGalleryId: cleanStr(r.coverGalleryId, 80) || undefined,
@@ -86,6 +123,7 @@ export interface UpsertMilestoneInput {
   repeatYearly?: boolean;
   theme?: MilestoneTheme;
   userNote?: string;
+  userUpdatedAt?: string;
   companionNote?: string;
   companionMood?: string;
   companionUpdatedAt?: string;
@@ -105,9 +143,11 @@ export function upsertMilestone(dataDir: string, input: UpsertMilestoneInput): M
     const nextKind: MilestoneKind = input.kind && VALID_KINDS.has(input.kind) ? input.kind : prev.kind;
     const nextTheme: MilestoneTheme = input.theme && VALID_THEMES.has(input.theme) ? input.theme : prev.theme;
     const userNote = input.userNote !== undefined ? cleanStr(input.userNote, 800) : prev.userNote;
+    const userNoteChanged = input.userNote !== undefined && userNote !== prev.userNote;
+    const userUpdatedAt = input.userUpdatedAt
+      ?? (userNoteChanged && userNote ? nowIso : prev.userUpdatedAt);
     const companionNote = input.companionNote !== undefined ? cleanStr(input.companionNote, 800) : prev.companionNote;
-    const author: MilestoneCard['author'] =
-      userNote && companionNote ? 'both' : companionNote ? 'companion' : 'user';
+    const author = resolveAuthor(userNote, companionNote, prev.entries);
     const updated: MilestoneCard = {
       ...prev,
       date: nextDate,
@@ -116,9 +156,11 @@ export function upsertMilestone(dataDir: string, input: UpsertMilestoneInput): M
       repeatYearly: typeof input.repeatYearly === 'boolean' ? input.repeatYearly : prev.repeatYearly,
       theme: nextTheme,
       userNote,
+      ...(userUpdatedAt ? { userUpdatedAt } : {}),
       companionNote,
       companionMood: input.companionMood !== undefined ? cleanStr(input.companionMood, 24) || undefined : prev.companionMood,
       companionUpdatedAt: input.companionUpdatedAt ?? prev.companionUpdatedAt,
+      ...(prev.entries?.length ? { entries: prev.entries } : {}),
       memoryId: input.memoryId ?? prev.memoryId,
       coverGalleryId: input.coverGalleryId !== undefined ? cleanStr(input.coverGalleryId, 80) || undefined : prev.coverGalleryId,
       author,
@@ -148,6 +190,7 @@ export function upsertMilestone(dataDir: string, input: UpsertMilestoneInput): M
     repeatYearly: typeof input.repeatYearly === 'boolean' ? input.repeatYearly : kind === 'anniversary',
     theme,
     userNote,
+    ...(userNote ? { userUpdatedAt: input.userUpdatedAt || nowIso } : {}),
     companionNote,
     companionMood: cleanStr(input.companionMood, 24) || undefined,
     companionUpdatedAt: companionNote ? (input.companionUpdatedAt || nowIso) : undefined,
@@ -160,6 +203,124 @@ export function upsertMilestone(dataDir: string, input: UpsertMilestoneInput): M
   list.unshift(created);
   writeMilestones(dataDir, list);
   return created;
+}
+
+/** 向已有纪念卡片追加一条新寄语（首次落笔填入初始字段，已有内容则自动追加进时间线 entries，绝不覆盖旧寄语）。 */
+export function appendMilestoneEntry(
+  dataDir: string,
+  input: {
+    id: string;
+    author: 'user' | 'companion';
+    text: string;
+    mood?: string;
+    createdAt?: string;
+    memoryId?: string;
+  },
+): MilestoneCard {
+  const list = readMilestones(dataDir);
+  const idx = list.findIndex((c) => c.id === input.id);
+  if (idx < 0) throw new Error('未找到对应的纪念卡片');
+  const text = cleanStr(input.text, 800);
+  if (!text) throw new Error('寄语内容不能为空');
+
+  const prev = list[idx];
+  const nowIso = cleanStr(input.createdAt, 40) || new Date().toISOString();
+  const mood = cleanStr(input.mood, 24) || undefined;
+
+  let userNote = prev.userNote;
+  let userUpdatedAt = prev.userUpdatedAt;
+  let companionNote = prev.companionNote;
+  let companionMood = prev.companionMood;
+  let companionUpdatedAt = prev.companionUpdatedAt;
+  let entries = prev.entries ? [...prev.entries] : [];
+
+  if (input.author === 'user' && !userNote && !entries.some((e) => e.author === 'user')) {
+    userNote = text;
+    userUpdatedAt = nowIso;
+  } else if (input.author === 'companion' && !companionNote && !entries.some((e) => e.author === 'companion')) {
+    companionNote = text;
+    if (mood) companionMood = mood;
+    companionUpdatedAt = nowIso;
+  } else {
+    entries.push({
+      id: randomUUID(),
+      author: input.author,
+      text,
+      ...(mood ? { mood } : {}),
+      createdAt: nowIso,
+    });
+    entries = entries.slice(-60);
+  }
+
+  const updated: MilestoneCard = {
+    ...prev,
+    userNote,
+    ...(userUpdatedAt ? { userUpdatedAt } : {}),
+    companionNote,
+    companionMood,
+    companionUpdatedAt,
+    ...(entries.length > 0 ? { entries } : {}),
+    memoryId: input.memoryId ?? prev.memoryId,
+    author: resolveAuthor(userNote, companionNote, entries),
+    updatedAt: nowIso,
+  };
+  list[idx] = updated;
+  writeMilestones(dataDir, list);
+  return updated;
+}
+
+/** 编辑纪念卡片中某一条续写记录。 */
+export function updateMilestoneEntry(
+  dataDir: string,
+  cardId: string,
+  entryId: string,
+  text: string,
+  mood?: string,
+): MilestoneCard {
+  const list = readMilestones(dataDir);
+  const idx = list.findIndex((c) => c.id === cardId);
+  if (idx < 0) throw new Error('未找到对应的纪念卡片');
+  const cleanText = cleanStr(text, 800);
+  if (!cleanText) throw new Error('寄语内容不能为空');
+
+  const prev = list[idx];
+  const entries = (prev.entries ?? []).map((e) =>
+    e.id === entryId
+      ? {
+          ...e,
+          text: cleanText,
+          ...(mood !== undefined ? { mood: cleanStr(mood, 24) || undefined } : {}),
+        }
+      : e,
+  );
+  const updated: MilestoneCard = {
+    ...prev,
+    ...(entries.length > 0 ? { entries } : {}),
+    author: resolveAuthor(prev.userNote, prev.companionNote, entries),
+    updatedAt: new Date().toISOString(),
+  };
+  list[idx] = updated;
+  writeMilestones(dataDir, list);
+  return updated;
+}
+
+/** 删除纪念卡片中某一条续写记录。 */
+export function removeMilestoneEntry(dataDir: string, cardId: string, entryId: string): MilestoneCard {
+  const list = readMilestones(dataDir);
+  const idx = list.findIndex((c) => c.id === cardId);
+  if (idx < 0) throw new Error('未找到对应的纪念卡片');
+
+  const prev = list[idx];
+  const entries = (prev.entries ?? []).filter((e) => e.id !== entryId);
+  const updated: MilestoneCard = {
+    ...prev,
+    entries: entries.length > 0 ? entries : undefined,
+    author: resolveAuthor(prev.userNote, prev.companionNote, entries),
+    updatedAt: new Date().toISOString(),
+  };
+  list[idx] = updated;
+  writeMilestones(dataDir, list);
+  return updated;
 }
 
 export function deleteMilestone(dataDir: string, id: string): boolean {

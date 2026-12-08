@@ -937,3 +937,95 @@ test('自定义事件分类、自建能力槽位、触发时机过滤、自由�
   const envSummary = w.life.envSummary();
   assert.ok(!envSummary.includes('B站陪看'));
 });
+
+test('纪念卡片时光留言册：双人续写默认追加不覆盖，支持编辑删除与邀请续写提示', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'companion-milestone-append-'));
+  const cfg = { ...defaults(), enabled: true };
+  const pushedEvents: Array<{ e: any; opts: any }> = [];
+  const world = new CompanionWorld({
+    dataDir: dir,
+    timezone: 'Asia/Shanghai',
+    cfg,
+    persist: (patch) => Object.assign(cfg, patch),
+  } as any);
+  const w = world as any;
+  w.host = {
+    pushEvent: async (e: any, opts: any) => {
+      pushedEvents.push({ e, opts });
+      return { cursor: pushedEvents.length, contextDelivery: 'deliver' };
+    },
+    log: { warn: () => {}, info: () => {}, debug: () => {}, error: () => {} },
+    store: { readAfter: () => [] },
+  };
+
+  // 1. 主人创建卡片（初始寄语）
+  const created = await w.invokeMemoryPanel('life', 'milestones_save', [{
+    date: '2026-11-01',
+    title: '“雅汐”',
+    kind: 'anniversary',
+    theme: 'amber',
+    userNote: '这片海只属于我。',
+  }]);
+  const cardId = created.item.id;
+  assert.equal(created.item.userNote, '这片海只属于我。');
+
+  // 2. 角色首次写寄语（填入 companionNote）
+  await w.life.handleToolMilestone({
+    action: 'update',
+    id: cardId,
+    companionNote: '这片海我留着。',
+    companionMood: '有点不好意思',
+    remember: true,
+  });
+  let listRes = await w.invokeMemoryPanel('life', 'milestones_list', []);
+  assert.equal(listRes.items[0].companionNote, '这片海我留着。');
+  assert.equal(listRes.items[0].entries, undefined);
+  const firstCompanionAt = listRes.items[0].companionUpdatedAt;
+
+  // 3. 角色再次续写（即便调 update 不传 overwrite，也绝不覆盖原 companionNote，也不应覆写首条 companionUpdatedAt）
+  await new Promise((r) => setTimeout(r, 15));
+  await w.life.handleToolMilestone({
+    action: 'update',
+    id: cardId,
+    companionNote: '过了一年再看还是很喜欢这个名字。',
+    companionMood: '暖暖的',
+  });
+  listRes = await w.invokeMemoryPanel('life', 'milestones_list', []);
+  assert.equal(listRes.items[0].companionNote, '这片海我留着。');
+  assert.equal(listRes.items[0].companionUpdatedAt, firstCompanionAt);
+  assert.equal(listRes.items[0].entries?.length, 1);
+  assert.equal(listRes.items[0].entries[0].author, 'companion');
+  assert.equal(listRes.items[0].entries[0].text, '过了一年再看还是很喜欢这个名字。');
+  assert.equal(listRes.items[0].entries[0].mood, '暖暖的');
+
+  // 4. 主人通过 milestones_append_note 追加一条新寄语，绝不覆盖原 userNote
+  const appended = await w.invokeMemoryPanel('life', 'milestones_append_note', [{
+    id: cardId,
+    text: '周年再来补一句，一直喜欢你。',
+  }]);
+  assert.equal(appended.item.userNote, '这片海只属于我。');
+  assert.equal(appended.item.entries?.length, 2);
+  const userEntryId = appended.item.entries[1].id;
+  assert.equal(appended.item.entries[1].author, 'user');
+
+  // 5. 编辑与删除单条续写记录
+  const edited = await w.invokeMemoryPanel('life', 'milestones_entry_update', [{
+    cardId,
+    entryId: userEntryId,
+    text: '周年再来补一句，永远喜欢你。',
+  }]);
+  assert.equal(edited.item.entries[1].text, '周年再来补一句，永远喜欢你。');
+
+  const deleted = await w.invokeMemoryPanel('life', 'milestones_entry_delete', [{
+    cardId,
+    entryId: userEntryId,
+  }]);
+  assert.equal(deleted.item.entries?.length, 1);
+
+  // 6. 再次点击「请她续写」时，邀请正文带出既有寄语且明确指示 action="append" 不覆盖原话
+  await w.invokeMemoryPanel('life', 'milestones_invite', [{ cardId, date: '2026-11-01', title: '“雅汐”' }]);
+  const inviteText = String(pushedEvents.at(-1)?.e?.text ?? '');
+  assert.ok(inviteText.includes('这片海我留着。'));
+  assert.ok(inviteText.includes('action="append"'));
+  assert.ok(inviteText.includes('绝不覆盖'));
+});

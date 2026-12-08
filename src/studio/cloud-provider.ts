@@ -329,6 +329,144 @@ function normalizeSize(size: string, cap: ProviderCap | null): string {
   return raw.replace(/[*×]/g, 'x');
 }
 
+const VOLCES_RATIO_MAP: Record<string, string> = {
+  '16:9': '1920x1080',
+  '9:16': '1080x1920',
+  '4:3': '1664x1248',
+  '3:4': '1248x1664',
+  '3:2': '1800x1200',
+  '2:3': '1200x1800',
+  '1:1': '1440x1440',
+};
+
+const STANDARD_RATIO_MAP: Record<string, string> = {
+  '16:9': '1344x768',
+  '9:16': '768x1344',
+  '4:3': '1152x896',
+  '3:4': '896x1152',
+  '3:2': '1216x832',
+  '2:3': '832x1216',
+  '1:1': '1024x1024',
+};
+
+const GEMINI_ASPECT_RATIOS: Array<{ label: string; value: number }> = [
+  { label: '1:1', value: 1 },
+  { label: '4:3', value: 4 / 3 },
+  { label: '3:4', value: 3 / 4 },
+  { label: '3:2', value: 3 / 2 },
+  { label: '2:3', value: 2 / 3 },
+  { label: '16:9', value: 16 / 9 },
+  { label: '9:16', value: 9 / 16 },
+];
+
+function normalizeSizeAlias(raw: string): string {
+  const s = String(raw ?? '').trim();
+  if (!s) return '';
+  if (/^(横|横版|横图|横向|宽屏|landscape|wide)$/i.test(s)) return '16:9';
+  if (/^(竖|竖版|竖图|竖向|手机壁纸|portrait|vertical)$/i.test(s)) return '9:16';
+  if (/^(方|方图|正方形|头像|square)$/i.test(s)) return '1:1';
+  return s;
+}
+
+function parseDimsOrRatio(raw: string): { kind: 'px' | 'ratio'; w: number; h: number } | null {
+  const px = /^(\d+)\s*[x×*]\s*(\d+)$/i.exec(raw);
+  if (px) {
+    const w = Number(px[1]);
+    const h = Number(px[2]);
+    if (w > 0 && h > 0) return { kind: 'px', w, h };
+  }
+  const rt = /^(\d+(?:\.\d+)?)\s*[:：]\s*(\d+(?:\.\d+)?)$/.exec(raw);
+  if (rt) {
+    const w = Number(rt[1]);
+    const h = Number(rt[2]);
+    if (w > 0 && h > 0) return { kind: 'ratio', w, h };
+  }
+  return null;
+}
+
+function ratioToPixels(rw: number, rh: number, targetArea: number, step = 64): string {
+  const scale = Math.sqrt(targetArea / (rw * rh));
+  const q = (n: number) => Math.max(256, Math.round((n * scale) / step) * step);
+  return `${q(rw)}x${q(rh)}`;
+}
+
+/**
+ * 将用户或模型传入的尺寸/比例/口语（如 16:9、3:4、横版、1920x1080）
+ * 自动适配为目标云端服务商与协议支持的合法尺寸参数。
+ */
+export function resolveCloudSize(
+  rawSize: string,
+  profile: StudioProfile,
+  style: Exclude<CloudRequestStyle, 'auto'>,
+): string {
+  const aliased = normalizeSizeAlias(rawSize);
+  if (!aliased) return '';
+
+  const model = String(profile.model ?? '').trim();
+  const isGptImage = /gpt-image/i.test(model);
+  if (/^auto$/i.test(aliased)) {
+    return isGptImage ? 'auto' : '';
+  }
+
+  const parsed = parseDimsOrRatio(aliased);
+
+  // 1. Google Gemini 原生：只接收标准比例字符串（aspectRatio）
+  if (style === 'gemini') {
+    if (!parsed) return aliased;
+    if (parsed.kind === 'ratio') {
+      const exactKey = `${parsed.w}:${parsed.h}`;
+      if (GEMINI_ASPECT_RATIOS.some((r) => r.label === exactKey)) return exactKey;
+    }
+    const target = parsed.w / parsed.h;
+    let best = GEMINI_ASPECT_RATIOS[0];
+    let minDiff = Math.abs(target - best.value);
+    for (const item of GEMINI_ASPECT_RATIOS) {
+      const diff = Math.abs(target - item.value);
+      if (diff < minDiff) {
+        minDiff = diff;
+        best = item;
+      }
+    }
+    return best.label;
+  }
+
+  // 2. OpenAI gpt-image-*（含中转站 /images/edits）：严格吸附到官方合法尺寸集合
+  if (isGptImage) {
+    if (!parsed) return aliased;
+    if (parsed.kind === 'px') {
+      const exact = `${parsed.w}x${parsed.h}`;
+      if (exact === '1024x1024' || exact === '1536x1024' || exact === '1024x1536') return exact;
+    }
+    const ratio = parsed.w / parsed.h;
+    if (ratio > 1.15) return '1536x1024';
+    if (ratio < 0.87) return '1024x1536';
+    return '1024x1024';
+  }
+
+  const cap = providerCapFor(profile.endpoint);
+  const isVolces = /volces\.com|ark\.cn-/i.test(expandCloudEndpoint(profile.endpoint));
+
+  // 3. 火山方舟 Seedream：支持 2K/4K 字面量，比例自动换算为高清晰像素，像素保证满足最小面积
+  if (isVolces) {
+    if (!parsed) return aliased;
+    if (parsed.kind === 'ratio') {
+      const key = `${parsed.w}:${parsed.h}`;
+      const mapped = VOLCES_RATIO_MAP[key] ?? ratioToPixels(parsed.w, parsed.h, 2073600, 64);
+      return normalizeSize(ensureMinArea(mapped, true), cap);
+    }
+    return normalizeSize(ensureMinArea(`${parsed.w}x${parsed.h}`, true), cap);
+  }
+
+  // 4. 通用 OpenAI / SiliconFlow / 百炼 / 异步任务：比例换算为标准像素并适配分隔符
+  if (!parsed) return normalizeSize(aliased, cap);
+  if (parsed.kind === 'ratio') {
+    const key = `${parsed.w}:${parsed.h}`;
+    const mapped = STANDARD_RATIO_MAP[key] ?? ratioToPixels(parsed.w, parsed.h, 1024 * 1024, 64);
+    return normalizeSize(mapped, cap);
+  }
+  return normalizeSize(`${parsed.w}x${parsed.h}`, cap);
+}
+
 function parseJsonSafe(text: string): unknown {
   try {
     return JSON.parse(text);
@@ -634,8 +772,7 @@ function buildStandardBody(
   }
 
   const cap = providerCapFor(profile.endpoint);
-  const isVolces = /volces\.com|ark\.cn-/i.test(expandCloudEndpoint(profile.endpoint));
-  const safeSize = normalizeSize(ensureMinArea(size, isVolces), cap);
+  const safeSize = resolveCloudSize(size, profile, style);
 
   let body: Record<string, unknown>;
   if (style === 'siliconflow') {
@@ -784,7 +921,8 @@ async function generateByGemini(
   }
   if (!body.generationConfig) {
     const generationConfig: Record<string, unknown> = { responseModalities: ['IMAGE'] };
-    if (/^\d+:\d+$/.test(size)) generationConfig.imageConfig = { aspectRatio: size };
+    const aspect = resolveCloudSize(size, profile, 'gemini');
+    if (/^\d+:\d+$/.test(aspect)) generationConfig.imageConfig = { aspectRatio: aspect };
     body.generationConfig = generationConfig;
   }
   const headers = parseExtraHeaders(profile.extraHeaders);
@@ -807,12 +945,13 @@ async function generateByTask(
   let root = baseOfEndpoint(profile.endpoint).replace(/\/tasks$/i, '');
   if (!/\/v\d+($|\/)/i.test(root)) root += '/v1';
   const createUrl = `${root}/tasks`;
+  const safeSize = resolveCloudSize(size, profile, 'task');
   const job: Record<string, unknown> = {
     prompt,
     n: count,
     response_format: 'b64_json',
     ...(profile.watermark === false ? { watermark: false } : {}),
-    ...(size ? { size } : {}),
+    ...(safeSize ? { size: safeSize } : {}),
     ...(refs.length ? { image_urls: refs.map((r) => r.dataUri) } : {}),
   };
   const body: Record<string, unknown> = { kind: 'image', model: profile.model, input: job };
@@ -917,7 +1056,8 @@ export async function generateCloudImages(input: CloudGenInput): Promise<CloudGe
     const form = new FormData();
     form.append('model', profile.model);
     form.append('prompt', prompt);
-    if (size) form.append('size', size);
+    const safeEditSize = resolveCloudSize(size, profile, style);
+    if (safeEditSize) form.append('size', safeEditSize);
     if (count > 1) form.append('n', String(count));
     const fieldName = refs.length > 1 ? 'image[]' : 'image';
     for (const r of refs) {

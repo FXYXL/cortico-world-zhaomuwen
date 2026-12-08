@@ -76,6 +76,8 @@ const BUILTIN_SLOT_PREVIEWS: Record<
     settingName: string;
     prepareDesc: string;
     executeDesc: string;
+    builtinToolNames: string[];
+    defaultNote: string;
   }
 > = {
   wardrobe: {
@@ -83,18 +85,24 @@ const BUILTIN_SLOT_PREVIEWS: Record<
     settingName: '内置衣柜与素材库',
     prepareDesc: 'companion_wardrobe(action="list", category="outfits") · 规划前查询可用服装正名',
     executeDesc: 'companion_wardrobe(action="wear", outfit="服饰名") · 换装并同步当前穿着',
+    builtinToolNames: ['companion_wardrobe'],
+    defaultNote: '优先从内置衣柜挑符合天气与场合的服装正名填入 outfit；真正换衣服时调用 companion_wardrobe(action="wear") 同步。',
   },
   imggen: {
     flagKey: 'imggen',
     settingName: '内置生图工坊',
     prepareDesc: '（规划阶段无需调用，出图前可按需查 companion_draw(action="keywords")）',
     executeDesc: 'companion_draw(prompt="...", characters=[...], situation="...") · 拍照出图存相册（可选发 QQ）',
+    builtinToolNames: ['companion_draw'],
+    defaultNote: '拍照或画日常图时调用 companion_draw，自动沿用此刻衣柜穿着与当前日程的场景/道具；不确定关键词可先调 action="keywords"。',
   },
   room: {
     flagKey: 'room',
     settingName: '内置 2D 温馨小房间',
     prepareDesc: '（无需规划阶段调用）',
-    executeDesc: 'companion_room(action="move|note|lamp|frame") · 同步房间角落、留纸条、开关暖灯或换挂画',
+    executeDesc: 'companion_room(action="move|note|lamp|frame", spot="...", pose="...") · 同步房间角落、姿势、留纸条、开关暖灯或换挂画',
+    builtinToolNames: ['companion_room'],
+    defaultNote: '切换活动角落或姿势、画完新图想挂墙上、或想在房间书桌留小纸条时调用 companion_room，不必每次对话都重复调。',
   },
 };
 
@@ -997,7 +1005,19 @@ export function CapabilitiesPanel({ petName = '她', capabilities, builtinFlags,
                         value={slot.provider}
                         onChange={(e) => {
                           const nextMode = e.target.value as CapabilityProviderMode;
-                          updateSlot(idx, { provider: nextMode });
+                          const patch: Partial<CapabilitySlotConfig> = { provider: nextMode };
+                          if (nextMode === 'builtin' && builtinPreview) {
+                            const builtinLower = new Set(builtinPreview.builtinToolNames.map((n) => n.toLowerCase()));
+                            const externalNames = [...slot.prepareTools, ...slot.executeTools]
+                              .map((t) => t.toolName.trim())
+                              .filter((n) => Boolean(n) && !builtinLower.has(n.toLowerCase()));
+                            const curNote = (slot.promptNote || '').trim();
+                            const mentionsLegacy = externalNames.some((n) => curNote.toLowerCase().includes(n.toLowerCase()));
+                            if (!curNote || mentionsLegacy) {
+                              patch.promptNote = builtinPreview.defaultNote;
+                            }
+                          }
+                          updateSlot(idx, patch);
                           if (nextMode === 'external' || nextMode === 'builtin') {
                             setExpandedSlots((prev) => ({ ...prev, [slot.slot]: true }));
                           }

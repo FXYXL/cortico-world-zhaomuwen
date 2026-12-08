@@ -169,13 +169,30 @@ const BUILTIN_SLOT_SPECS: Record<
     executeTools: [
       {
         toolName: 'companion_room',
-        purpose: '查看或同步 2D 小房间状态（移动角落、留纸条、开关暖灯、把刚画的图挂进墙上相框）',
-        argsHint: 'action="move", spot="desk|bed|sofa|window|away", note="简短状态"',
+        purpose: '查看或同步 2D 小房间状态（移动角落、切换姿势、留纸条、开关暖灯、把刚画的图挂进墙上相框）',
+        argsHint: 'action="move", spot="desk|bed|sofa|window|away|自定义角落", pose="idle|sit|sleep|reading|自定义姿态", note="简短状态"',
       },
     ],
-    defaultNote: '切换活动角落、画完新图想挂墙上、或想在房间书桌留小纸条时调用 companion_room，不必每次对话都重复调。',
+    defaultNote: '切换活动角落或姿势、画完新图想挂墙上、或想在房间书桌留小纸条时调用 companion_room，不必每次对话都重复调。',
   },
 };
+
+/** 检测旧外接工具名是否残留在内置槽位备注中，防止切回内置能力后串出第三方工具名。 */
+function mentionsStaleExternalTool(
+  note: string,
+  slot: CapabilitySlotConfig,
+  spec: (typeof BUILTIN_SLOT_SPECS)[string],
+): boolean {
+  if (!note) return false;
+  const builtinNames = new Set(
+    [...spec.prepareTools, ...spec.executeTools].map((t) => t.toolName.trim().toLowerCase()).filter(Boolean),
+  );
+  const legacyNames = [...slot.prepareTools, ...slot.executeTools]
+    .map((t) => t.toolName.trim())
+    .filter((name) => Boolean(name) && !builtinNames.has(name.toLowerCase()));
+  const lower = note.toLowerCase();
+  return legacyNames.some((name) => lower.includes(name.toLowerCase()));
+}
 
 /** 将能力槽位解析为运行时生效的工具配置（支持外接插件与已启用的内置能力）。 */
 function resolveSlotForRuntime(
@@ -188,11 +205,13 @@ function resolveSlotForRuntime(
     const spec = BUILTIN_SLOT_SPECS[slot.slot];
     if (!spec) return null;
     if (!builtinFlags?.[spec.flagKey]) return null;
+    const rawNote = slot.promptNote?.trim() || '';
+    const staleExternalNote = mentionsStaleExternalTool(rawNote, slot, spec);
     return {
       ...slot,
       prepareTools: spec.prepareTools,
       executeTools: spec.executeTools,
-      promptNote: slot.promptNote?.trim() || spec.defaultNote,
+      promptNote: staleExternalNote ? spec.defaultNote : (rawNote || spec.defaultNote),
     };
   }
   return null;
@@ -673,6 +692,8 @@ export interface MilestoneInvitationInput {
   title?: string;
   kind?: string;
   userNote?: string;
+  companionNote?: string;
+  previousEntries?: Array<{ author: 'user' | 'companion'; text: string; date: string; mood?: string }>;
   extraPrompt?: string;
   weatherHint?: string;
   holidayName?: string;
@@ -681,15 +702,28 @@ export interface MilestoneInvitationInput {
   journals: string[];
 }
 
-/** 拼装「邀请猫猫写纪念卡片 / 补一句寄语」内部事件正文。 */
+/** 拼装「邀请猫猫写纪念卡片 / 追加续写寄语」内部事件正文。 */
 export function buildMilestoneInvitationText(input: MilestoneInvitationInput): string {
+  const hasPreviousCompanion = Boolean(
+    input.companionNote || input.previousEntries?.some((e) => e.author === 'companion'),
+  );
   const lines: string[] = [
     input.cardId
-      ? `【朝暮温 · 纪念卡片】主人邀请你为 ${input.date}（${input.weekday}）的纪念卡片「${input.title || '这一天'}」写下你的寄语（cardId=${input.cardId}）。`
+      ? hasPreviousCompanion
+        ? `【朝暮温 · 纪念卡片续写】主人邀请你为 ${input.date}（${input.weekday}）的纪念卡片「${input.title || '这一天'}」再追加一条新寄语（cardId=${input.cardId}，会以时间线追加，绝不覆盖你以前写过的原话）。`
+        : `【朝暮温 · 纪念卡片】主人邀请你为 ${input.date}（${input.weekday}）的纪念卡片「${input.title || '这一天'}」写下你的寄语（cardId=${input.cardId}）。`
       : `【朝暮温 · 纪念卡片】主人邀请你为 ${input.date}（${input.weekday}）创建一张纪念卡片，留住这一天的特别瞬间。`,
   ];
   if (input.title && !input.cardId) lines.push(`参考标题：${input.title}`);
   if (input.userNote) lines.push(`主人已经写下的话：${input.userNote}`);
+  if (input.companionNote) lines.push(`你此前写下的寄语：${input.companionNote}`);
+  if (input.previousEntries && input.previousEntries.length > 0) {
+    lines.push('卡片上已有的续写记录：');
+    for (const e of input.previousEntries.slice(-6)) {
+      const who = e.author === 'companion' ? '你' : '主人';
+      lines.push(`- [${e.date} · ${who}${e.mood ? ` · ${e.mood}` : ''}] ${e.text.slice(0, 120)}`);
+    }
+  }
   if (input.extraPrompt) lines.push(`主人补充说明：${input.extraPrompt}`);
   if (input.holidayName) lines.push(`当天节日：${input.holidayName}`);
   if (input.weatherHint) lines.push(`当天天气：${input.weatherHint}`);
@@ -703,7 +737,9 @@ export function buildMilestoneInvitationText(input: MilestoneInvitationInput): s
   }
   if (input.cardId) {
     lines.push(
-      `请调用 \`companion_milestone\`（action="update"，id="${input.cardId}"，填写 companionNote 与可选 companionMood；若值得长期珍藏可带 remember=true）。`,
+      hasPreviousCompanion
+        ? `请调用 \`companion_milestone\`（action="append"，id="${input.cardId}"，填写新的 companionNote 与可选 companionMood；会保留原寄语并追加新一条；若值得长期珍藏可带 remember=true）。`
+        : `请调用 \`companion_milestone\`（action="update"，id="${input.cardId}"，填写 companionNote 与可选 companionMood；若值得长期珍藏可带 remember=true）。`,
     );
   } else {
     lines.push(

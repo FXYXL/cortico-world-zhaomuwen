@@ -9,6 +9,9 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
+import { classifyPlanItem } from '../src/life/schedule.ts';
+import { buildSegmentMomentText } from '../src/life/planner.ts';
+import { readCapabilities } from '../src/life/store.ts';
 import { buildRoomNowPreview, buildRoomSnapshot, handleRoomTool, inferRoomPresence } from '../src/room/service.ts';
 import {
   addRoomNote,
@@ -577,5 +580,91 @@ test('阶段2：自定义房间位置与人物自定义 Q 版姿势自动联动�
     assert.equal(afterDel.chibiSprites?.gaming, undefined);
   } finally {
     rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('小房间防睡衣误判：洗澡换睡衣不落床上睡觉，真正入睡仍正常落床', () => {
+  const baseState = readRoomState(makeTempDir('cw-room-sleep-fp-'));
+  // 即使旧 room-state.json 的 bed.keywords 里仍残留单字「睡」，也不应把「洗澡，换上睡衣」误判为睡觉
+  const stateWithLegacyBed = {
+    ...baseState,
+    spots: (baseState.spots ?? []).map((s) =>
+      s.id === 'bed' ? { ...s, keywords: ['睡', '午休', '补觉', '入梦'] } : s,
+    ),
+  };
+
+  const showerSeg = {
+    start: '19:00',
+    end: '20:00',
+    activity: '洗澡，换上睡衣',
+    category: 'personal' as const,
+    location: '家',
+    outfit: '睡衣',
+  };
+  assert.equal(classifyPlanItem(showerSeg), 'free');
+
+  const shower = inferRoomPresence({
+    state: stateWithLegacyBed,
+    sleeping: false,
+    activity: '洗澡，换上睡衣',
+    location: '家',
+    currentSegment: showerSeg,
+  });
+  assert.notEqual(shower.spot, 'bed');
+  assert.notEqual(shower.pose, 'sleep');
+
+  const realSleep = inferRoomPresence({
+    state: stateWithLegacyBed,
+    sleeping: false,
+    activity: '慢慢关灯睡觉',
+    location: '家',
+    currentSegment: {
+      start: '22:30',
+      end: '24:00',
+      activity: '慢慢关灯睡觉',
+      category: 'sleep',
+      location: '家',
+    },
+  });
+  assert.equal(realSleep.spot, 'bed');
+  assert.equal(realSleep.pose, 'sleep');
+
+  // 内置槽位切回 builtin 后，运行时自动屏蔽旧外接工具备注（通用防串台）
+  const capsDir = makeTempDir('cw-room-slot-clean-');
+  try {
+    const caps = readCapabilities(capsDir);
+    const pollutedCaps = {
+      ...caps,
+      slots: caps.slots.map((s) =>
+        s.slot === 'room'
+          ? {
+              ...s,
+              provider: 'builtin' as const,
+              executeTools: [{ toolName: 'legacy_room_tool', purpose: '旧外接房间工具' }],
+              promptNote: '进入新活动时请顺手调用 legacy_room_tool 同步姿势',
+            }
+          : s,
+      ),
+    };
+    const momentText = buildSegmentMomentText({
+      date: '2026-12-08',
+      nowHm: '20:00',
+      reason: 'advance',
+      current: {
+        start: '20:00',
+        end: '22:00',
+        activity: '听歌翻书',
+        category: 'personal',
+        location: '家',
+        roomPose: 'reading',
+      },
+      capabilities: pollutedCaps,
+      builtinFlags: { room: true },
+    });
+    assert.ok(momentText.includes('companion_room'));
+    assert.ok(momentText.includes('pose='));
+    assert.ok(!momentText.includes('legacy_room_tool'));
+  } finally {
+    rmSync(capsDir, { recursive: true, force: true });
   }
 });

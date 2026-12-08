@@ -41,6 +41,7 @@ import { CollapsibleSection } from '../../components/CollapsibleSection';
 import { MemoryCard } from '../../components/MemoryCard';
 import type { ModuleRuntimeProps } from '../../shell/types';
 import { MilestoneWall } from './MilestoneWall';
+import { collectMilestoneNotes, MilestoneDetailModal } from './MilestoneDetailModal';
 
 type CalendarSubTab = 'month' | 'wall';
 type DetailSectionKey = 'weather' | 'gallery' | 'milestones' | 'todos' | 'actual' | 'plan' | 'journal' | 'memories';
@@ -128,7 +129,12 @@ export function CalendarView({
 
   /** 当日相册与纪念卡封面懒加载缓存 */
   const [galleryThumbs, setGalleryThumbs] = useState<Record<string, string>>({});
-  const [lightbox, setLightbox] = useState<{ url: string; title: string; subtitle?: string } | null>(null);
+  const [lightbox, setLightbox] = useState<{
+    url: string;
+    title: string;
+    subtitle?: string;
+  } | null>(null);
+  const [detailCardId, setDetailCardId] = useState<string | null>(null);
 
   useEffect(() => {
     if (initialSubTab === 'wall' || initialSubTab === 'month') {
@@ -413,7 +419,12 @@ export function CalendarView({
           >
             <CalendarHeart size={14} /> 纪念墙
             {(monthData?.upcomingMilestones?.length ?? 0) > 0 && (
-              <span className="cw-chip-count">{monthData?.upcomingMilestones.length}</span>
+              <span
+                className="cw-chip-count"
+                title="近 30 天内到来（含今天）的纪念日数量"
+              >
+                {monthData?.upcomingMilestones.length}
+              </span>
             )}
           </button>
         </div>
@@ -1005,58 +1016,84 @@ export function CalendarView({
                       <div style={{ fontSize: 12.5, color: 'var(--cw-ink-3)' }}>这一天还没有纪念卡片。</div>
                     ) : (
                       <div className="cw-stack-sm" style={{ gap: 8 }}>
-                        {dayDetail.milestones.map((card) => (
-                          <div key={card.id} className={`cw-milestone-card is-compact tone-${card.theme}`}>
-                            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6 }}>
-                              <b style={{ fontSize: 13.5 }}>{card.occurrenceLabel || card.title}</b>
-                              <button
-                                type="button"
-                                className="cw-btn is-sm is-ghost"
-                                disabled={busyAction}
-                                onClick={() => void handleInviteMilestone({ cardId: card.id, title: card.title })}
-                              >
-                                <Send size={11} /> {card.companionNote ? '请她续写' : '请她补一句'}
-                              </button>
-                            </div>
-                            {card.coverGalleryId && galleryThumbs[card.coverGalleryId] && (
-                              <div
-                                style={{
-                                  marginTop: 6,
-                                  borderRadius: 8,
-                                  overflow: 'hidden',
-                                  maxHeight: 160,
-                                  cursor: 'pointer',
-                                  border: '1px solid var(--cw-border)',
-                                }}
-                                onClick={() => setLightbox({
-                                  url: galleryThumbs[card.coverGalleryId!],
-                                  title: card.occurrenceLabel || card.title,
-                                  subtitle: card.userNote || card.companionNote || undefined,
-                                })}
-                              >
-                                <img
-                                  src={galleryThumbs[card.coverGalleryId]}
-                                  alt={card.title}
-                                  style={{ width: '100%', maxHeight: 160, objectFit: 'cover', display: 'block' }}
-                                />
-                              </div>
-                            )}
-                            {card.userNote && (
-                              <div className="cw-milestone-note">
-                                <div className="cw-milestone-note-label"><Heart size={10} /> 你的寄语</div>
-                                <div style={{ fontSize: 12.5 }}>{card.userNote}</div>
-                              </div>
-                            )}
-                            {card.companionNote && (
-                              <div className="cw-milestone-note is-companion">
-                                <div className="cw-milestone-note-label">
-                                  <Sparkles size={10} /> {petName}的寄语{card.companionMood ? ` · ${card.companionMood}` : ''}
+                        {dayDetail.milestones.map((card) => {
+                          const notes = collectMilestoneNotes(card);
+                          const hasCompanionNote = notes.some((n) => n.author === 'companion');
+                          const previewNotes = notes.length > 2 ? [notes[0], notes[notes.length - 1]] : notes;
+                          return (
+                            <div key={card.id} className={`cw-milestone-card is-compact tone-${card.theme}`}>
+                              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                                <b style={{ fontSize: 13.5 }}>{card.occurrenceLabel || card.title}</b>
+                                <div style={{ display: 'flex', gap: 4 }}>
+                                  <button
+                                    type="button"
+                                    className="cw-btn is-sm is-ghost"
+                                    onClick={() => setDetailCardId(card.id)}
+                                    title="打开完整时光册"
+                                  >
+                                    <BookOpen size={11} /> 时光册{notes.length > 0 ? `(${notes.length})` : ''}
+                                  </button>
+                                  <button
+                                    type="button"
+                                    className="cw-btn is-sm is-ghost"
+                                    disabled={busyAction}
+                                    onClick={() => void handleInviteMilestone({ cardId: card.id, title: card.title })}
+                                  >
+                                    <Send size={11} /> {hasCompanionNote ? '请她续写' : '请她补一句'}
+                                  </button>
                                 </div>
-                                <div style={{ fontSize: 12.5 }}>{card.companionNote}</div>
                               </div>
-                            )}
-                          </div>
-                        ))}
+                              {card.coverGalleryId && galleryThumbs[card.coverGalleryId] && (
+                                <div
+                                  style={{
+                                    marginTop: 6,
+                                    borderRadius: 8,
+                                    overflow: 'hidden',
+                                    maxHeight: 160,
+                                    cursor: 'pointer',
+                                    border: '1px solid var(--cw-border)',
+                                  }}
+                                  onClick={() => setDetailCardId(card.id)}
+                                  title="点开时光画册查看大图与全部寄语"
+                                >
+                                  <img
+                                    src={galleryThumbs[card.coverGalleryId]}
+                                    alt={card.title}
+                                    style={{ width: '100%', maxHeight: 160, objectFit: 'cover', display: 'block' }}
+                                  />
+                                </div>
+                              )}
+                              {previewNotes.map((n, idx) => (
+                                <div key={n.key} className="cw-stack-sm" style={{ gap: 6 }}>
+                                  <div className={`cw-milestone-note${n.author === 'companion' ? ' is-companion' : ''}`}>
+                                    <div className="cw-milestone-note-label">
+                                      {n.author === 'companion' ? (
+                                        <>
+                                          <Sparkles size={10} /> {petName}的寄语{n.mood ? ` · ${n.mood}` : ''}
+                                        </>
+                                      ) : (
+                                        <>
+                                          <Heart size={10} /> 你的寄语
+                                        </>
+                                      )}
+                                      {n.dateLabel && <span style={{ fontWeight: 400, opacity: 0.72 }}>{n.dateLabel}</span>}
+                                    </div>
+                                    <div style={{ fontSize: 12.5, whiteSpace: 'pre-wrap' }}>{n.text}</div>
+                                  </div>
+                                  {notes.length > 2 && idx === 0 && (
+                                    <button
+                                      type="button"
+                                      className="cw-milestone-more-btn"
+                                      onClick={() => setDetailCardId(card.id)}
+                                    >
+                                      还有 {notes.length - 2} 条寄语 · 点开时光册查看全部
+                                    </button>
+                                  )}
+                                </div>
+                              ))}
+                            </div>
+                          );
+                        })}
                       </div>
                     )}
                   </CollapsibleSection>
@@ -1212,6 +1249,36 @@ export function CalendarView({
           )}
         </div>
       )}
+
+      {detailCardId && dayDetail && (() => {
+        const activeCard = dayDetail.milestones.find((c) => c.id === detailCardId);
+        if (!activeCard) return null;
+        return (
+          <MilestoneDetailModal
+            card={activeCard}
+            coverUrl={activeCard.coverGalleryId ? galleryThumbs[activeCard.coverGalleryId] : undefined}
+            petName={petName}
+            busy={busyAction}
+            onClose={() => setDetailCardId(null)}
+            onAppendUserNote={async (cardId, text) => {
+              await ctx.invoke('milestones_append_note', [{ id: cardId, text }]);
+              setNotice('已追加一条新寄语（原寄语完整保留）。');
+              await loadDay(selectedDate);
+            }}
+            onInviteCompanion={async (c) => {
+              await handleInviteMilestone({ cardId: c.id, title: c.title });
+            }}
+            onUpdateEntry={async (cardId, entryId, text) => {
+              await ctx.invoke('milestones_entry_update', [{ cardId, entryId, text }]);
+              await loadDay(selectedDate);
+            }}
+            onDeleteEntry={async (cardId, entryId) => {
+              await ctx.invoke('milestones_entry_delete', [{ cardId, entryId }]);
+              await loadDay(selectedDate);
+            }}
+          />
+        );
+      })()}
 
       {lightbox && (
         <div className="cw-studio-lightbox" onClick={() => setLightbox(null)}>

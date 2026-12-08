@@ -182,11 +182,18 @@ export function inferRoomPresence(input: {
 
   // 根据日程 roomPose、分类与关键词自然推演
   const poseHint = `${seg?.roomPose || ''} ${seg?.category || ''} ${activity} ${location}`.toLowerCase();
+  // 剔除「睡衣/睡裙/睡前/睡醒」等并非在睡觉的词，防止把「洗澡，换上睡衣」误判为睡觉
+  const sleepCheckHint = poseHint.replace(/睡衣|睡裙|睡袍|睡裤|睡袋|睡帽|睡前|刚睡醒|睡醒/g, '');
   const matchedCustomPose = pickCustomPoseForHint(poseHint, input.customPoses, input.availablePoseIds);
   const src: 'schedule' | 'state' = seg ? 'schedule' : 'state';
 
-  if (input.sleeping || seg?.category === 'sleep' || /sleep|睡|午休|补觉|入梦/.test(poseHint)) {
-    const bed = findSpotConfig(spots, 'bed');
+  const bed = findSpotConfig(spots, 'bed');
+  if (
+    input.sleeping
+    || seg?.category === 'sleep'
+    || /sleeping|\bsleep\b|睡觉|午睡|小睡|入睡|补觉|午休|打盹|赖床|入梦|睡大觉|睡一会儿|回笼觉/.test(sleepCheckHint)
+    || matchKeywords(sleepCheckHint, bed.keywords)
+  ) {
     return makePresence(
       bed,
       matchedCustomPose || bed.defaultPose || 'sleep',

@@ -427,19 +427,20 @@ export const TOOL_SPECS: ToolSpec[] = [
   {
     name: 'companion_milestone',
     description:
-      '查看、创建或补充双向纪念卡片与纪念日。action=list 查看已有纪念卡片；'
-      + 'action=create 新建一张纪念日/纪念卡片/倒数日；action=update 给已有卡片写下或更新你的寄语（companionNote）。',
+      '查看、创建或续写双向纪念卡片与纪念日。action=list 查看已有纪念卡片；'
+      + 'action=create 新建一张纪念日/纪念卡片/倒数日；action=append（推荐续写）或 action=update 给已有卡片追加你的新寄语（默认保留原寄语不覆盖，仅 overwrite=true 时改写首条）。',
     parameters: obj(
       {
-        action: { type: 'string', enum: ['list', 'create', 'update'] },
-        id: { type: 'string', description: 'update 时填写纪念卡片 id' },
+        action: { type: 'string', enum: ['list', 'create', 'update', 'append'] },
+        id: { type: 'string', description: 'append / update 时填写纪念卡片 id' },
         date: { type: 'string', description: '日期 YYYY-MM-DD（create 时必填）' },
         title: { type: 'string', description: '纪念卡片标题' },
         kind: { type: 'string', enum: ['anniversary', 'moment', 'countdown'], description: 'anniversary=每年循环纪念日，moment=单次纪念卡片，countdown=倒数日' },
         repeatYearly: { type: 'boolean', description: '是否每年在日历上循环显示周年' },
         theme: { type: 'string', enum: ['rose', 'amber', 'sage', 'plum'], description: '卡片印章色系' },
-        companionNote: { type: 'string', description: '你写给这一天的纪念寄语' },
+        companionNote: { type: 'string', description: '你写给这一天的纪念寄语（已有寄语时默认追加不覆盖旧内容）' },
         companionMood: { type: 'string', description: '写卡片时的心情落款，如「暖暖的」「有点得意」' },
+        overwrite: { type: 'boolean', description: '仅 update 且确实要改写首条旧寄语时传 true；默认 false 保留原寄语追加' },
         remember: { type: 'boolean', description: 'true 时同步写入一条高重要性 episode 记忆以免遗忘' },
       },
       ['action'],
@@ -502,7 +503,7 @@ export const TOOL_SPECS: ToolSpec[] = [
         pose: { type: 'string', description: '动作关键词（如 托腮/回头看/比耶）' },
         shot: { type: 'string', description: '镜头关键词（如 自拍/半身/全身）' },
         light: { type: 'string', description: '光线关键词（留空则沿用情境默认光线）' },
-        size: { type: 'string', description: '可选尺寸覆盖，如 1024x1024 或 3:4' },
+        size: { type: 'string', description: '可选尺寸/画幅覆盖（云端与本地档案均支持）：想画横版/竖版/方图时务必显式传此参数，如 16:9、3:4、9:16、1:1、1920x1080、横版、竖版，不要只在 prompt 里写；系统会自动适配目标服务商合法尺寸' },
         count: { type: 'integer', minimum: 1, maximum: 4, description: '生成张数，默认 1' },
         profile: { type: 'string', description: '指定或切换生图档案 ID 或名称（支持云端与本地 ComfyUI）' },
         loras: { type: 'array', items: { type: 'string' }, description: '本地 ComfyUI 可选额外叠加 LoRA（如 ["style.safetensors:0.75"]）；人物与服饰 LoRA 已自动联动无需手填' },

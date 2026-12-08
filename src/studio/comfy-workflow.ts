@@ -163,7 +163,14 @@ export function comfyArchLabel(raw?: string): string {
 export function parseComfySize(size: string, step = 8): { width: number; height: number } {
   const align = Math.max(8, step);
   const snap = (n: number): number => Math.max(256, Math.min(2048, Math.round(n / align) * align));
-  const raw = String(size ?? '').trim();
+  const rawInput = String(size ?? '').trim();
+  const raw = /^(横|横版|横图|横向|宽屏|landscape|wide)$/i.test(rawInput)
+    ? '16:9'
+    : /^(竖|竖版|竖图|竖向|手机壁纸|portrait|vertical)$/i.test(rawInput)
+      ? '9:16'
+      : /^(方|方图|正方形|头像|square)$/i.test(rawInput)
+        ? '1:1'
+        : rawInput;
 
   const ratioMatch = raw.match(/^(\d+(?:\.\d+)?)\s*[:：]\s*(\d+(?:\.\d+)?)$/);
   if (ratioMatch) {

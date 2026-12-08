@@ -190,7 +190,7 @@ export function defaultRoomSpots(): RoomSpotConfig[] {
       y: 69,
       scale: 0.96,
       defaultPose: 'sleep',
-      keywords: ['睡', '午休', '补觉', '入梦', '赖床', '晚安'],
+      keywords: ['睡觉', '午睡', '小睡', '入睡', '午休', '补觉', '入梦', '赖床', '晚安'],
     },
     {
       id: 'away',

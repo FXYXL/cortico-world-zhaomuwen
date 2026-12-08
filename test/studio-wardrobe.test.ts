@@ -4,7 +4,7 @@ import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { companionDefaults } from '../src/config.ts';
-import { readCapabilities, writeCapabilities } from '../src/life/store.ts';
+import { readCapabilities, writeCapabilities, writeDayPlan } from '../src/life/store.ts';
 import { buildPlanInvitationText, buildSegmentMomentText } from '../src/life/planner.ts';
 import {
   addStudioEntryImage,
@@ -17,7 +17,12 @@ import {
   setStudioEntryCover,
   upsertStudioEntry,
 } from '../src/studio/library.ts';
-import { handleWardrobeTool, readWardrobeState, wearOutfit } from '../src/studio/wardrobe.ts';
+import {
+  handleWardrobeTool,
+  readWardrobeState,
+  syncWardrobeFromScheduleSegment,
+  wearOutfit,
+} from '../src/studio/wardrobe.ts';
 import { CompanionWorld } from '../src/world.ts';
 
 /** 合法的 1x1 像素透明 PNG 字节，供图片上传与魔数校验测试使用。 */
@@ -264,6 +269,121 @@ test('内置能力框架：能力槽位 builtin 解析受配置开关独立控�
     assert.equal(cfgSaved.listConfig.includeSeasonsOccasions, false);
     assert.equal(cfgSaved.listConfig.includeDesc, true);
     assert.equal(cfgSaved.listConfig.limit, 15);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('日程到衣柜自动换装同步：跨段自动生效、不重复记账、尊重同段手动换装', async () => {
+  const dir = makeTempDir('cw-wardrobe-sched-sync-');
+  try {
+    upsertStudioEntry(dir, { category: 'outfits', name: '女仆装·短裙', desc: '深海女仆短裙' });
+    upsertStudioEntry(dir, { category: 'outfits', name: '日常出行·清新连衣裙', desc: '海风连衣裙' });
+    upsertStudioEntry(dir, { category: 'outfits', name: '睡衣', desc: '居家软绵睡衣' });
+
+    // 1. 初始穿着在 17:15 设为女仆装·短裙（早于 17:50 时段起点）
+    const t1715 = Date.parse('2026-12-08T17:15:00+08:00');
+    const t1750 = Date.parse('2026-12-08T17:50:00+08:00');
+    const t1810 = Date.parse('2026-12-08T18:10:00+08:00');
+    const t1820 = Date.parse('2026-12-08T18:20:00+08:00');
+    const t1905 = Date.parse('2026-12-08T19:05:00+08:00');
+
+    wearOutfit(dir, { outfit: '女仆装·短裙', by: 'owner', nowMs: t1715 });
+    assert.equal(readWardrobeState(dir).currentOutfit, '女仆装·短裙');
+
+    // 2. 进入 17:50-19:00 时段：自动换上日程指定的「日常出行·清新连衣裙」
+    const seg1Key = '2026-12-08|17:50-19:00|日常出行·清新连衣裙';
+    const r1 = syncWardrobeFromScheduleSegment(dir, {
+      segmentKey: seg1Key,
+      outfit: '日常出行·清新连衣裙',
+      segmentStartMs: t1750,
+      nowMs: t1810,
+    });
+    assert.equal(r1.synced, true);
+    assert.equal(r1.reason, 'synced');
+    const st1 = readWardrobeState(dir);
+    assert.equal(st1.currentOutfit, '日常出行·清新连衣裙');
+    assert.equal(st1.changedBy, 'schedule');
+    assert.equal(st1.history.length, 2);
+
+    // 3. 同一时段重复触发不会重复记账
+    const r2 = syncWardrobeFromScheduleSegment(dir, {
+      segmentKey: seg1Key,
+      outfit: '日常出行·清新连衣裙',
+      segmentStartMs: t1750,
+      nowMs: t1810 + 60_000,
+    });
+    assert.equal(r2.synced, false);
+    assert.equal(r2.reason, 'already_synced');
+    assert.equal(readWardrobeState(dir).history.length, 2);
+
+    // 4. 当前时段内主人手动换回女仆装，后续同段 tick 绝不覆写
+    wearOutfit(dir, { outfit: '女仆装·短裙', by: 'owner', nowMs: t1820 });
+    const r3 = syncWardrobeFromScheduleSegment(dir, {
+      segmentKey: seg1Key,
+      outfit: '日常出行·清新连衣裙',
+      segmentStartMs: t1750,
+      nowMs: t1820 + 60_000,
+    });
+    assert.equal(r3.synced, false);
+    assert.equal(readWardrobeState(dir).currentOutfit, '女仆装·短裙');
+
+    // 5. 跨入 19:00-20:00 新时段，自动换上「睡衣」
+    const seg2Key = '2026-12-08|19:00-20:00|睡衣';
+    const r4 = syncWardrobeFromScheduleSegment(dir, {
+      segmentKey: seg2Key,
+      outfit: '睡衣',
+      segmentStartMs: Date.parse('2026-12-08T19:00:00+08:00'),
+      nowMs: t1905,
+    });
+    assert.equal(r4.synced, true);
+    assert.equal(readWardrobeState(dir).currentOutfit, '睡衣');
+
+    // 6. 不在衣柜素材库里的服饰名不会误覆写当前穿搭
+    const r5 = syncWardrobeFromScheduleSegment(dir, {
+      segmentKey: '2026-12-08|20:00-21:00|随便编的衣服',
+      outfit: '随便编的衣服',
+      segmentStartMs: Date.parse('2026-12-08T20:00:00+08:00'),
+      nowMs: Date.parse('2026-12-08T20:05:00+08:00'),
+    });
+    assert.equal(r5.synced, false);
+    assert.equal(r5.reason, 'not_in_library');
+    assert.equal(readWardrobeState(dir).currentOutfit, '睡衣');
+
+    // 7. 端到端串联 CompanionWorld.syncStateFromPlan -> room_snapshot 同步生效
+    const worldDir = join(dir, 'private-companion');
+    upsertStudioEntry(worldDir, { category: 'outfits', name: '女仆装·短裙', desc: '深海女仆短裙' });
+    upsertStudioEntry(worldDir, { category: 'outfits', name: '日常出行·清新连衣裙', desc: '海风连衣裙' });
+    writeDayPlan(worldDir, {
+      date: '2026-12-08',
+      dayType: { id: 'companion', name: '日常陪伴日', group: 'daily' },
+      work: false,
+      title: '测试自动换装同步',
+      mood: '松弛',
+      source: 'model',
+      by: 'companion',
+      generatedAt: t1715,
+      changes: [],
+      items: [
+        { start: '00:00', end: '17:50', activity: '宅家', category: 'personal', location: '家', outfit: '女仆装·短裙' },
+        { start: '17:50', end: '24:00', activity: '晚饭外出', category: 'meal', location: '餐厅', outfit: '日常出行·清新连衣裙' },
+      ],
+    });
+    wearOutfit(worldDir, { outfit: '女仆装·短裙', by: 'owner', nowMs: t1715 });
+    const cfg = { ...companionDefaults(), enabled: true, builtinWardrobeEnabled: true, builtinRoomEnabled: true };
+    const world = new CompanionWorld({
+      dataDir: dir,
+      cfg,
+      persist: (patch) => Object.assign(cfg, patch),
+    } as never);
+    // 模拟 18:10 同步日程状态
+    (world as unknown as { life: { syncStateFromPlan: (s: unknown, d: Date) => void }; state: unknown }).life.syncStateFromPlan(
+      (world as unknown as { state: unknown }).state,
+      new Date(t1810),
+    );
+    assert.equal(readWardrobeState(worldDir).currentOutfit, '日常出行·清新连衣裙');
+    const roomSnap = (await world.webUi().invoke!('life', 'room_snapshot', [])) as { links: { currentOutfit: string } };
+    assert.equal(roomSnap.links.currentOutfit, '日常出行·清新连衣裙');
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
