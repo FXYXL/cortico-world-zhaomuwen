@@ -21,6 +21,20 @@ export interface ComfyLoraItem {
   trigger?: string;
 }
 
+/** 画风 LoRA 快捷包：按架构自动匹配画风 LoRA 与激活词，可选覆盖角色 LoRA 权重防厚涂拔河，云端可降级走风格短语。 */
+export interface StudioStylePreset {
+  id: string;
+  name: string;
+  /** 一句话氛围说明（供面板预览与角色选画风时参考）。 */
+  note?: string;
+  /** 按本地 ComfyUI 架构绑定的画风 LoRA（如 krea2 / moss / anima / illustrious / all）。 */
+  loras: Record<string, ComfyLoraItem>;
+  /** 可选：启用该画风时自动把人物 LoRA 权重微调到此值（0.1–2.0）。 */
+  charLoraStrengthOverride?: number;
+  /** 可选：附带画风短语（云端模式或本地该架构未绑 LoRA 时并入提示词）。 */
+  promptHint?: string;
+}
+
 export interface StudioComfyWorkflowSummary {
   nodeCount: number;
   loras: string[];
@@ -175,6 +189,8 @@ export interface StudioImggenSettings {
   comfyRestartOnArchSwitch: boolean;
   /** 可选：ComfyUI 启动命令（仅开启跨架构重启时使用，例如 "D:\\ComfyUI\\venv\\Scripts\\python.exe" "D:\\ComfyUI\\main.py" --port 8188）。 */
   comfyLaunchCommand: string;
+  /** 可选：用户自定义的画风快捷包列表（一键叠加对应架构画风 LoRA + 推荐角色权重）。 */
+  stylePresets: StudioStylePreset[];
 }
 
 /** 独立密钥文件结构（仅存本地 studio/imggen-secrets.json，绝不写入 config.json）。 */
@@ -247,6 +263,8 @@ export interface StudioGalleryRecord {
   loras?: string[];
   denoise?: number;
   source: 'tool' | 'panel';
+  /** 本次生成使用的画风快捷包名称（可选）。 */
+  stylePreset?: string;
   /** 用途分类（缺省视为 'photo' 常规出图，兼容历史数据）。 */
   category?: StudioGalleryCategory;
 }

@@ -22,6 +22,7 @@ import type {
   StudioImggenSettings,
   StudioProfile,
   StudioQqConfig,
+  StudioStylePreset,
 } from './imggen-types.ts';
 
 const SETTINGS_FILE = 'imggen-settings.json';
@@ -146,6 +147,7 @@ export function defaultStudioImggenSettings(): StudioImggenSettings {
     comfyFreeBeforeArchSwitch: true,
     comfyRestartOnArchSwitch: false,
     comfyLaunchCommand: '',
+    stylePresets: [],
   };
 }
 
@@ -238,6 +240,56 @@ function normalizeQq(raw: unknown): StudioQqConfig {
   };
 }
 
+function normalizeStylePresets(raw: unknown): StudioStylePreset[] {
+  if (!Array.isArray(raw)) return [];
+  const out: StudioStylePreset[] = [];
+  const seen = new Set<string>();
+  for (let i = 0; i < raw.length && out.length < 24; i += 1) {
+    const item = raw[i];
+    if (!item || typeof item !== 'object') continue;
+    const o = item as Record<string, unknown>;
+    const name = cleanStr(o.name, 48);
+    if (!name) continue;
+    const id = cleanStr(o.id, 40).replace(/[^\w-]/g, '') || `style-${i + 1}`;
+    if (seen.has(id)) continue;
+    seen.add(id);
+    const loras: Record<string, ComfyLoraItem> = {};
+    if (o.loras && typeof o.loras === 'object' && !Array.isArray(o.loras)) {
+      for (const [archRaw, binding] of Object.entries(o.loras as Record<string, unknown>)) {
+        const arch = cleanStr(archRaw, 24).toLowerCase().replace(/[^\w*-]/g, '');
+        if (!arch || !binding || typeof binding !== 'object') continue;
+        const b = binding as Record<string, unknown>;
+        const file = cleanStr(b.file, 200);
+        const trigger = cleanStr(b.trigger, 200);
+        if (!file && !trigger) continue;
+        const sNum = Number(b.strength);
+        loras[arch] = {
+          file,
+          ...(file && Number.isFinite(sNum) ? { strength: Math.max(-2, Math.min(3, Math.round(sNum * 100) / 100)) } : {}),
+          ...(trigger ? { trigger } : {}),
+        };
+      }
+    }
+    const charOverrideRaw = o.charLoraStrengthOverride;
+    const charOverrideNum = charOverrideRaw === '' || charOverrideRaw === null || charOverrideRaw === undefined
+      ? NaN
+      : Number(charOverrideRaw);
+    const note = cleanStr(o.note, 160);
+    const promptHint = cleanStr(o.promptHint, 320);
+    out.push({
+      id,
+      name,
+      ...(note ? { note } : {}),
+      loras,
+      ...(Number.isFinite(charOverrideNum)
+        ? { charLoraStrengthOverride: Math.max(0.1, Math.min(2, Math.round(charOverrideNum * 100) / 100)) }
+        : {}),
+      ...(promptHint ? { promptHint } : {}),
+    });
+  }
+  return out;
+}
+
 export function normalizeImggenSettings(raw: unknown): StudioImggenSettings {
   const def = defaultStudioImggenSettings();
   if (!raw || typeof raw !== 'object') return def;
@@ -272,6 +324,7 @@ export function normalizeImggenSettings(raw: unknown): StudioImggenSettings {
     comfyFreeBeforeArchSwitch: o.comfyFreeBeforeArchSwitch !== false,
     comfyRestartOnArchSwitch: o.comfyRestartOnArchSwitch === true,
     comfyLaunchCommand: cleanStr(o.comfyLaunchCommand, 500),
+    stylePresets: normalizeStylePresets(o.stylePresets),
   };
 }
 

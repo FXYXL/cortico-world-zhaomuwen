@@ -1231,7 +1231,7 @@
           },
           "prompt": {
             "type": "string",
-            "description": "draw / redraw 时的画面描述（请遵循当前生图档案的写词风格指引：例如 SDXL/Anima 写英文 tag、Krea2/MOSS/Qwen 写完整自然语言；人物/服饰 LoRA 与激活词系统会自动注入，无需手写）"
+            "description": "draw / redraw 时的画面描述（请遵循当前生图档案的写词风格指引：例如 SDXL/Anima 写英文 tag、Krea2/MOSS/Qwen 写完整自然语言；人物/服饰 LoRA 与激活词系统会自动注入，无需手写。在无参考图的本地直写档案如 Krea2/MOSS/Anima/SDXL 下：想画衣柜里的某套服装，可先调 companion_wardrobe(action=\"get\") 查阅详细外观描述再融入 prompt；想画衣柜之外的临时服装直接自由描写即可）"
           },
           "characters": {
             "type": "array",
@@ -1245,7 +1245,7 @@
             "items": {
               "type": "string"
             },
-            "description": "服饰正名；留空时自动沿用衣柜此刻穿着或情境推荐"
+            "description": "服饰正名；留空时自动沿用衣柜此刻穿着或情境推荐（云端与 Qwen 会自动附带参考图/外观描述；本地直写档案仅自动联动服饰 LoRA，需还原衣柜服装细节可先查 companion_wardrobe(action=\"get\")，非衣柜服装直接在 prompt 自由描写）"
           },
           "scene": {
             "type": "string",
@@ -1277,6 +1277,10 @@
           "light": {
             "type": "string",
             "description": "光线关键词（留空则沿用情境默认光线）"
+          },
+          "style": {
+            "type": "string",
+            "description": "可选画风快捷包名称或 ID（按当前档案架构自动联动画风 LoRA、激活词与推荐角色权重；可用 action=keywords 查看清单）"
           },
           "size": {
             "type": "string",
@@ -1354,7 +1358,7 @@
     },
     {
       "name": "companion_room",
-      "description": "内置 2D 温馨小房间联动工具：action=look 查看房间此刻天色、暖灯、可用角落与姿态清单、墙上挂画与主人留的小纸条；action=move 移动到房间某个角落（内置 desk/bed/sofa/window/away 或自定义角落名称/ID）并附一句状态；action=note 在房间书桌上留一张小纸条给主人看；action=lamp 开关暖灯或恢复自动（on/off/auto/toggle）；action=frame 把相册里的某张照片挂进墙上相框。",
+      "description": "内置 2D 温馨小房间联动工具（支持多房间）：action=look 查看家里房间列表、此刻天色、暖灯、可用角落与姿态清单、墙上挂画与主人留的小纸条；action=move 移动到某个房间的指定角落（支持传 room 与 spot，或只传唯一角落名自动跨房寻路）并附一句状态；action=note 在家庭留言板上留一张小纸条给主人看；action=lamp 开关暖灯或恢复自动（on/off/auto/toggle，可选指定 room）；action=frame 把相册里的某张照片挂进墙上相框（可选指定 room）。",
       "parameters": {
         "type": "object",
         "additionalProperties": false,
@@ -1368,6 +1372,10 @@
               "lamp",
               "frame"
             ]
+          },
+          "room": {
+            "type": "string",
+            "description": "可选目标房间 ID 或中文名（多房间时可指定，如 书房 / 客厅；留空自动匹配当前或跨房唯一角落）"
           },
           "spot": {
             "type": "string",

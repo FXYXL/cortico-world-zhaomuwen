@@ -598,7 +598,7 @@ export const DEFAULT_CAPABILITY_SLOTS: readonly CapabilitySlotConfig[] = [
     provider: 'off',
     builtin: true,
     builtinAvailable: true,
-    triggerStages: ['moment', 'free', 'env'],
+    triggerStages: ['plan', 'moment', 'free', 'env'],
     triggerCategories: ['sleep', 'meal', 'work', 'commute', 'entertainment', 'personal', 'outing'],
     priority: 'secondary',
     prepareTools: [],

@@ -10,6 +10,7 @@ import { readJournal, type Profile } from '../store.ts';
 import { hmToMinutes, localDate, localParts } from '../time.ts';
 import { isRain, weatherText, type WeatherSnapshot } from '../weather.ts';
 import { buildCalendarDayDetail, buildCalendarMonth } from './calendar.ts';
+import { buildMonthMemoryBook, type MonthBookFormat } from './month-book.ts';
 import { getChineseCalendarDay } from './chinese-calendar.ts';
 import { computeDynamicDayTypeWeights, pickDynamicDayType } from './day-types.ts';
 import {
@@ -1804,6 +1805,28 @@ export class LifeService {
       const year = Number(list[0]) || Number(p.date.slice(0, 4));
       const days = await ensureStatutoryYear(this.host.dataDir, year, { force: true });
       return { year, count: Object.keys(days).length };
+    }
+
+    if (method === 'calendar_export_month_book') {
+      const month = cleanStr(list[0], 7) || p.date.slice(0, 7);
+      const rawFormat = cleanStr(list[1], 16).toLowerCase();
+      const format: MonthBookFormat = rawFormat === 'markdown' || rawFormat === 'md' ? 'markdown' : 'html';
+      const opts = (list[2] && typeof list[2] === 'object' ? list[2] : {}) as Record<string, unknown>;
+      const profile = this.host.currentProfile();
+      return buildMonthMemoryBook({
+        dataDir: this.host.dataDir,
+        month,
+        tz: this.host.tz(),
+        format,
+        petName: typeof opts.petName === 'string' && opts.petName.trim() ? opts.petName.trim() : undefined,
+        userName: profile?.name?.trim() || undefined,
+        journal: readJournal(this.host.dataDir, Number.MAX_SAFE_INTEGER),
+        milestones: readMilestones(this.host.dataDir),
+        gallery: readGalleryRecords(this.host.dataDir),
+        includeImages: opts.includeImages === false ? false : true,
+        maxImages: typeof opts.maxImages === 'number' ? opts.maxImages : 0,
+        deferImages: opts.deferImages === true,
+      });
     }
 
     if (method === 'milestones_list') {

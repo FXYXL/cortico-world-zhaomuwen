@@ -18,6 +18,7 @@ import {
   CloudRain,
   CloudSnow,
   CloudSun,
+  Download,
   Eye,
   EyeOff,
   Heart,
@@ -36,6 +37,7 @@ import type {
   CalendarMonthPayload,
   MilestoneKind,
   MilestoneTheme,
+  MonthBookExportResult,
 } from '../../api/types';
 import { CollapsibleSection } from '../../components/CollapsibleSection';
 import { MemoryCard } from '../../components/MemoryCard';
@@ -135,6 +137,117 @@ export function CalendarView({
     subtitle?: string;
   } | null>(null);
   const [detailCardId, setDetailCardId] = useState<string | null>(null);
+
+  /** 月度回忆册导出弹窗状态 */
+  const [exportOpen, setExportOpen] = useState<boolean>(false);
+  const [exportFormat, setExportFormat] = useState<'html' | 'markdown'>('html');
+  const [exportIncludeImages, setExportIncludeImages] = useState<boolean>(true);
+  const [exportImageQuality, setExportImageQuality] = useState<'hd' | 'original'>('hd');
+  const [exportProgress, setExportProgress] = useState<string>('');
+  const [exporting, setExporting] = useState<boolean>(false);
+
+  /** 浏览器端硬件加速轻压图片（长边封顶 1600px 高清 JPEG，单张 ~180KB，保证百张回忆册秒开不卡）。 */
+  const compressDataUrlForBook = (dataUrl: string, maxEdge = 1600, quality = 0.86): Promise<string> =>
+    new Promise((resolve) => {
+      const img = new Image();
+      img.onload = () => {
+        try {
+          const w = img.naturalWidth || img.width;
+          const h = img.naturalHeight || img.height;
+          if (!w || !h) {
+            resolve(dataUrl);
+            return;
+          }
+          const scale = Math.max(w, h) > maxEdge ? maxEdge / Math.max(w, h) : 1;
+          const tw = Math.max(1, Math.round(w * scale));
+          const th = Math.max(1, Math.round(h * scale));
+          const canvas = document.createElement('canvas');
+          canvas.width = tw;
+          canvas.height = th;
+          const ctx2d = canvas.getContext('2d');
+          if (!ctx2d) {
+            resolve(dataUrl);
+            return;
+          }
+          ctx2d.fillStyle = '#FFFFFF';
+          ctx2d.fillRect(0, 0, tw, th);
+          ctx2d.drawImage(img, 0, 0, tw, th);
+          const jpeg = canvas.toDataURL('image/jpeg', quality);
+          // 只有确实更小时才用压缩版
+          resolve(jpeg.length > 0 && jpeg.length < dataUrl.length ? jpeg : dataUrl);
+        } catch {
+          resolve(dataUrl);
+        }
+      };
+      img.onerror = () => resolve(dataUrl);
+      img.src = dataUrl;
+    });
+
+  const handleExportMonthBook = async () => {
+    setExporting(true);
+    setExportProgress('正在整理当月手记与纪念墙…');
+    setError('');
+    try {
+      const deferImages = exportFormat === 'html' && exportIncludeImages;
+      const res = await ctx.invoke<MonthBookExportResult>('calendar_export_month_book', [
+        month,
+        exportFormat,
+        {
+          petName,
+          includeImages: exportIncludeImages,
+          maxImages: 0,
+          deferImages,
+        },
+      ]);
+      let finalContent = res.content;
+      const pending = deferImages ? (res.pendingImageIds ?? []) : [];
+      if (pending.length > 0) {
+        const resolvedMap = new Map<string, string>();
+        let doneCount = 0;
+        const concurrency = 6;
+        let cursor = 0;
+        const worker = async () => {
+          while (cursor < pending.length) {
+            const id = pending[cursor++];
+            try {
+              const imgRes = await ctx.invoke<{ ok: boolean; dataUrl?: string }>('studio_gallery_image', [id]);
+              if (imgRes?.ok && imgRes.dataUrl) {
+                const finalUrl = exportImageQuality === 'hd'
+                  ? await compressDataUrlForBook(imgRes.dataUrl, 1600, 0.86)
+                  : imgRes.dataUrl;
+                resolvedMap.set(id, finalUrl);
+              }
+            } catch {
+              // 单张读取失败时忽略，不阻断整本导出
+            }
+            doneCount += 1;
+            setExportProgress(`正在装订照片 ${doneCount} / ${pending.length}…`);
+          }
+        };
+        await Promise.all(Array.from({ length: Math.min(concurrency, pending.length) }, () => worker()));
+        finalContent = finalContent.replace(/__CW_BOOK_IMG_([^"'\s]+)__/g, (_m, id: string) => resolvedMap.get(id) || '');
+      }
+
+      const blob = new Blob([finalContent], { type: res.mime });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = res.filename;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 1500);
+      setExportOpen(false);
+      setNotice(
+        `已导出 ${res.month} 回忆册（${res.filename}）：含 ${res.stats.journalCount} 篇手记、${res.stats.milestoneCount} 张纪念卡、${res.stats.photoCount} 张照片（支持点击全屏放大与滚轮缩放）。`,
+      );
+    } catch (err) {
+      setError(toErrorMessage(err));
+    } finally {
+      setExporting(false);
+      setExportProgress('');
+    }
+  };
 
   useEffect(() => {
     if (initialSubTab === 'wall' || initialSubTab === 'month') {
@@ -431,6 +544,14 @@ export function CalendarView({
 
         {subTab === 'month' && (
           <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+            <button
+              type="button"
+              className="cw-btn is-sm"
+              title={`将 ${month} 的手记、纪念卡片与精选照片打包导出`}
+              onClick={() => setExportOpen(true)}
+            >
+              <Download size={13} /> 导出本月回忆册
+            </button>
             <button
               type="button"
               className={`cw-btn is-sm${showGrid ? '' : ' is-primary'}`}
@@ -1279,6 +1400,136 @@ export function CalendarView({
           />
         );
       })()}
+
+      {exportOpen && (
+        <div
+          className="cw-studio-lightbox"
+          style={{ zIndex: 90 }}
+          onClick={() => {
+            if (!exporting) setExportOpen(false);
+          }}
+        >
+          <div
+            className="cw-card cw-stack-sm"
+            style={{ width: 'min(92vw, 460px)', gap: 12 }}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div style={{ display: 'flex', alignItems: 'center', gap: 7, fontWeight: 700, fontSize: 15 }}>
+              <BookOpen size={16} /> 导出 {yearNum} 年 {monthNum} 月回忆册
+            </div>
+            <div style={{ fontSize: 12.5, color: 'var(--cw-ink-2)', lineHeight: 1.6 }}>
+              自动汇总本月全部生活手记、纪念卡片（含双人时光留言续写）、天气摘要与当月常规照片。
+            </div>
+            <div className="cw-stack-sm" style={{ gap: 8 }}>
+              <label
+                style={{
+                  display: 'flex',
+                  alignItems: 'flex-start',
+                  gap: 8,
+                  padding: '9px 11px',
+                  borderRadius: 'var(--cw-radius-sm)',
+                  border: exportFormat === 'html' ? '1px solid var(--cw-accent)' : '1px solid var(--cw-border)',
+                  background: exportFormat === 'html' ? 'var(--cw-accent-soft)' : 'var(--cw-surface-muted)',
+                  cursor: 'pointer',
+                }}
+              >
+                <input
+                  type="radio"
+                  name="monthBookFormat"
+                  checked={exportFormat === 'html'}
+                  onChange={() => setExportFormat('html')}
+                />
+                <div style={{ fontSize: 12.5 }}>
+                  <div style={{ fontWeight: 600 }}>精美图文 HTML 手账（推荐）</div>
+                  <div style={{ fontSize: 11.5, color: 'var(--cw-ink-3)' }}>
+                    单文件奶油手账排版，离线双击即赏；照片支持全屏放大、滚轮缩放与左右翻页，按 Ctrl+P 可另存 PDF。
+                  </div>
+                </div>
+              </label>
+
+              <label
+                style={{
+                  display: 'flex',
+                  alignItems: 'flex-start',
+                  gap: 8,
+                  padding: '9px 11px',
+                  borderRadius: 'var(--cw-radius-sm)',
+                  border: exportFormat === 'markdown' ? '1px solid var(--cw-accent)' : '1px solid var(--cw-border)',
+                  background: exportFormat === 'markdown' ? 'var(--cw-accent-soft)' : 'var(--cw-surface-muted)',
+                  cursor: 'pointer',
+                }}
+              >
+                <input
+                  type="radio"
+                  name="monthBookFormat"
+                  checked={exportFormat === 'markdown'}
+                  onChange={() => setExportFormat('markdown')}
+                />
+                <div style={{ fontSize: 12.5 }}>
+                  <div style={{ fontWeight: 600 }}>清爽 Markdown 文档（.md）</div>
+                  <div style={{ fontSize: 11.5, color: 'var(--cw-ink-3)' }}>
+                    结构化纯文本时间线，适合放进 Obsidian / Notion 长期归档。
+                  </div>
+                </div>
+              </label>
+
+              {exportFormat === 'html' && (
+                <div className="cw-stack-sm" style={{ gap: 6, paddingLeft: 2 }}>
+                  <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 12.5, cursor: 'pointer' }}>
+                    <input
+                      type="checkbox"
+                      checked={exportIncludeImages}
+                      onChange={(e) => setExportIncludeImages(e.target.checked)}
+                    />
+                    内嵌本月全部纪念卡封面与常规照片（不限张数，不含贴纸/摆件）
+                  </label>
+                  {exportIncludeImages && (
+                    <div style={{ display: 'flex', gap: 12, paddingLeft: 20, fontSize: 12, color: 'var(--cw-ink-2)', flexWrap: 'wrap' }}>
+                      <label style={{ display: 'inline-flex', alignItems: 'center', gap: 4, cursor: 'pointer' }}>
+                        <input
+                          type="radio"
+                          name="monthBookQuality"
+                          checked={exportImageQuality === 'hd'}
+                          onChange={() => setExportImageQuality('hd')}
+                        />
+                        高清轻压（长边 1600px，体积小、百张秒开）
+                      </label>
+                      <label style={{ display: 'inline-flex', alignItems: 'center', gap: 4, cursor: 'pointer' }}>
+                        <input
+                          type="radio"
+                          name="monthBookQuality"
+                          checked={exportImageQuality === 'original'}
+                          onChange={() => setExportImageQuality('original')}
+                        />
+                        无损原图（照片多时文件偏大）
+                      </label>
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+
+            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8, marginTop: 4 }}>
+              <button
+                type="button"
+                className="cw-btn is-sm is-ghost"
+                disabled={exporting}
+                onClick={() => setExportOpen(false)}
+              >
+                取消
+              </button>
+              <button
+                type="button"
+                className="cw-btn is-sm is-primary"
+                disabled={exporting}
+                onClick={() => void handleExportMonthBook()}
+              >
+                <Download size={13} /> {exporting ? (exportProgress || '正在装订…') : '生成并下载'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {lightbox && (
         <div className="cw-studio-lightbox" onClick={() => setLightbox(null)}>

@@ -930,6 +930,15 @@ export interface StudioQqConfig {
   qqImageDir: string;
 }
 
+export interface StudioStylePreset {
+  id: string;
+  name: string;
+  note?: string;
+  loras: Record<string, ComfyLoraItem>;
+  charLoraStrengthOverride?: number;
+  promptHint?: string;
+}
+
 export interface StudioImggenSettings {
   activeProfileId: string;
   profiles: StudioProfile[];
@@ -945,6 +954,7 @@ export interface StudioImggenSettings {
   comfyFreeBeforeArchSwitch: boolean;
   comfyRestartOnArchSwitch: boolean;
   comfyLaunchCommand: string;
+  stylePresets?: StudioStylePreset[];
 }
 
 export type PresetGroup = 'situations' | 'expressions' | 'poses' | 'shots' | 'lights';
@@ -992,7 +1002,24 @@ export interface StudioGalleryRecord {
   loras?: string[];
   denoise?: number;
   source: 'tool' | 'panel';
+  stylePreset?: string;
   category?: StudioGalleryCategory;
+}
+
+export interface MonthBookExportResult {
+  month: string;
+  format: 'html' | 'markdown';
+  filename: string;
+  mime: string;
+  content: string;
+  pendingImageIds?: string[];
+  stats: {
+    activeDays: number;
+    journalCount: number;
+    milestoneCount: number;
+    photoCount: number;
+    embeddedImageCount: number;
+  };
 }
 
 export interface StudioImggenOverviewPayload {
@@ -1075,6 +1102,8 @@ export interface MemoryHealthReport {
 export type StudioChibiPose = string;
 
 export type RoomTheme = 'cream' | 'starlight' | 'sea';
+export type RoomLayoutPreset = 'bedroom' | 'living' | 'blank';
+export type RoomFrameMode = 'pinned' | 'latest' | 'daily_shuffle' | 'visit_shuffle';
 export type RoomTimePhase = 'morning' | 'day' | 'dusk' | 'night';
 export type RoomWeatherKind = 'clear' | 'cloudy' | 'rain' | 'snow';
 export type RoomSpot = string;
@@ -1101,7 +1130,7 @@ export type RoomAction =
   | { type: 'room_note' }
   | { type: 'toggle_lamp' }
   | { type: 'wear_outfit' }
-  | { type: 'invite'; kind: 'journal' | 'plan' | 'draw' }
+  | { type: 'invite'; kind: 'journal' | 'plan' | 'draw'; prompt?: string }
   | { type: 'open_url'; url: string }
   | { type: 'send_cue'; text: string };
 
@@ -1126,6 +1155,37 @@ export interface RoomNote {
   at: number;
 }
 
+export interface RoomSpace {
+  id: string;
+  name: string;
+  builtin?: boolean;
+  layoutPreset: RoomLayoutPreset;
+  keywords: string[];
+  theme: RoomTheme;
+  lampMode: RoomLampMode;
+  background: {
+    mode: 'svg' | 'custom';
+    dayAsset?: string;
+    nightAsset?: string;
+  };
+  frameGalleryId?: string;
+  frameMode?: RoomFrameMode;
+  objects: RoomObject[];
+  spots: RoomSpotConfig[];
+}
+
+export interface RoomSpaceSummary {
+  id: string;
+  name: string;
+  builtin?: boolean;
+  layoutPreset: RoomLayoutPreset;
+  keywords: string[];
+  theme: RoomTheme;
+  isOccupied: boolean;
+  spotCount: number;
+  objectCount: number;
+}
+
 export interface RoomState {
   theme: RoomTheme;
   lampMode: RoomLampMode;
@@ -1138,20 +1198,30 @@ export interface RoomState {
     mode: 'library' | 'preset';
     characterId?: string;
     presetId: RoomPresetCharacter;
+    manualRoomId?: string;
     manualSpot?: RoomSpot;
     manualPose?: StudioChibiPose;
     manualStatus?: string;
     manualSetAt?: number;
   };
   frameGalleryId?: string;
+  frameMode?: RoomFrameMode;
+  mainRoomName?: string;
+  mainLayoutPreset?: RoomLayoutPreset;
+  mainKeywords?: string[];
   notes: RoomNote[];
   objects: RoomObject[];
   spots: RoomSpotConfig[];
+  extraRooms?: RoomSpace[];
   updatedAt: number;
 }
 
 export interface RoomSnapshot {
   state: RoomState;
+  viewingRoomId: string;
+  viewingRoom: RoomSpace;
+  occupiedRoomId: string;
+  roomsSummary: RoomSpaceSummary[];
   env: {
     date: string;
     time: string;
@@ -1163,6 +1233,8 @@ export interface RoomSnapshot {
     lampOn: boolean;
   };
   presence: {
+    roomId: string;
+    roomName: string;
     spot: RoomSpot;
     spotLabel: string;
     isAway: boolean;
@@ -1184,6 +1256,7 @@ export interface RoomSnapshot {
   };
   backgroundDataUrl?: string;
   frame: {
+    mode?: RoomFrameMode;
     galleryId?: string;
     filename?: string;
     prompt?: string;
@@ -1215,6 +1288,9 @@ export interface RoomSnapshot {
 }
 
 export interface RoomNowPreview {
+  roomId?: string;
+  roomName?: string;
+  layoutPreset?: RoomLayoutPreset;
   theme: RoomTheme;
   phase: RoomTimePhase;
   weatherKind: RoomWeatherKind;

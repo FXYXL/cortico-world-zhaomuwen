@@ -11,6 +11,7 @@ import {
   Eye,
   FolderPlus,
   Image as ImageIcon,
+  Palette,
   Plus,
   RefreshCw,
   Search,
@@ -36,6 +37,7 @@ import type {
   StudioLibraryCategory,
   StudioLoraCatalog,
   StudioPresets,
+  StudioStylePreset,
 } from '../../api/types';
 import {
   GALLERY_CATEGORY_LABELS,
@@ -47,6 +49,7 @@ import {
 import { PaginationBar } from '../../components/PaginationBar';
 import type { ModuleRuntimeProps } from '../../shell/types';
 import { ImggenDeliveryTab, ImggenPresetsTab, ImggenProfilesTab, SizePickerInput } from './ImggenSettingsPanels';
+import { StylePresetModal } from './StylePresetModal';
 
 type ImggenSubTab = 'draw' | 'gallery' | 'profiles' | 'delivery' | 'presets';
 
@@ -111,6 +114,8 @@ export function ImggenView({ ctx, petDisplayName, initialSubTab }: ModuleRuntime
   const [pose, setPose] = useState<string>('');
   const [shot, setShot] = useState<string>('');
   const [light, setLight] = useState<string>('');
+  const [selectedStyleId, setSelectedStyleId] = useState<string>('');
+  const [styleModalOpen, setStyleModalOpen] = useState<boolean>(false);
   const [size, setSize] = useState<string>('');
   const [count, setCount] = useState<number>(1);
   const [sendQqAfterDraw, setSendQqAfterDraw] = useState<boolean>(false);
@@ -159,6 +164,7 @@ export function ImggenView({ ctx, petDisplayName, initialSubTab }: ModuleRuntime
     negative?: string;
     loras?: Array<{ file: string; strength: number; trigger: string }>;
     loraNotes?: string[];
+    stylePreset?: string;
     refs: Array<{ name: string; note: string }>;
     outfitNote: string;
     missing: string[];
@@ -442,6 +448,7 @@ export function ImggenView({ ctx, petDisplayName, initialSubTab }: ModuleRuntime
       pose,
       shot,
       light,
+      ...(selectedStyleId ? { style: selectedStyleId } : {}),
       size: size.trim() || undefined,
       count,
       ...(isLocalProfile && localNegative.trim() ? { negative: localNegative.trim() } : {}),
@@ -473,6 +480,7 @@ export function ImggenView({ ctx, petDisplayName, initialSubTab }: ModuleRuntime
         negative?: string;
         loras?: Array<{ file: string; strength: number; trigger: string }>;
         loraNotes?: string[];
+        stylePreset?: string;
         refs: Array<{ name: string; note: string }>;
         outfitNote: string;
         missing: string[];
@@ -651,6 +659,28 @@ export function ImggenView({ ctx, petDisplayName, initialSubTab }: ModuleRuntime
       setData((prev) => (prev ? { ...prev, settings: res.settings, ...(res.profileKeyStatuses ? { profileKeyStatuses: res.profileKeyStatuses } : {}) } : prev));
       setProfileId(res.settings.activeProfileId);
       showToast('已保存生图档案与通道设置');
+    } catch (err) {
+      setError(toErrorMessage(err));
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleSaveStylePresets = async (nextStylePresets: StudioStylePreset[]) => {
+    if (!data) return;
+    setSaving(true);
+    setError('');
+    try {
+      const res = await ctx.invoke<{
+        settings: StudioImggenSettings;
+        profileKeyStatuses?: Record<string, { source: 'local' | 'env' | 'none'; label: string }>;
+      }>('studio_imggen_save_settings', [{ ...data.settings, stylePresets: nextStylePresets }]);
+      setData((prev) => (prev ? { ...prev, settings: res.settings, ...(res.profileKeyStatuses ? { profileKeyStatuses: res.profileKeyStatuses } : {}) } : prev));
+      if (selectedStyleId && !(res.settings.stylePresets ?? []).some((s) => s.id === selectedStyleId)) {
+        setSelectedStyleId('');
+      }
+      setStyleModalOpen(false);
+      showToast(`已保存画风快捷包（共 ${(res.settings.stylePresets ?? []).length} 套）`);
     } catch (err) {
       setError(toErrorMessage(err));
     } finally {
@@ -1068,6 +1098,54 @@ export function ImggenView({ ctx, petDisplayName, initialSubTab }: ModuleRuntime
               </label>
             </div>
 
+            {/* 画风快捷包一键单选栏（本地自动按架构挂对应画风 LoRA + 微调角色权重；云端走风格短语） */}
+            <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+              <span style={{ fontSize: 12, fontWeight: 600, color: 'var(--cw-ink-2)', display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+                <Palette size={13} /> 画风快捷包
+              </span>
+              <button
+                type="button"
+                className={`cw-pill${!selectedStyleId ? ' is-selected tone-accent' : ''}`}
+                style={{ cursor: 'pointer', border: '1px solid var(--cw-border)' }}
+                onClick={() => setSelectedStyleId('')}
+              >
+                无（原画）
+              </button>
+              {(data.settings.stylePresets ?? []).map((sp) => {
+                const isSel = selectedStyleId === sp.id;
+                const archs = Object.keys(sp.loras ?? {});
+                const tip = [
+                  sp.note || '',
+                  archs.length ? `本地架构：${archs.join(' / ')}` : '',
+                  sp.charLoraStrengthOverride !== undefined ? `角色权重微调 → ${sp.charLoraStrengthOverride}` : '',
+                ].filter(Boolean).join(' · ');
+                return (
+                  <button
+                    key={sp.id}
+                    type="button"
+                    className={`cw-pill${isSel ? ' is-selected tone-accent' : ''}`}
+                    style={{ cursor: 'pointer', border: '1px solid var(--cw-border)' }}
+                    title={tip || sp.name}
+                    onClick={() => setSelectedStyleId(isSel ? '' : sp.id)}
+                  >
+                    {sp.name}
+                  </button>
+                );
+              })}
+              <button
+                type="button"
+                className="cw-btn is-sm is-ghost"
+                onClick={() => {
+                  if (isLocalProfile && !comfyProbe && !comfyProbing) {
+                    void handleProbeComfy(activeProfile?.comfyUrl);
+                  }
+                  setStyleModalOpen(true);
+                }}
+              >
+                <Sliders size={12} /> 管理画风
+              </button>
+            </div>
+
             {/* 本地 ComfyUI 专属微调与图生图重绘区 */}
             {isLocalProfile && (
               <div
@@ -1272,8 +1350,16 @@ export function ImggenView({ ctx, petDisplayName, initialSubTab }: ModuleRuntime
                     ? `本地 ComfyUI 拼词预览（${previewPrompt.arch || 'custom'} · ${previewPrompt.promptMode === 'direct' ? '自由直写' : '自动补描述'} · ${previewPrompt.loras?.length ?? 0} LoRA · ${previewPrompt.refs.length} 参考图）`
                     : `最终拼出的云端提示词（共 ${previewPrompt.refs.length} 张参考图）`}
                 </b>
-                {previewPrompt.outfitNote && <span className="cw-pill tone-accent">{previewPrompt.outfitNote}</span>}
+                <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center' }}>
+                  {previewPrompt.stylePreset && <span className="cw-pill tone-ok">画风：{previewPrompt.stylePreset}</span>}
+                  {previewPrompt.outfitNote && <span className="cw-pill tone-accent">{previewPrompt.outfitNote}</span>}
+                </div>
               </div>
+              {previewPrompt.loraNotes && previewPrompt.loraNotes.length > 0 && (
+                <div style={{ fontSize: 11.5, color: 'var(--cw-ink-3)' }}>
+                  {previewPrompt.loraNotes.join(' · ')}
+                </div>
+              )}
               {previewPrompt.triggers && previewPrompt.triggers.length > 0 && (
                 <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center' }}>
                   <span style={{ fontSize: 12, color: 'var(--cw-ink-3)' }}>自动激活触发词：</span>
@@ -1829,6 +1915,17 @@ export function ImggenView({ ctx, petDisplayName, initialSubTab }: ModuleRuntime
           </div>
         </div>
       )}
+      {/* 画风快捷包管理弹窗 */}
+      {styleModalOpen && data && (
+        <StylePresetModal
+          presets={data.settings.stylePresets ?? []}
+          comfyProbe={comfyProbe}
+          saving={saving}
+          onCancel={() => setStyleModalOpen(false)}
+          onSave={handleSaveStylePresets}
+        />
+      )}
+
       {/* 试画工坊：多选分类分页相册参考图弹窗 */}
       {refPickerOpen && data && (
         <GalleryPickerModal

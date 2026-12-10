@@ -6,7 +6,14 @@
 import { findStudioEntry, resolveStudioImagePath } from './library.ts';
 import { findPresetItem } from './presets.ts';
 import { COMFY_ARCH_PRESETS, mergeComfyLoras, mergeTriggerWords, normalizeComfyArch } from './comfy-workflow.ts';
-import type { ComfyArchKind, ComfyLoraItem, ComfyPromptMode, StudioPresets, StudioProfile } from './imggen-types.ts';
+import type {
+  ComfyArchKind,
+  ComfyLoraItem,
+  ComfyPromptMode,
+  StudioPresets,
+  StudioProfile,
+  StudioStylePreset,
+} from './imggen-types.ts';
 import type { StudioLibraryCategory, StudioLibraryEntry, StudioLibrarySnapshot } from './types.ts';
 
 const CATEGORY_ROLE: Record<StudioLibraryCategory, string> = {
@@ -56,6 +63,8 @@ export interface ComposeDrawInput {
   currentWardrobeOutfit?: string;
   /** 是否禁用未显式指定 outfits 时的自动沿用穿搭（如画 Q 版贴纸、摆件或房间底图时不自动塞服装）。 */
   disableAutoOutfit?: boolean;
+  /** 可选：启用的画风快捷包（本地自动匹配对应架构画风 LoRA 并可选调整角色 LoRA 权重；云端或无 LoRA 时降级走风格短语）。 */
+  stylePreset?: StudioStylePreset | null;
   maxRefs: number;
   redrawDiscipline?: boolean;
 }
@@ -228,6 +237,12 @@ export function composeCloudDrawPrompt(input: ComposeDrawInput): ComposeDrawResu
     lines.push(`【光线氛围】${lightRaw}`);
   }
 
+  if (input.stylePreset) {
+    keywords.style = input.stylePreset.name;
+    const hint = (input.stylePreset.promptHint || input.stylePreset.note || '').trim();
+    lines.push(`【画风风格】${input.stylePreset.name}${hint ? `：${hint}` : ''}`);
+  }
+
   const traits = charEntries.filter((c) => c.expressions).map((c) => `${c.name}：${c.expressions}`);
   if (traits.length) lines.push(`【人物神态特点】${traits.join('；')}`);
 
@@ -289,9 +304,12 @@ export interface ComposeLocalDrawResult extends ComposeDrawResult {
   loraNotes: string[];
 }
 
-/** 从素材库条目中按目标架构（含 all 通配）收集所有匹配的 LoRA 与纯触发词条目。 */
-function pickEntryBindingsForArch(entry: StudioLibraryEntry, arch: ComfyArchKind): ComfyLoraItem[] {
-  if (!entry.loras || typeof entry.loras !== 'object') return [];
+/** 按目标架构（含 all 通配）从架构映射中收集所有匹配的 LoRA 与纯触发词条目。 */
+function pickLoraBindingsForArch(
+  lorasMap: Record<string, ComfyLoraItem> | undefined,
+  arch: ComfyArchKind,
+): ComfyLoraItem[] {
+  if (!lorasMap || typeof lorasMap !== 'object') return [];
   const aliases: Record<ComfyArchKind, string[]> = {
     illustrious: ['illustrious', 'wai_illustrious', 'wai', 'sdxl'],
     anima: ['anima'],
@@ -302,7 +320,7 @@ function pickEntryBindingsForArch(entry: StudioLibraryEntry, arch: ComfyArchKind
   };
   const candidates = new Set([...(aliases[arch] ?? [arch]), 'all', '*']);
   const out: ComfyLoraItem[] = [];
-  for (const [k, hit] of Object.entries(entry.loras)) {
+  for (const [k, hit] of Object.entries(lorasMap)) {
     if (!candidates.has(k.trim().toLowerCase()) || !hit) continue;
     const file = String(hit.file ?? '').trim();
     const trigger = String(hit.trigger ?? '').trim();
@@ -310,6 +328,11 @@ function pickEntryBindingsForArch(entry: StudioLibraryEntry, arch: ComfyArchKind
     out.push({ file, strength: hit.strength, trigger: trigger || undefined });
   }
   return out;
+}
+
+/** 从素材库条目中按目标架构（含 all 通配）收集所有匹配的 LoRA 与纯触发词条目。 */
+function pickEntryBindingsForArch(entry: StudioLibraryEntry, arch: ComfyArchKind): ComfyLoraItem[] {
+  return pickLoraBindingsForArch(entry.loras, arch);
 }
 
 /**
@@ -382,19 +405,46 @@ export function composeLocalDrawPrompt(input: ComposeLocalDrawInput): ComposeLoc
     ...propEntries,
   ].sort((a, b) => REF_PRIORITY[a.category] - REF_PRIORITY[b.category]);
 
-  // 1. 收集三层 LoRA（素材库自动绑定 + 档案常驻默认 + 单次自由叠加）与纯激活词（如原装服装触发词）
+  // 1. 收集四层 LoRA（素材库自动绑定 + 档案常驻默认 + 画风快捷包 + 单次自由叠加）与纯激活词（如原装服装触发词）
   const entryLoras: ComfyLoraItem[] = [];
   const standaloneTriggers: string[] = [];
+  const stylePreset = input.stylePreset ?? null;
+  const styleBindings = stylePreset ? pickLoraBindingsForArch(stylePreset.loras, arch) : [];
+  const styleLoras: ComfyLoraItem[] = [];
+  for (const hit of styleBindings) {
+    if (hit.file) styleLoras.push(hit);
+    else if (hit.trigger) standaloneTriggers.push(hit.trigger);
+  }
+  const loraNotes: string[] = [];
+  const charOverride = stylePreset?.charLoraStrengthOverride;
+  let appliedCharOverride = false;
+
   for (const e of allEntries) {
     const hits = pickEntryBindingsForArch(e, arch);
     for (const hit of hits) {
-      if (hit.file) entryLoras.push(hit);
-      else if (hit.trigger) standaloneTriggers.push(hit.trigger);
+      if (hit.file) {
+        if (e.category === 'characters' && typeof charOverride === 'number' && Number.isFinite(charOverride)) {
+          entryLoras.push({ ...hit, strength: charOverride });
+          appliedCharOverride = true;
+        } else {
+          entryLoras.push(hit);
+        }
+      } else if (hit.trigger) {
+        standaloneTriggers.push(hit.trigger);
+      }
     }
   }
-  const loraNotes: string[] = [];
+  if (stylePreset) {
+    keywords.style = stylePreset.name;
+    if (appliedCharOverride && typeof charOverride === 'number') {
+      loraNotes.push(`画风「${stylePreset.name}」已将角色 LoRA 权重微调为 ${charOverride}`);
+    }
+    if (styleBindings.length === 0 && !stylePreset.promptHint) {
+      loraNotes.push(`画风「${stylePreset.name}」未绑定 ${arch} 架构 LoRA，已跳过`);
+    }
+  }
   const loras = mergeComfyLoras(
-    [entryLoras, profile.comfyDefaultLoras ?? [], input.extraLoras ?? []],
+    [entryLoras, profile.comfyDefaultLoras ?? [], styleLoras, input.extraLoras ?? []],
     arch,
     loraNotes,
   );
@@ -466,6 +516,9 @@ export function composeLocalDrawPrompt(input: ComposeLocalDrawInput): ComposeLoc
     pushKeyword('light', lightPreset.name, lightPreset.text || lightPreset.name);
   } else if (lightRaw) {
     pushKeyword('light', lightRaw, lightRaw);
+  }
+  if (stylePreset && styleBindings.length === 0 && stylePreset.promptHint?.trim()) {
+    pushKeyword('style', stylePreset.name, stylePreset.promptHint.trim());
   }
 
   if (promptMode === 'append_desc') {

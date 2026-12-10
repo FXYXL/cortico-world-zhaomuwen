@@ -99,10 +99,10 @@ const BUILTIN_SLOT_PREVIEWS: Record<
   room: {
     flagKey: 'room',
     settingName: '内置 2D 温馨小房间',
-    prepareDesc: '（无需规划阶段调用）',
-    executeDesc: 'companion_room(action="move|note|lamp|frame", spot="...", pose="...") · 同步房间角落、姿势、留纸条、开关暖灯或换挂画',
+    prepareDesc: 'companion_room(action="look") · 规划前可按需查看家里的房间、角落与可用姿态',
+    executeDesc: 'companion_room(action="move|note|lamp|frame", room="...", spot="...", pose="...") · 同步房间角落、姿势、留纸条、开关暖灯或换挂画',
     builtinToolNames: ['companion_room'],
-    defaultNote: '切换活动角落或姿势、画完新图想挂墙上、或想在房间书桌留小纸条时调用 companion_room，不必每次对话都重复调。',
+    defaultNote: '切换活动房间/角落或姿势、画完新图想挂墙上、或想在家庭留言板留小纸条时调用 companion_room，不必每次对话都重复调。',
   },
 };
 

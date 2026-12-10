@@ -10,15 +10,20 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { classifyPlanItem } from '../src/life/schedule.ts';
-import { buildSegmentMomentText } from '../src/life/planner.ts';
+import { buildPlanInvitationText, buildSegmentMomentText } from '../src/life/planner.ts';
 import { readCapabilities } from '../src/life/store.ts';
 import { buildRoomNowPreview, buildRoomSnapshot, handleRoomTool, inferRoomPresence } from '../src/room/service.ts';
 import {
   addRoomNote,
+  createRoomSpace,
   defaultRoomState,
+  deleteRoomSpace,
+  listRoomSpaces,
   readBuiltinPresetSpriteDataUrl,
   readRoomState,
+  reorderRoomSpaces,
   saveRoomAsset,
+  updateRoomSpace,
   writeRoomState,
 } from '../src/room/store.ts';
 import { executeStudioDraw, handleImggenTool, previewStudioDrawPrompt } from '../src/studio/imggen-service.ts';
@@ -666,5 +671,220 @@ test('小房间防睡衣误判：洗澡换睡衣不落床上睡觉，真正入�
     assert.ok(!momentText.includes('legacy_room_tool'));
   } finally {
     rmSync(capsDir, { recursive: true, force: true });
+  }
+});
+
+test('阶段3：自定义多房间、跨房日程寻路、相框轮播与规划前查询工具', () => {
+  const dir = makeTempDir('cw-room-phase3-');
+  try {
+    // 1. 新建书房与阳光露台，并配置专属点位与关键词
+    const { room: study } = createRoomSpace(dir, {
+      name: '温馨书房',
+      layoutPreset: 'living',
+      theme: 'starlight',
+      keywords: ['书房', '手账', '画画'],
+    });
+    const { room: balcony } = createRoomSpace(dir, {
+      name: '阳光露台',
+      layoutPreset: 'blank',
+      theme: 'sea',
+      keywords: ['露台', '吹风', '看夕阳'],
+    });
+    updateRoomSpace(dir, study.id, {
+      spots: [
+        ...study.spots,
+        {
+          id: 'easel',
+          label: '水彩画架前',
+          isAway: false,
+          x: 64,
+          y: 70,
+          scale: 1,
+          defaultPose: 'sit',
+          keywords: ['水彩', '插画'],
+        },
+      ],
+    });
+    assert.equal(listRoomSpaces(readRoomState(dir)).length, 3);
+    // 调序：露台排到书房前
+    reorderRoomSpaces(dir, ['main', balcony.id, study.id]);
+    assert.equal(listRoomSpaces(readRoomState(dir))[1].id, balcony.id);
+    // 主房不可删
+    assert.throws(() => deleteRoomSpace(dir, 'main'));
+
+    // 2. 跨房日程自动寻路：命中自建点位关键词 -> 自动进书房画架前
+    const snapEasel = buildRoomSnapshot({
+      dataDir: dir,
+      tz: 'Asia/Shanghai',
+      sleeping: false,
+      activity: '画一幅水彩风景',
+      location: '家',
+      weather: null,
+      journal: [],
+      openTodosCount: 0,
+      openPromisesCount: 0,
+    });
+    assert.equal(snapEasel.occupiedRoomId, study.id);
+    assert.equal(snapEasel.viewingRoomId, study.id);
+    assert.equal(snapEasel.presence.roomName, '温馨书房');
+    assert.equal(snapEasel.presence.spot, 'easel');
+    assert.equal(snapEasel.roomsSummary.find((r) => r.id === study.id)?.isOccupied, true);
+
+    // 命中房间级关键词 -> 自动进阳光露台
+    const snapBalcony = buildRoomSnapshot({
+      dataDir: dir,
+      tz: 'Asia/Shanghai',
+      sleeping: false,
+      activity: '出去吹风发呆',
+      location: '露台',
+      weather: null,
+      journal: [],
+      openTodosCount: 0,
+      openPromisesCount: 0,
+    });
+    assert.equal(snapBalcony.occupiedRoomId, balcony.id);
+    assert.equal(snapBalcony.viewingRoom.layoutPreset, 'blank');
+
+    // 「此刻」迷你橱窗自动追踪角色当前所在房间
+    const nowPrev = buildRoomNowPreview({
+      dataDir: dir,
+      tz: 'Asia/Shanghai',
+      sleeping: false,
+      activity: '出去吹风发呆',
+      location: '露台',
+      weather: null,
+      journal: [],
+      openTodosCount: 0,
+      openPromisesCount: 0,
+    });
+    assert.equal(nowPrev.roomId, balcony.id);
+    assert.equal(nowPrev.layoutPreset, 'blank');
+
+    // 外出态日程统一落在主房 main
+    const snapAway = buildRoomSnapshot({
+      dataDir: dir,
+      tz: 'Asia/Shanghai',
+      sleeping: false,
+      activity: '去公园散步',
+      location: '公园',
+      weather: null,
+      journal: [],
+      openTodosCount: 0,
+      openPromisesCount: 0,
+    });
+    assert.equal(snapAway.occupiedRoomId, 'main');
+    assert.equal(snapAway.presence.isAway, true);
+
+    // 参观其他房间时（viewingRoomId != occupiedRoomId）互不干扰
+    const visitingMain = buildRoomSnapshot({
+      dataDir: dir,
+      tz: 'Asia/Shanghai',
+      sleeping: false,
+      activity: '画一幅水彩风景',
+      location: '家',
+      weather: null,
+      journal: [],
+      openTodosCount: 0,
+      openPromisesCount: 0,
+      viewingRoomId: 'main',
+    });
+    assert.equal(visitingMain.occupiedRoomId, study.id);
+    assert.equal(visitingMain.viewingRoomId, 'main');
+
+    // 3. companion_room 多房间 look / 跨房 move / 全局共用留言板
+    const ctx = { tz: 'Asia/Shanghai', sleeping: false, activity: '发呆', location: '家', weather: null };
+    const lookText = handleRoomTool(dir, { action: 'look' }, ctx);
+    assert.ok(lookText.includes('温馨书房'));
+    assert.ok(lookText.includes('阳光露台'));
+    assert.ok(lookText.includes('水彩画架前(easel)'));
+
+    // 不传 room，仅传唯一角落名「水彩画架前」自动跨房切入书房
+    const moveRes = handleRoomTool(dir, { action: 'move', spot: '水彩画架前', note: '调色中' }, ctx);
+    assert.ok(moveRes.includes('温馨书房'));
+    assert.equal(readRoomState(dir).character.manualRoomId, study.id);
+    assert.equal(readRoomState(dir).character.manualSpot, 'easel');
+
+    // 家庭留言板全局共用
+    addRoomNote(dir, { by: 'owner', text: '晚上一起吃草莓蛋糕' });
+    const snapInBalcony = buildRoomSnapshot({
+      dataDir: dir,
+      tz: 'Asia/Shanghai',
+      sleeping: false,
+      activity: '发呆',
+      location: '家',
+      weather: null,
+      journal: [],
+      openTodosCount: 0,
+      openPromisesCount: 0,
+      viewingRoomId: balcony.id,
+    });
+    assert.equal(snapInBalcony.state.notes[0]?.text, '晚上一起吃草莓蛋糕');
+
+    // 删除角色当时手动停留的房间后自动清理 manualRoomId/manualSpot
+    deleteRoomSpace(dir, study.id);
+    assert.equal(readRoomState(dir).character.manualRoomId, undefined);
+    assert.equal(readRoomState(dir).character.manualSpot, undefined);
+
+    // 4. 相框轮播模式严格隔离 chibi/room_object，只轮播常规照片
+    const p1 = saveGalleryImage(dir, TINY_PNG, 'png', {
+      profileId: 'p', profileName: 'P', backend: 'cloud', model: 'm',
+      prompt: 'photo 1', composedPrompt: 'p1', characters: [], outfits: [], scene: '', props: [],
+      keywords: {}, refCount: 0, source: 'panel', category: 'photo',
+    }).record;
+    const p2 = saveGalleryImage(dir, TINY_PNG, 'png', {
+      profileId: 'p', profileName: 'P', backend: 'cloud', model: 'm',
+      prompt: 'photo 2', composedPrompt: 'p2', characters: [], outfits: [], scene: '', props: [],
+      keywords: {}, refCount: 0, source: 'panel', category: 'photo',
+    }).record;
+    const chibi = saveGalleryImage(dir, TINY_PNG, 'png', {
+      profileId: 'p', profileName: 'P', backend: 'cloud', model: 'm',
+      prompt: 'chibi sticker', composedPrompt: 'c', characters: [], outfits: [], scene: '', props: [],
+      keywords: {}, refCount: 0, source: 'panel', category: 'chibi',
+    }).record;
+
+    updateRoomSpace(dir, 'main', { frameMode: 'daily_shuffle', frameGalleryId: undefined });
+    const daySnapA = buildRoomSnapshot({
+      dataDir: dir, tz: 'Asia/Shanghai', now: new Date('2026-12-10T04:00:00Z'),
+      sleeping: false, activity: '发呆', location: '家', weather: null,
+      journal: [], openTodosCount: 0, openPromisesCount: 0, viewingRoomId: 'main',
+    });
+    const daySnapA2 = buildRoomSnapshot({
+      dataDir: dir, tz: 'Asia/Shanghai', now: new Date('2026-12-10T09:00:00Z'),
+      sleeping: false, activity: '发呆', location: '家', weather: null,
+      journal: [], openTodosCount: 0, openPromisesCount: 0, viewingRoomId: 'main',
+    });
+    assert.equal(daySnapA.frame.mode, 'daily_shuffle');
+    assert.equal(daySnapA.frame.galleryId, daySnapA2.frame.galleryId);
+    assert.ok(daySnapA.frame.galleryId === p1.id || daySnapA.frame.galleryId === p2.id);
+    assert.notEqual(daySnapA.frame.galleryId, chibi.id);
+
+    // 5. 规划日程前已挂载内置小房间查询工具 prepareTools
+    const caps = readCapabilities(dir);
+    const capsWithRoom = {
+      ...caps,
+      slots: caps.slots.map((s) => (s.slot === 'room' ? { ...s, provider: 'builtin' as const } : s)),
+    };
+    const planInvite = buildPlanInvitationText({
+      targetDate: '2026-12-10',
+      weekday: '周四',
+      pickedDayType: {
+        id: 'rest',
+        name: '宅家日',
+        guide: '在家放松充电',
+        baseWeight: 1,
+        enabled: true,
+        tags: [],
+      },
+      recentMemories: [],
+      recentActuals: [],
+      dueTodos: [],
+      preferences: [],
+      capabilities: capsWithRoom,
+      builtinFlags: { room: true },
+    });
+    assert.ok(planInvite.includes('companion_room'));
+    assert.ok(planInvite.includes('action="look"'));
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
   }
 });

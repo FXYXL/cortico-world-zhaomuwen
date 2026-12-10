@@ -6,6 +6,12 @@ import type { StudioChibiPose } from '../studio/types.ts';
 
 export type RoomTheme = 'cream' | 'starlight' | 'sea';
 
+/** 房间内置 SVG 户型壳：bedroom=经典温馨卧室，living=留白客厅/书房通用壳，blank=极简留白画布。 */
+export type RoomLayoutPreset = 'bedroom' | 'living' | 'blank';
+
+/** 墙上相框展示模式：pinned=固定指定照片，latest=最新常规照片，daily_shuffle=每日一换，visit_shuffle=每次推门随机一换。 */
+export type RoomFrameMode = 'pinned' | 'latest' | 'daily_shuffle' | 'visit_shuffle';
+
 export type RoomTimePhase = 'morning' | 'day' | 'dusk' | 'night';
 
 export type RoomWeatherKind = 'clear' | 'cloudy' | 'rain' | 'snow';
@@ -55,7 +61,7 @@ export type RoomAction =
   | { type: 'room_note' }
   | { type: 'toggle_lamp' }
   | { type: 'wear_outfit' }
-  | { type: 'invite'; kind: 'journal' | 'plan' | 'draw' }
+  | { type: 'invite'; kind: 'journal' | 'plan' | 'draw'; prompt?: string }
   | { type: 'open_url'; url: string }
   | { type: 'send_cue'; text: string };
 
@@ -86,6 +92,40 @@ export interface RoomNote {
   at: number;
 }
 
+/** 单个房间的独立配置视图（主房 id='main'，其余由用户自由创建，最多共 8 间）。 */
+export interface RoomSpace {
+  id: string;
+  name: string;
+  /** 主房间固定为 true（不可删除）。 */
+  builtin?: boolean;
+  layoutPreset: RoomLayoutPreset;
+  /** 房间级匹配关键词（日程未命中具体点位时按房间名与关键词跨房自动寻路）。 */
+  keywords: string[];
+  theme: RoomTheme;
+  lampMode: RoomLampMode;
+  background: {
+    mode: 'svg' | 'custom';
+    dayAsset?: string;
+    nightAsset?: string;
+  };
+  frameGalleryId?: string;
+  frameMode?: RoomFrameMode;
+  objects: RoomObject[];
+  spots: RoomSpotConfig[];
+}
+
+export interface RoomSpaceSummary {
+  id: string;
+  name: string;
+  builtin?: boolean;
+  layoutPreset: RoomLayoutPreset;
+  keywords: string[];
+  theme: RoomTheme;
+  isOccupied: boolean;
+  spotCount: number;
+  objectCount: number;
+}
+
 export interface RoomState {
   theme: RoomTheme;
   lampMode: RoomLampMode;
@@ -99,23 +139,45 @@ export interface RoomState {
     mode: 'library' | 'preset';
     characterId?: string;
     presetId: RoomPresetCharacter;
+    /** 手动停留所在房间 ID（缺省默认主房 'main'）。 */
+    manualRoomId?: string;
     manualSpot?: RoomSpot;
     manualPose?: StudioChibiPose;
     manualStatus?: string;
     manualSetAt?: number;
   };
-  /** 墙上相框绑定的相册照片 ID（留空时自动展示最新相册照片）。 */
+  /** 主房间墙上相框绑定的相册照片 ID（留空时自动按 frameMode 展示）。 */
   frameGalleryId?: string;
+  /** 主房间墙上相框展示模式（缺省兼容旧数据：有 frameGalleryId 为 pinned，否则 latest）。 */
+  frameMode?: RoomFrameMode;
+  /** 主房间显示名称（默认「温馨主卧」）。 */
+  mainRoomName?: string;
+  /** 主房间内置 SVG 户型壳（默认 'bedroom'）。 */
+  mainLayoutPreset?: RoomLayoutPreset;
+  /** 主房间级关键词（默认 ['卧室', '主卧', '房间']）。 */
+  mainKeywords?: string[];
+  /** 全局共用的家庭留言纸条板（跨所有房间可见，不漏看）。 */
   notes: RoomNote[];
+  /** 主房间的摆件与内置热点清单。 */
   objects: RoomObject[];
-  /** 房间位置清单（内置 5 个默认位置 + 用户自定义任意位置，支持鼠标拖拽微调站位坐标）。 */
+  /** 主房间位置清单（内置 5 个默认位置 + 用户自定义任意位置，支持鼠标拖拽微调站位坐标）。 */
   spots: RoomSpotConfig[];
+  /** 用户额外新建的其他房间列表（最多 7 间，与主房合计最多 8 间）。 */
+  extraRooms?: RoomSpace[];
   updatedAt: number;
 }
 
 /** 融合了时间、天气、日程、衣柜、相册、手记与待办后的实时房间渲染快照。 */
 export interface RoomSnapshot {
   state: RoomState;
+  /** 当前正在查看的房间 ID（默认等于角色当前所在房间）。 */
+  viewingRoomId: string;
+  /** 当前正在查看的房间完整独立配置（含底图、摆件、点位、暖灯与相框）。 */
+  viewingRoom: RoomSpace;
+  /** 角色此刻真实所在的房间 ID（外出态统一归主房 'main'）。 */
+  occupiedRoomId: string;
+  /** 全部房间门牌摘要列表（用于顶部门牌切换栏与「去找她」跳转）。 */
+  roomsSummary: RoomSpaceSummary[];
   env: {
     date: string;
     time: string;
@@ -127,6 +189,8 @@ export interface RoomSnapshot {
     lampOn: boolean;
   };
   presence: {
+    roomId: string;
+    roomName: string;
     spot: RoomSpot;
     spotLabel: string;
     isAway: boolean;
@@ -148,6 +212,7 @@ export interface RoomSnapshot {
   };
   backgroundDataUrl?: string;
   frame: {
+    mode?: RoomFrameMode;
     galleryId?: string;
     filename?: string;
     prompt?: string;
@@ -182,6 +247,9 @@ export interface RoomSnapshot {
 
 /** 嵌入「此刻」页签的轻量迷你房间橱窗摘要。 */
 export interface RoomNowPreview {
+  roomId?: string;
+  roomName?: string;
+  layoutPreset?: RoomLayoutPreset;
   theme: RoomTheme;
   phase: RoomTimePhase;
   weatherKind: RoomWeatherKind;

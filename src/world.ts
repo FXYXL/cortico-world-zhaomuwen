@@ -70,13 +70,17 @@ import {
 } from './room/service.ts';
 import {
   addRoomNote,
+  createRoomSpace,
   deleteRoomNote,
+  deleteRoomSpace,
   readBuiltinPresetSpriteDataUrl,
+  reorderRoomSpaces,
   resolveBuiltinPresetSpritePath,
   saveRoomAsset,
+  updateRoomSpace,
   writeRoomState,
 } from './room/store.ts';
-import type { RoomPresetCharacter, RoomState } from './room/types.ts';
+import type { RoomLayoutPreset, RoomPresetCharacter, RoomSpace, RoomState, RoomTheme } from './room/types.ts';
 import { handleWardrobeTool, readWardrobeState, setActiveCharacter, wearOutfit } from './studio/wardrobe.ts';
 import { testCloudProfile } from './studio/cloud-provider.ts';
 import {
@@ -451,7 +455,7 @@ export class CompanionWorld implements World {
           description: '查看生活状态、日程、日历、待办、完整记忆、胡思乱想、感受与未完成约定。',
           getMethods: [
             'dashboard', 'overview', 'constellation', 'search', 'records', 'recent', 'mind', 'merges', 'unmerge', 'memory_health',
-            'life_overview', 'life_preview_weights', 'calendar_month', 'calendar_day', 'todos_list',
+            'life_overview', 'life_preview_weights', 'calendar_month', 'calendar_day', 'calendar_export_month_book', 'todos_list',
             'studio_library_overview', 'studio_library_image', 'studio_chibi_image', 'studio_chibi_ref_image',
             'studio_imggen_overview', 'studio_gallery_image',
             'studio_comfy_probe', 'studio_comfy_queue',
@@ -748,6 +752,7 @@ export class CompanionWorld implements World {
         pose: typeof payload.pose === 'string' ? payload.pose : undefined,
         shot: typeof payload.shot === 'string' ? payload.shot : undefined,
         light: typeof payload.light === 'string' ? payload.light : undefined,
+        style: typeof payload.style === 'string' ? payload.style : undefined,
         extraLoras: parseExtraLoras(payload.extraLoras),
         negative: typeof payload.negative === 'string' ? payload.negative : undefined,
         extraRefGalleryIds: Array.isArray(payload.extraRefGalleryIds) ? payload.extraRefGalleryIds.map(String) : undefined,
@@ -770,6 +775,7 @@ export class CompanionWorld implements World {
           pose: typeof payload.pose === 'string' ? payload.pose : undefined,
           shot: typeof payload.shot === 'string' ? payload.shot : undefined,
           light: typeof payload.light === 'string' ? payload.light : undefined,
+          style: typeof payload.style === 'string' ? payload.style : undefined,
           size: typeof payload.size === 'string' ? payload.size : undefined,
           count: typeof payload.count === 'number' ? payload.count : 1,
           extraLoras: parseExtraLoras(payload.extraLoras),
@@ -1014,7 +1020,16 @@ export class CompanionWorld implements World {
       return { entry, byCategory: library.byCategory, problems: library.problems };
     }
     if (method === 'room_snapshot') {
-      return this.buildCurrentRoomSnapshot();
+      const p0 = args[0];
+      const viewingRoomId = typeof p0 === 'string'
+        ? p0
+        : (p0 && typeof p0 === 'object' && typeof (p0 as Record<string, unknown>).roomId === 'string'
+          ? String((p0 as Record<string, unknown>).roomId)
+          : undefined);
+      const frameShuffleSeed = p0 && typeof p0 === 'object' && typeof (p0 as Record<string, unknown>).shuffleSeed === 'string'
+        ? String((p0 as Record<string, unknown>).shuffleSeed)
+        : undefined;
+      return this.buildCurrentRoomSnapshot(new Date(), viewingRoomId || undefined, frameShuffleSeed || undefined);
     }
     if (method === 'room_preset_sprite') {
       const presetId: RoomPresetCharacter = args[0] === 'whale' ? 'whale' : 'cat';
@@ -1024,8 +1039,37 @@ export class CompanionWorld implements World {
     }
     if (method === 'room_save_state') {
       const next = (args[0] && typeof args[0] === 'object' ? args[0] : {}) as RoomState;
+      const viewingRoomId = typeof args[1] === 'string' && args[1].trim() ? args[1].trim() : undefined;
       writeRoomState(this.dataDir, next);
-      return this.buildCurrentRoomSnapshot();
+      return this.buildCurrentRoomSnapshot(new Date(), viewingRoomId);
+    }
+    if (method === 'room_space_create') {
+      const payload = (args[0] && typeof args[0] === 'object' ? args[0] : {}) as Record<string, unknown>;
+      const { room } = createRoomSpace(this.dataDir, {
+        name: String(payload.name ?? ''),
+        layoutPreset: payload.layoutPreset as RoomLayoutPreset | undefined,
+        theme: payload.theme as RoomTheme | undefined,
+        keywords: payload.keywords as string[] | string | undefined,
+        background: payload.background as RoomSpace['background'] | undefined,
+      });
+      return this.buildCurrentRoomSnapshot(new Date(), room.id);
+    }
+    if (method === 'room_space_update') {
+      const roomId = typeof args[0] === 'string' ? args[0] : '';
+      const patch = (args[1] && typeof args[1] === 'object' ? args[1] : {}) as Partial<Omit<RoomSpace, 'id' | 'builtin'>>;
+      const { room } = updateRoomSpace(this.dataDir, roomId, patch);
+      return this.buildCurrentRoomSnapshot(new Date(), room.id);
+    }
+    if (method === 'room_space_delete') {
+      const roomId = typeof args[0] === 'string' ? args[0] : '';
+      deleteRoomSpace(this.dataDir, roomId);
+      return this.buildCurrentRoomSnapshot(new Date());
+    }
+    if (method === 'room_space_reorder') {
+      const ids = Array.isArray(args[0]) ? args[0].map(String) : [];
+      const viewingRoomId = typeof args[1] === 'string' && args[1].trim() ? args[1].trim() : undefined;
+      reorderRoomSpaces(this.dataDir, ids);
+      return this.buildCurrentRoomSnapshot(new Date(), viewingRoomId);
     }
     if (method === 'room_upload_asset') {
       const payload = (args[0] && typeof args[0] === 'object' ? args[0] : {}) as Record<string, unknown>;
@@ -1037,13 +1081,17 @@ export class CompanionWorld implements World {
       const payload = (args[0] && typeof args[0] === 'object' ? args[0] : {}) as Record<string, unknown>;
       const text = String(payload.text ?? '');
       const by = payload.by === 'companion' ? 'companion' : 'owner';
+      const viewingRoomId = typeof payload.viewingRoomId === 'string' && payload.viewingRoomId.trim()
+        ? payload.viewingRoomId.trim()
+        : undefined;
       addRoomNote(this.dataDir, { by, text });
-      return this.buildCurrentRoomSnapshot();
+      return this.buildCurrentRoomSnapshot(new Date(), viewingRoomId);
     }
     if (method === 'room_delete_note') {
       const id = String(args[0] ?? '');
+      const viewingRoomId = typeof args[1] === 'string' && args[1].trim() ? args[1].trim() : undefined;
       deleteRoomNote(this.dataDir, id);
-      return this.buildCurrentRoomSnapshot();
+      return this.buildCurrentRoomSnapshot(new Date(), viewingRoomId);
     }
     if (method === 'room_send_cue') {
       const text = String(args[0] ?? '').trim().slice(0, 240);
@@ -1051,11 +1099,26 @@ export class CompanionWorld implements World {
       const pushed = await this.push('companion.life.free', `【来自小房间的轻互动】${text}`, 'flush');
       return { ok: true, delivered: pushed?.delivered === true };
     }
+    if (method === 'room_request_draw') {
+      const payload = (args[0] && typeof args[0] === 'object' ? args[0] : {}) as Record<string, unknown>;
+      const objLabel = String(payload.label ?? '').trim().slice(0, 48) || '小房间物件';
+      const userPrompt = String(payload.prompt ?? '').trim().slice(0, 200);
+      const imggenOn = this.cfg().builtinImggenEnabled === true;
+      const themePart = userPrompt
+        ? `，希望你画的主题是：${userPrompt}`
+        : '（主题可以结合你此刻的心情、穿着或房间氛围自由发挥）';
+      const actionHint = imggenOn
+        ? '请调用 companion_draw 为主人画一张图，画好后自然回应一声即可。'
+        : '可以结合你的创作方式为他画一张，或温暖回应这个心愿。';
+      const msg = `【来自小房间的画画邀请】主人刚刚点了小房间里的「${objLabel}」，想请你画一张图${themePart}。${actionHint}`;
+      const pushed = await this.push('companion.life.free', msg, 'flush');
+      return { ok: true, delivered: pushed?.delivered === true };
+    }
     return undefined;
   }
 
   /** 构造当前时刻的 2D 小房间实时快照。 */
-  private buildCurrentRoomSnapshot(now = new Date()) {
+  private buildCurrentRoomSnapshot(now = new Date(), viewingRoomId?: string, frameShuffleSeed?: string) {
     const live = this.life.getTodayDashboardLive(now);
     const todos = this.life.listUnifiedTodos();
     const openTodos = todos.filter((t) => t.status === 'open');
@@ -1072,6 +1135,8 @@ export class CompanionWorld implements World {
       journal: readJournal(this.dataDir, 20),
       openTodosCount: openTodos.length,
       openPromisesCount: openPromises.length,
+      ...(viewingRoomId ? { viewingRoomId } : {}),
+      ...(frameShuffleSeed ? { frameShuffleSeed } : {}),
     });
   }
 
@@ -1197,7 +1262,14 @@ export class CompanionWorld implements World {
           memories: stats.records,
           promises: store.openThreads(0).length,
           surfaced: Object.keys(this.state.surfacedMemories ?? {}).length,
-          latestJournal: journal[0]?.text ?? '',
+          latestJournal: journal.reduce<typeof journal[number] | null>((latest, cur) => {
+            if (!latest) return cur;
+            const lt = Date.parse(latest.ts);
+            const ct = Date.parse(cur.ts);
+            if (!Number.isFinite(lt)) return cur;
+            if (!Number.isFinite(ct)) return latest;
+            return ct >= lt ? cur : latest;
+          }, null)?.text ?? '',
           notes: profile?.notes ?? [],
         },
         model: model.items.map((item) => ({

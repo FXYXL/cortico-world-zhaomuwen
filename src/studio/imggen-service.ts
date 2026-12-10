@@ -46,6 +46,7 @@ import type {
   StudioGalleryRecord,
   StudioImggenSettings,
   StudioProfile,
+  StudioStylePreset,
 } from './imggen-types.ts';
 import {
   addStudioEntryImage,
@@ -89,6 +90,8 @@ export interface StudioDrawRequest {
   pose?: string;
   shot?: string;
   light?: string;
+  /** 可选：画风快捷包 ID 或名称（自动匹配当前档案架构的画风 LoRA、激活词与推荐角色权重）。 */
+  style?: string;
   size?: string;
   count?: number;
   /** 本地 ComfyUI 可选参数：额外叠加 LoRA（画风/光影等）、负面词、种子、采样参数覆盖。 */
@@ -273,6 +276,17 @@ function resolveExtraGalleryRefs(
   return out;
 }
 
+/** 本地直写模式下给模型的服装写词短引导（不硬拼中文衣柜描述时按需查 get，非衣柜服装自由发挥）。 */
+const DIRECT_OUTFIT_GUIDE = '想画衣柜里的某套衣服可先调 companion_wardrobe(action="get", name="...") 查阅外观详情再写进 prompt；非衣柜服装直接自由描写即可。';
+
+/** 提取本地档案实际生效的提示词组装模式。 */
+function resolveLocalPromptMode(profile: StudioProfile): 'direct' | 'append_desc' {
+  if (profile.comfyPromptMode === 'direct' || profile.comfyPromptMode === 'append_desc') {
+    return profile.comfyPromptMode;
+  }
+  return COMFY_ARCH_PRESETS[normalizeComfyArch(profile.comfyArch)].defaultPromptMode;
+}
+
 /** 提取本地档案给模型看的精简写词风格指引。 */
 function resolveLocalPromptGuide(profile: StudioProfile): string {
   const custom = cleanStr(profile.comfyPromptGuide, 260);
@@ -280,16 +294,47 @@ function resolveLocalPromptGuide(profile: StudioProfile): string {
   return COMFY_ARCH_PRESETS[normalizeComfyArch(profile.comfyArch)].defaultPromptGuide;
 }
 
+/** 按 ID 或名称查找已配置的画风快捷包，并自动从本地元数据词典补齐其绑定 LoRA 的激活词与推荐权重。 */
+function resolveStylePreset(
+  dataDir: string,
+  settings: StudioImggenSettings,
+  query: string | undefined,
+  enrichLocal: boolean,
+): StudioStylePreset | null {
+  const q = cleanStr(query, 48).toLowerCase();
+  if (!q) return null;
+  const list = settings.stylePresets ?? [];
+  const hit = list.find((s) => s.id.toLowerCase() === q || s.name.toLowerCase() === q)
+    ?? list.find((s) => s.name.toLowerCase().includes(q));
+  if (!hit) return null;
+  if (!enrichLocal) return hit;
+  const enrichedLoras: Record<string, ComfyLoraItem> = {};
+  for (const [arch, item] of Object.entries(hit.loras ?? {})) {
+    if (!item?.file) {
+      enrichedLoras[arch] = item;
+      continue;
+    }
+    const [enriched] = enrichLorasWithTriggers(dataDir, [item], settings.comfyLaunchCommand);
+    enrichedLoras[arch] = enriched ?? item;
+  }
+  return { ...hit, loras: enrichedLoras };
+}
+
 /** 构造给环境背景的极简生图状态一句（不塞关键词表与参考库全量清单，省上下文）。 */
 export function buildImggenEnvLine(dataDir: string): string {
   const settings = readImggenSettings(dataDir);
   const active = pickProfile(settings);
   const qqText = settings.qq.mode === 'off' ? '仅存相册' : settings.qq.mode === 'mirror' ? '可同步QQ图库' : '可直发QQ';
+  const styleNames = (settings.stylePresets ?? []).map((s) => s.name).filter(Boolean);
+  const styleTip = styleNames.length > 0
+    ? ` 可用画风包：${styleNames.slice(0, 6).join('、')}${styleNames.length > 6 ? '等' : ''}（传 style="画风名" 生效）。`
+    : '';
   if (active.backend === 'comfyui') {
     const guide = resolveLocalPromptGuide(active);
-    return `内置生图工坊已启用：当前档案「${active.name}」（本地 ComfyUI · ${comfyArchLabel(active.comfyArch)}，${qqText}）。写词要求：${guide} 人物/服饰 LoRA 与激活词由系统按衣柜自动拼接，无需手写。`;
+    const outfitTip = resolveLocalPromptMode(active) === 'direct' ? ` ${DIRECT_OUTFIT_GUIDE}` : '';
+    return `内置生图工坊已启用：当前档案「${active.name}」（本地 ComfyUI · ${comfyArchLabel(active.comfyArch)}，${qqText}）。写词要求：${guide} 人物/服饰 LoRA 与激活词由系统按衣柜自动拼接，无需手写。${outfitTip}${styleTip}`;
   }
-  return `内置生图工坊已启用：当前档案「${active.name}」（云端 · ${active.model || '未填模型'}，默认尺寸 ${active.size || '1024x1024'}，${qqText}）。拍照/画图用 companion_draw（云端同样支持传 size 参数如 16:9/3:4/横版/竖版 覆盖画幅），查关键词词表用 companion_draw(action="keywords")。`;
+  return `内置生图工坊已启用：当前档案「${active.name}」（云端 · ${active.model || '未填模型'}，默认尺寸 ${active.size || '1024x1024'}，${qqText}）。拍照/画图用 companion_draw（云端同样支持传 size 参数如 16:9/3:4/横版/竖版 覆盖画幅），查关键词词表用 companion_draw(action="keywords")。${styleTip}`;
 }
 
 /** 免费预览拼词（供试画工坊使用，云端与本地自动分流）。 */
@@ -302,6 +347,8 @@ export function previewStudioDrawPrompt(
   const library = scanStudioLibrary(dataDir);
   const presets = readStudioPresets(dataDir);
   const wardrobe = settings.autoWearFromWardrobe ? readWardrobeState(dataDir) : null;
+  const stylePreset = resolveStylePreset(dataDir, settings, req.style, profile.backend === 'comfyui');
+  const styleMissing = cleanStr(req.style, 48) && !stylePreset ? [`画风「${cleanStr(req.style, 48)}」`] : [];
 
   if (profile.backend === 'comfyui') {
     const enrichedProfile: StudioProfile = {
@@ -325,6 +372,7 @@ export function previewStudioDrawPrompt(
       light: req.light,
       currentWardrobeOutfit: req.autoWardrobe === false ? undefined : (wardrobe?.currentOutfit || undefined),
       disableAutoOutfit: req.autoWardrobe === false,
+      stylePreset,
       maxRefs: profile.maxRefs ?? 4,
       extraLoras: enrichLorasWithTriggers(dataDir, req.extraLoras, settings.comfyLaunchCommand),
       negative: req.negative,
@@ -345,12 +393,13 @@ export function previewStudioDrawPrompt(
       negative: composed.negative,
       loras: composed.loras,
       loraNotes: composed.loraNotes,
+      stylePreset: stylePreset?.name,
       refs: [
         ...composed.refs.map((r) => ({ category: r.category, entryId: r.entryId, name: r.name, note: r.note })),
         ...extraGalleryRefs.map((g) => ({ category: 'gallery', entryId: g.id, name: g.filename, note: '相册参考图' })),
       ],
       outfitNote: composed.outfitNote,
-      missing: composed.missing,
+      missing: [...composed.missing, ...styleMissing],
       noImage: composed.noImage,
     };
   }
@@ -371,6 +420,7 @@ export function previewStudioDrawPrompt(
     light: req.light,
     currentWardrobeOutfit: req.autoWardrobe === false ? undefined : (wardrobe?.currentOutfit || undefined),
     disableAutoOutfit: req.autoWardrobe === false,
+    stylePreset,
     maxRefs: profile?.maxRefs ?? 6,
     redrawDiscipline: settings.redrawDiscipline,
   });
@@ -383,12 +433,13 @@ export function previewStudioDrawPrompt(
   return {
     backend: 'cloud' as const,
     prompt: composed.prompt,
+    stylePreset: stylePreset?.name,
     refs: [
       ...composed.refs.map((r) => ({ category: r.category, entryId: r.entryId, name: r.name, note: r.note })),
       ...extraGalleryRefs.map((g) => ({ category: 'gallery', entryId: g.id, name: g.filename, note: '相册参考图' })),
     ],
     outfitNote: composed.outfitNote,
-    missing: composed.missing,
+    missing: [...composed.missing, ...styleMissing],
     noImage: composed.noImage,
   };
 }
@@ -481,6 +532,8 @@ export async function executeStudioDraw(
   const library = scanStudioLibrary(dataDir);
   const presets = readStudioPresets(dataDir);
   const wardrobe = settings.autoWearFromWardrobe ? readWardrobeState(dataDir) : null;
+  const stylePreset = resolveStylePreset(dataDir, settings, req.style, profile.backend === 'comfyui');
+  const styleMissing = cleanStr(req.style, 48) && !stylePreset ? [`画风「${cleanStr(req.style, 48)}」`] : [];
   const count = Math.max(1, Math.min(4, Math.round(Number(req.count ?? 1)) || 1));
   const shouldSendQq = req.sendQq !== undefined
     ? req.sendQq
@@ -511,10 +564,12 @@ export async function executeStudioDraw(
       light: req.light,
       currentWardrobeOutfit: req.autoWardrobe === false ? undefined : (wardrobe?.currentOutfit || undefined),
       disableAutoOutfit: req.autoWardrobe === false,
+      stylePreset,
       maxRefs: profile.maxRefs ?? 4,
       extraLoras: enrichLorasWithTriggers(dataDir, req.extraLoras, settings.comfyLaunchCommand),
       negative: req.negative,
     });
+    if (styleMissing.length) composed.missing.push(...styleMissing);
 
     // 解析可选图生图底图（相册文件或直接上传的 dataUrl）
     let initImage: { bytes: Buffer; filename: string } | undefined;
@@ -602,6 +657,7 @@ export async function executeStudioDraw(
             seed: gen.seed,
             arch: gen.arch,
             loras: composed.loras.map((l) => `${l.file} (${l.strength})`),
+            ...(stylePreset ? { stylePreset: stylePreset.name } : {}),
             ...(initImage ? { denoise: req.denoise ?? 0.55 } : {}),
             source: req.source ?? 'tool',
             category: req.galleryCategory ?? 'photo',
@@ -788,9 +844,11 @@ export async function executeStudioDraw(
     light: req.light,
     currentWardrobeOutfit: req.autoWardrobe === false ? undefined : (wardrobe?.currentOutfit || undefined),
     disableAutoOutfit: req.autoWardrobe === false,
+    stylePreset,
     maxRefs: profile.maxRefs,
     redrawDiscipline: settings.redrawDiscipline,
   });
+  if (styleMissing.length) composed.missing.push(...styleMissing);
 
   const apiKey = resolveProfileApiKey(dataDir, profile.id, profile.apiKeyEnv);
   const size = cleanStr(req.size, 32) || profile.size || '1024x1024';
@@ -844,6 +902,7 @@ export async function executeStudioDraw(
           props: composed.usedProps,
           keywords: composed.keywords,
           refCount: cloudRefPaths.length,
+          ...(stylePreset ? { stylePreset: stylePreset.name } : {}),
           source: req.source ?? 'tool',
           category: req.galleryCategory ?? 'photo',
         },
@@ -1039,7 +1098,16 @@ export async function handleImggenTool(
   const action = cleanStr(args.action, 24) || 'draw';
 
   if (action === 'keywords') {
-    return formatPresetsSummary(readStudioPresets(dataDir));
+    const base = formatPresetsSummary(readStudioPresets(dataDir));
+    const styles = readImggenSettings(dataDir).stylePresets ?? [];
+    if (styles.length === 0) return base;
+    const styleLines = styles.map((s) => {
+      const archs = Object.keys(s.loras ?? {});
+      const archTag = archs.length ? ` [本地架构: ${archs.join('/')}]` : '';
+      const note = s.note ? ` — ${s.note}` : '';
+      return `- ${s.name}${archTag}${note}`;
+    });
+    return `${base}\n\n【可用画风快捷包（draw 时传 style="画风名" 自动联动对应架构画风 LoRA 与权重）】\n${styleLines.join('\n')}`;
   }
 
   if (action === 'profiles') {
@@ -1053,7 +1121,11 @@ export async function handleImggenTool(
         : `本地 ComfyUI · ${comfyArchLabel(p.comfyArch)}，${sizeText}（写词：${resolveLocalPromptGuide(p)}）`;
       lines.push(`- ${p.name} [id=${p.id}]${mark}：${desc}`);
     }
+    if ((settings.stylePresets ?? []).length > 0) {
+      lines.push(`可用画风快捷包：${settings.stylePresets.map((s) => s.name).join('、')}（draw 时传 style="画风名" 即可一键叠加）。`);
+    }
     lines.push('提示：以上所有云端与本地档案均可在 companion_draw 中通过 size 参数（如 16:9 / 3:4 / 9:16 / 1920x1080 / 横版 / 竖版）按次覆盖画幅。');
+    lines.push(`提示（本地直写档案如 Krea2/MOSS/Anima/SDXL）：${DIRECT_OUTFIT_GUIDE}`);
     return lines.join('\n');
   }
 
@@ -1065,7 +1137,8 @@ export async function handleImggenTool(
     if (!hit) return `未找到生图档案「${target}」，可先用 action="profiles" 查看清单。`;
     writeImggenSettings(dataDir, { ...settings, activeProfileId: hit.id });
     if (hit.backend === 'comfyui') {
-      return `已切换生图档案为「${hit.name}」（本地 ComfyUI · ${comfyArchLabel(hit.comfyArch)}）。写词要求：${resolveLocalPromptGuide(hit)}（人物与服饰 LoRA 及激活词会自动联动）。`;
+      const outfitTip = resolveLocalPromptMode(hit) === 'direct' ? ` ${DIRECT_OUTFIT_GUIDE}` : '';
+      return `已切换生图档案为「${hit.name}」（本地 ComfyUI · ${comfyArchLabel(hit.comfyArch)}）。写词要求：${resolveLocalPromptGuide(hit)}（人物与服饰 LoRA 及激活词会自动联动）。${outfitTip}`;
     }
     return `已切换生图档案为「${hit.name}」（云端 ${hit.model}）。`;
   }
@@ -1187,6 +1260,7 @@ export async function handleImggenTool(
         pose: cleanStr(args.pose, 32) || undefined,
         shot: cleanStr(args.shot, 32) || undefined,
         light: cleanStr(args.light, 32) || undefined,
+        style: cleanStr(args.style, 48) || undefined,
         size: cleanStr(args.size, 32) || undefined,
         count: typeof args.count === 'number' ? args.count : undefined,
         extraLoras: parseExtraLoras(args.loras),

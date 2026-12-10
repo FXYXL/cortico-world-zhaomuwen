@@ -559,13 +559,13 @@ test('日程×记忆联动：关闭旧模板兜底仍同步自主日程到此刻
   assert.ok(body.includes('情绪留意：最近感受到对方有些「疲惫」'));
 
   // 4. 每晚定时规划：不依赖 agendaEnabled，且重复 tick 绝不重复提醒；投递失败时自动撤回空 pending 占位
-  const tickTime = new Date('2026-12-10T13:35:00.000Z'); // Asia/Shanghai 21:35
+  const tickTime = new Date('2099-06-15T13:35:00.000Z'); // Asia/Shanghai 21:35（远离真实 today 避免撞上当日日程段推进）
   const countBefore = pushedEvents.length;
   await w.life.tick(tickTime);
   assert.equal(pushedEvents.length, countBefore + 1);
-  assert.equal(pushedEvents.at(-1)?.e.meta?.date, '2026-12-11');
+  assert.equal(pushedEvents.at(-1)?.e.meta?.date, '2099-06-16');
   // 同一晚再次 tick 不应重复提醒
-  await w.life.tick(new Date('2026-12-10T13:45:00.000Z'));
+  await w.life.tick(new Date('2099-06-15T13:45:00.000Z'));
   assert.equal(pushedEvents.length, countBefore + 1);
 
   // 模拟投递失败时撤回 pending 占位，下一拍恢复后仍能正常发出
@@ -578,9 +578,9 @@ test('日程×记忆联动：关闭旧模板兜底仍同步自主日程到此刻
     }
     return origPush(e, opts);
   };
-  const failRes = await w.life.requestPlanForDate('2026-12-08', { now: tickTime });
+  const failRes = await w.life.requestPlanForDate('2099-06-12', { now: tickTime });
   assert.equal(failRes.delivered, false);
-  const retryRes = await w.life.requestPlanForDate('2026-12-08', { now: tickTime });
+  const retryRes = await w.life.requestPlanForDate('2099-06-12', { now: tickTime });
   assert.equal(retryRes.delivered, true);
 });
 

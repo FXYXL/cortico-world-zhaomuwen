@@ -396,14 +396,29 @@ test('三层 LoRA 合并过滤与素材库自动联动拼词', (t) => {
   });
   assert.match(appendRes.prompt, /SHOULD_NOT_APPEAR_IN_DIRECT_MODE/);
 
-  // 环境背景状态行自动附带当前本地架构的写词指引
+  // 环境背景状态行自动附带当前本地架构的写词指引；直写模式额外提示衣柜服装按需查 get、非衣柜自由描写
   writeImggenSettings(dir, {
     activeProfileId: 'local-il',
-    profiles: [makeComfyProfile({ id: 'local-il', name: '本地 IL', comfyArch: 'illustrious' })],
+    profiles: [
+      makeComfyProfile({ id: 'local-il', name: '本地 IL', comfyArch: 'illustrious' }),
+      makeComfyProfile({ id: 'local-qwen', name: '本地 Qwen', comfyArch: 'qwen' }),
+    ],
   });
   const envLine = buildImggenEnvLine(dir);
   assert.match(envLine, /Danbooru/);
   assert.match(envLine, /激活词由系统按衣柜自动拼接/);
+  assert.match(envLine, /companion_wardrobe\(action="get"/);
+  assert.match(envLine, /非衣柜服装直接自由描写/);
+
+  writeImggenSettings(dir, {
+    activeProfileId: 'local-qwen',
+    profiles: [
+      makeComfyProfile({ id: 'local-il', name: '本地 IL', comfyArch: 'illustrious' }),
+      makeComfyProfile({ id: 'local-qwen', name: '本地 Qwen', comfyArch: 'qwen' }),
+    ],
+  });
+  const qwenEnvLine = buildImggenEnvLine(dir);
+  assert.doesNotMatch(qwenEnvLine, /非衣柜服装直接自由描写/);
 });
 
 test('单卡 FIFO 异步队列顺序执行与取消', async () => {
@@ -783,4 +798,99 @@ test('重绘工作流防爆显存：Qwen 2.1 多图封顶 768 + Turbo 走 SplitS
   assert.equal(ilRedraw['22'].class_type, 'ImageScale');
   assert.equal(ilRedraw['22'].inputs.width, 832);
   assert.equal(ilRedraw['22'].inputs.height, 1216);
+});
+
+test('画风快捷包：跨架构自动匹配画风 LoRA、微调角色权重，云端平滑降级风格短语', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'cw-style-preset-'));
+  upsertStudioEntry(dir, {
+    category: 'characters',
+    name: '测试角色',
+    loras: {
+      krea2: { file: 'krea2_char.safetensors', strength: 0.9, trigger: 'char_trig' },
+      moss: { file: 'moss_char.safetensors', strength: 0.9, trigger: 'char_trig' },
+    },
+  });
+  writeImggenSettings(dir, {
+    activeProfileId: 'local-krea2',
+    profiles: [
+      makeComfyProfile({ id: 'local-krea2', name: 'Krea2', comfyArch: 'krea2' }),
+      makeComfyProfile({ id: 'local-moss', name: 'MOSS', comfyArch: 'moss' }),
+      {
+        id: 'cloud-1',
+        name: '云端测试',
+        backend: 'cloud',
+        endpoint: 'https://example.com/v1',
+        model: 'test-model',
+        requestStyle: 'openai',
+        refMode: 'auto',
+        size: '1024x1024',
+        maxRefs: 4,
+        timeoutSec: 60,
+        extraBody: '',
+        extraHeaders: '',
+        watermark: false,
+      },
+    ],
+    stylePresets: [
+      {
+        id: 'ink-gold',
+        name: '东方水墨',
+        note: '工笔水墨与金箔重彩',
+        charLoraStrengthOverride: 0.7,
+        promptHint: 'oriental ink and gold foil illustration',
+        loras: {
+          krea2: { file: 'krea2_style_ink.safetensors', strength: 0.9, trigger: 'ink_gold_style' },
+          moss: { file: 'moss_style_ink.safetensors', strength: 1.0, trigger: 'ink_gold_style' },
+        },
+      },
+    ],
+  });
+
+  // 1. Krea2 下自动挂载 krea2 画风 LoRA + 触发词 + 压低角色权重至 0.7
+  const kreaPreview = previewStudioDrawPrompt(dir, {
+    profileId: 'local-krea2',
+    prompt: 'standing under plum blossoms',
+    characters: ['测试角色'],
+    style: '东方水墨',
+  });
+  assert.equal(kreaPreview.backend, 'comfyui');
+  if (kreaPreview.backend === 'comfyui') {
+    assert.equal(kreaPreview.stylePreset, '东方水墨');
+    const charLora = kreaPreview.loras.find((l) => l.file === 'krea2_char.safetensors');
+    const styleLora = kreaPreview.loras.find((l) => l.file === 'krea2_style_ink.safetensors');
+    assert.equal(charLora?.strength, 0.7);
+    assert.equal(styleLora?.strength, 0.9);
+    assert.ok(kreaPreview.triggers.includes('ink_gold_style'));
+    assert.ok(kreaPreview.loraNotes.some((n) => n.includes('微调为 0.7')));
+  }
+
+  // 2. 切到 MOSS 自动改挂 moss 画风 LoRA
+  const mossPreview = previewStudioDrawPrompt(dir, {
+    profileId: 'local-moss',
+    prompt: 'standing under plum blossoms',
+    characters: ['测试角色'],
+    style: 'ink-gold',
+  });
+  assert.equal(mossPreview.backend, 'comfyui');
+  if (mossPreview.backend === 'comfyui') {
+    assert.ok(mossPreview.loras.some((l) => l.file === 'moss_style_ink.safetensors' && l.strength === 1));
+    assert.ok(mossPreview.loras.some((l) => l.file === 'moss_char.safetensors' && l.strength === 0.7));
+  }
+
+  // 3. 云端模式平滑降级为风格短语
+  const cloudPreview = previewStudioDrawPrompt(dir, {
+    profileId: 'cloud-1',
+    prompt: '在梅花树下微笑',
+    characters: ['测试角色'],
+    style: '东方水墨',
+  });
+  assert.equal(cloudPreview.backend, 'cloud');
+  assert.match(cloudPreview.prompt, /东方水墨/);
+  assert.match(cloudPreview.prompt, /oriental ink and gold foil illustration/);
+
+  // 4. 环境行与 keywords 工具清单均可见画风包
+  assert.match(buildImggenEnvLine(dir), /可用画风包：东方水墨/);
+  const kwText = await handleImggenTool(dir, { action: 'keywords' });
+  assert.equal(typeof kwText, 'string');
+  assert.match(String(kwText), /东方水墨/);
 });

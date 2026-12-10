@@ -82,7 +82,14 @@ export function NowView({
   const nextSeg = lifeNow?.nextSegment ?? null;
   const nextAgenda = (d.agenda || []).find((item) => item.time > d.now.time);
   const recentMind = collapseMindEvents(d.mind || []).slice(-6).reverse();
-  const latestJournal = d.journal?.[0] ?? null;
+  const latestJournal = (d.journal ?? []).reduce<(typeof d.journal)[number] | null>((latest, cur) => {
+    if (!latest) return cur;
+    const lt = Date.parse(latest.ts);
+    const ct = Date.parse(cur.ts);
+    if (!Number.isFinite(lt)) return cur;
+    if (!Number.isFinite(ct)) return latest;
+    return ct >= lt ? cur : latest;
+  }, null);
   const nearMilestones = (d.upcomingMilestones ?? []).filter((m) => m.daysLeft <= 3);
 
   return (
@@ -243,6 +250,7 @@ export function NowView({
               ) : (
                 <RoomSceneSvg
                   theme={rp.theme}
+                  layoutPreset={rp.layoutPreset}
                   phase={rp.phase}
                   weatherKind={rp.weatherKind}
                   lampOn={rp.lampOn}
@@ -468,7 +476,16 @@ export function NowView({
               style={{ marginTop: 4, cursor: 'pointer' }}
               onClick={() => navigate('journal')}
             >
-              <span className="cw-callout-label">最近一则手记 · {latestJournal.kind}</span>
+              <span className="cw-callout-label">
+                最近一则手记 · {latestJournal.kind}
+                {(() => {
+                  const dt = latestJournal.ts ? new Date(latestJournal.ts) : null;
+                  if (!dt || !Number.isFinite(dt.getTime())) return '';
+                  const m = String(dt.getMonth() + 1).padStart(2, '0');
+                  const day = String(dt.getDate()).padStart(2, '0');
+                  return ` · ${dt.getFullYear()}-${m}-${day}`;
+                })()}
+              </span>
               {latestJournal.text}
             </div>
           )}

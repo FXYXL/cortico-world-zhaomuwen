@@ -3,13 +3,16 @@
  * - 实时融合本地时间、天气、24h 日程/roomPose、衣柜穿搭、手记、相册与待办，输出 RoomSnapshot 与 RoomNowPreview；
  * - 提供角色主动工具 companion_room（查看房间、切换角落、留纸条、开关灯、换墙上挂画）与环境简报。
  */
+import { createHash } from 'node:crypto';
 import type { LifePlanItem } from '../life/types.ts';
+import { readMilestones } from '../life/milestones.ts';
 import type { JournalEntry } from '../store.ts';
 import {
   findGalleryRecord,
   readGalleryImageDataUrl,
   readGalleryRecords,
 } from '../studio/imggen-store.ts';
+import type { StudioGalleryRecord } from '../studio/imggen-types.ts';
 import {
   readStudioChibiDataUrl,
   scanStudioLibrary,
@@ -25,16 +28,22 @@ import { readWardrobeState } from '../studio/wardrobe.ts';
 import { localDate, localParts } from '../time.ts';
 import { weatherText, type WeatherSnapshot } from '../weather.ts';
 import {
+  MAIN_ROOM_ID,
   addRoomNote,
+  applySpacePatch,
   defaultRoomSpots,
+  getRoomSpace,
+  listRoomSpaces,
   readBuiltinPresetSpriteDataUrl,
   readRoomAssetDataUrl,
   readRoomState,
   updateRoomState,
 } from './store.ts';
 import type {
+  RoomFrameMode,
   RoomNowPreview,
   RoomSnapshot,
+  RoomSpace,
   RoomSpot,
   RoomSpotConfig,
   RoomState,
@@ -122,7 +131,62 @@ export function resolveWeatherKind(weather: WeatherSnapshot | null | undefined):
   };
 }
 
-/** 将日程项 / roomPose / 活动名称映射为房间角落（含自定义点位与自定义姿态）。 */
+/** 确定性短哈希转非负整数，用于相框「每日一换 / 推门一换」稳定抽选。 */
+function stableHashInt(seed: string): number {
+  const buf = createHash('sha256').update(seed).digest();
+  return buf.readUInt32BE(0);
+}
+
+/** 按房间配置的相框轮播模式选出展示照片（仅从常规照片与纪念卡片封面中挑选，严格隔离贴纸/摆件/底图）。 */
+function resolveFrameRecordForSpace(
+  dataDir: string,
+  space: RoomSpace,
+  dateStr: string,
+  shuffleSeed?: string,
+): { mode: RoomFrameMode; record: StudioGalleryRecord | null } {
+  const mode: RoomFrameMode = space.frameMode ?? (space.frameGalleryId ? 'pinned' : 'latest');
+  const gallery = readGalleryRecords(dataDir);
+  const regularPhotos = gallery.filter((r) => !r.category || r.category === 'photo');
+  const milestoneCoverIds = new Set<string>();
+  for (const card of readMilestones(dataDir)) {
+    if (card.coverGalleryId) milestoneCoverIds.add(card.coverGalleryId);
+  }
+  // 候选池：所有常规照片 + 被纪念卡片设为封面的照片（去重）
+  const pool: StudioGalleryRecord[] = [];
+  const seen = new Set<string>();
+  for (const r of regularPhotos) {
+    if (seen.has(r.id)) continue;
+    seen.add(r.id);
+    pool.push(r);
+  }
+  for (const cid of milestoneCoverIds) {
+    if (seen.has(cid)) continue;
+    const hit = gallery.find((r) => r.id === cid);
+    if (hit) {
+      seen.add(hit.id);
+      pool.push(hit);
+    }
+  }
+  const latestPhoto = pool[0] ?? gallery[0] ?? null;
+
+  if (mode === 'pinned') {
+    const pinned = space.frameGalleryId ? findGalleryRecord(dataDir, space.frameGalleryId) : null;
+    return { mode, record: pinned ?? latestPhoto };
+  }
+  if (mode === 'latest' || pool.length <= 1) {
+    return { mode, record: latestPhoto };
+  }
+  if (mode === 'daily_shuffle') {
+    const idx = stableHashInt(`${dateStr}:${space.id}`) % pool.length;
+    return { mode, record: pool[idx] ?? latestPhoto };
+  }
+  // visit_shuffle：每次推门或点击换一幅按 shuffleSeed 轮换
+  const seed = shuffleSeed || `${dateStr}:${Date.now()}:${Math.random()}`;
+  const idx = stableHashInt(`${seed}:${space.id}`) % pool.length;
+  return { mode, record: pool[idx] ?? latestPhoto };
+}
+
+/** 将日程项 / roomPose / 活动名称跨全部房间映射为目标房间与角落（含自定义房间、自定义点位与自定义姿态）。 */
 export function inferRoomPresence(input: {
   state: RoomState;
   sleeping: boolean;
@@ -135,18 +199,23 @@ export function inferRoomPresence(input: {
 }): RoomSnapshot['presence'] {
   const nowMs = input.nowMs ?? Date.now();
   const ch = input.state.character;
-  const spots = resolveSpotsList(input.state);
+  const spaces = listRoomSpaces(input.state);
+  const mainSpace = spaces[0];
+  const mainSpots = mainSpace.spots.length > 0 ? mainSpace.spots : defaultRoomSpots();
   const seg = input.currentSegment ?? null;
   const activity = seg?.activity || input.activity || '发呆';
   const location = seg?.location || input.location || '房间里';
 
   const makePresence = (
+    space: RoomSpace,
     spotCfg: RoomSpotConfig,
     pose: StudioChibiPose,
     statusText: string,
     source: 'manual' | 'schedule' | 'state',
     awayNote?: string,
   ): RoomSnapshot['presence'] => ({
+    roomId: spotCfg.isAway ? MAIN_ROOM_ID : space.id,
+    roomName: spotCfg.isAway ? mainSpace.name : space.name,
     spot: spotCfg.id,
     spotLabel: spotCfg.label,
     isAway: Boolean(spotCfg.isAway),
@@ -161,17 +230,20 @@ export function inferRoomPresence(input: {
     source,
   });
 
-  // 若存在主人或角色主动切换的房间位置，优先展示（即使正值休息时段也尊重手动停留/预览，点「自动跟随日程」即恢复）
+  // 1. 若存在主人或角色主动切换的房间位置，优先展示（支持跨房间手动停留）
   if (
     ch.manualSpot
     && ch.manualSetAt
     && nowMs - ch.manualSetAt < MANUAL_SPOT_TTL_MS
   ) {
-    const spotCfg = findSpotConfig(spots, ch.manualSpot);
+    const targetSpace = getRoomSpace(input.state, ch.manualRoomId);
+    const targetSpots = targetSpace.spots.length > 0 ? targetSpace.spots : mainSpots;
+    const spotCfg = findSpotConfig(targetSpots, ch.manualSpot);
     const pose: StudioChibiPose = ch.manualPose || spotCfg.defaultPose || 'idle';
     const isAway = Boolean(spotCfg.isAway);
-    const statusText = ch.manualStatus || (isAway ? '出门散心去啦' : `在${spotCfg.label}`);
+    const statusText = ch.manualStatus || (isAway ? '出门散心去啦' : `在${targetSpace.name} · ${spotCfg.label}`);
     return makePresence(
+      targetSpace,
       spotCfg,
       pose,
       statusText,
@@ -180,14 +252,14 @@ export function inferRoomPresence(input: {
     );
   }
 
-  // 根据日程 roomPose、分类与关键词自然推演
+  // 2. 根据日程 roomPose、分类与关键词跨房间自然推演
   const poseHint = `${seg?.roomPose || ''} ${seg?.category || ''} ${activity} ${location}`.toLowerCase();
   // 剔除「睡衣/睡裙/睡前/睡醒」等并非在睡觉的词，防止把「洗澡，换上睡衣」误判为睡觉
   const sleepCheckHint = poseHint.replace(/睡衣|睡裙|睡袍|睡裤|睡袋|睡帽|睡前|刚睡醒|睡醒/g, '');
   const matchedCustomPose = pickCustomPoseForHint(poseHint, input.customPoses, input.availablePoseIds);
   const src: 'schedule' | 'state' = seg ? 'schedule' : 'state';
 
-  const bed = findSpotConfig(spots, 'bed');
+  const bed = findSpotConfig(mainSpots, 'bed');
   if (
     input.sleeping
     || seg?.category === 'sleep'
@@ -195,6 +267,7 @@ export function inferRoomPresence(input: {
     || matchKeywords(sleepCheckHint, bed.keywords)
   ) {
     return makePresence(
+      mainSpace,
       bed,
       matchedCustomPose || bed.defaultPose || 'sleep',
       activity ? `正在${activity}` : `在${bed.label}安稳休息`,
@@ -202,9 +275,9 @@ export function inferRoomPresence(input: {
     );
   }
 
-  // 自定义外出点位或内置外出规则
-  const awayCustom = spots.find((s) => !s.builtin && s.isAway && matchKeywords(poseHint, s.keywords));
-  const awayBuiltin = findSpotConfig(spots, 'away');
+  // 3. 外出态统一归主房间展示空房 + 外出纸条
+  const awayCustom = mainSpots.find((s) => !s.builtin && s.isAway && matchKeywords(poseHint, s.keywords));
+  const awayBuiltin = findSpotConfig(mainSpots, 'away');
   if (
     awayCustom
     || seg?.category === 'outing'
@@ -214,6 +287,7 @@ export function inferRoomPresence(input: {
   ) {
     const targetAway = awayCustom ?? awayBuiltin;
     return makePresence(
+      mainSpace,
       targetAway,
       matchedCustomPose || targetAway.defaultPose || 'wave',
       `出门中：${activity}`,
@@ -222,11 +296,26 @@ export function inferRoomPresence(input: {
     );
   }
 
-  // 用户自定义室内点位关键词优先匹配
-  for (const s of spots) {
+  // 4. 跨房间自定义点位关键词精准匹配（先扫描用户自建房间的点位，再扫描主房自定义点位）
+  for (const space of spaces.slice(1)) {
+    for (const s of space.spots) {
+      if (s.isAway) continue;
+      if (matchKeywords(poseHint, s.keywords) || (s.label.length >= 2 && poseHint.includes(s.label.toLowerCase()))) {
+        return makePresence(
+          space,
+          s,
+          matchedCustomPose || s.defaultPose || 'idle',
+          `在${space.name} · ${s.label} · ${activity}`,
+          src,
+        );
+      }
+    }
+  }
+  for (const s of mainSpots) {
     if (s.builtin || s.isAway) continue;
     if (matchKeywords(poseHint, s.keywords) || poseHint.includes(s.label.toLowerCase())) {
       return makePresence(
+        mainSpace,
         s,
         matchedCustomPose || s.defaultPose || 'idle',
         `在${s.label} · ${activity}`,
@@ -235,13 +324,30 @@ export function inferRoomPresence(input: {
     }
   }
 
-  const desk = findSpotConfig(spots, 'desk');
+  // 5. 房间级名称与关键词跨房匹配（如日程写了“在客厅喝茶”或“去露台吹风”）
+  for (const space of spaces.slice(1)) {
+    const hitRoom = poseHint.includes(space.name.toLowerCase()) || matchKeywords(poseHint, space.keywords);
+    if (!hitRoom) continue;
+    const indoorSpots = space.spots.filter((s) => !s.isAway);
+    const chosenSpot = indoorSpots.find((s) => matchKeywords(poseHint, s.keywords)) ?? indoorSpots[0] ?? mainSpots[0];
+    return makePresence(
+      space,
+      chosenSpot,
+      matchedCustomPose || chosenSpot.defaultPose || 'idle',
+      `在${space.name} · ${chosenSpot.label} · ${activity}`,
+      src,
+    );
+  }
+
+  // 6. 主房内置默认点位（desk / window / sofa）兜底
+  const desk = findSpotConfig(mainSpots, 'desk');
   if (
     seg?.category === 'work'
     || matchKeywords(poseHint, desk.keywords)
     || /desk|study|coding|writing|reading|work|画|写|手记|看书|学习|折腾|工作|整理|电脑/.test(poseHint)
   ) {
     return makePresence(
+      mainSpace,
       desk,
       matchedCustomPose || desk.defaultPose || 'sit',
       `在${desk.label} · ${activity}`,
@@ -249,12 +355,13 @@ export function inferRoomPresence(input: {
     );
   }
 
-  const win = findSpotConfig(spots, 'window');
+  const win = findSpotConfig(mainSpots, 'window');
   if (
     matchKeywords(poseHint, win.keywords)
     || /window|窗|发呆|看雨|看云|看雪|吹风|发愣|looking_outside/.test(poseHint)
   ) {
     return makePresence(
+      mainSpace,
       win,
       matchedCustomPose || win.defaultPose || 'idle',
       `在${win.label} · ${activity}`,
@@ -262,10 +369,11 @@ export function inferRoomPresence(input: {
     );
   }
 
-  const sofa = findSpotConfig(spots, 'sofa');
+  const sofa = findSpotConfig(mainSpots, 'sofa');
   const sofaPose: StudioChibiPose = matchedCustomPose
     || (/坐|喝|吃|看剧|听歌|游戏|追番|放松/.test(poseHint) ? 'sit' : (sofa.defaultPose || 'idle'));
   return makePresence(
+    mainSpace,
     sofa,
     sofaPose,
     `在${sofa.label} · ${activity}`,
@@ -285,6 +393,10 @@ export interface RoomContextInput {
   journal: JournalEntry[];
   openTodosCount: number;
   openPromisesCount: number;
+  /** 可选：前端当前正在参观/装修的房间 ID（缺省自动展示角色当前所在房间）。 */
+  viewingRoomId?: string;
+  /** 可选：当相框模式为 visit_shuffle 时的随机轮播种子。 */
+  frameShuffleSeed?: string;
 }
 
 function resolveActiveLibraryContext(
@@ -397,39 +509,47 @@ export function buildRoomSnapshot(input: RoomContextInput): RoomSnapshot {
     availablePoseIds,
   });
 
-  const lampOn = state.lampMode === 'on'
+  const occupiedRoomId = presence.roomId || MAIN_ROOM_ID;
+  const spaces = listRoomSpaces(state);
+  const viewingRoom = input.viewingRoomId
+    ? (spaces.find((s) => s.id === input.viewingRoomId) ?? getRoomSpace(state, occupiedRoomId))
+    : getRoomSpace(state, occupiedRoomId);
+
+  const lampOn = viewingRoom.lampMode === 'on'
     ? true
-    : state.lampMode === 'off'
+    : viewingRoom.lampMode === 'off'
       ? false
-      : !presence.isAway && (phase === 'night' || phase === 'dusk' || w.kind === 'rain');
+      : !(presence.isAway && viewingRoom.id === occupiedRoomId) && (phase === 'night' || phase === 'dusk' || w.kind === 'rain');
 
   const sprite = resolveCharacterSprite(input.dataDir, state, presence.pose, targetChar);
 
-  // 自定义底图（夜间优先 nightAsset，其次 dayAsset）
+  // 当前查看房间的自定义底图（夜间优先 nightAsset，其次 dayAsset）
   let backgroundDataUrl: string | undefined;
-  if (state.background.mode === 'custom') {
-    const asset = (phase === 'night' && state.background.nightAsset)
-      ? state.background.nightAsset
-      : (state.background.dayAsset || state.background.nightAsset);
+  if (viewingRoom.background.mode === 'custom') {
+    const asset = (phase === 'night' && viewingRoom.background.nightAsset)
+      ? viewingRoom.background.nightAsset
+      : (viewingRoom.background.dayAsset || viewingRoom.background.nightAsset);
     if (asset) {
       backgroundDataUrl = readRoomAssetDataUrl(input.dataDir, asset) ?? undefined;
     }
   }
 
-  // 墙上相框照片（优先手动指定，否则取最新常规工坊出图，避免把绿幕 Q 版贴纸或摆件素材自动挂上墙）
-  const gallery = readGalleryRecords(input.dataDir);
-  const latestPhoto = gallery.find((r) => !r.category || r.category === 'photo') ?? gallery[0] ?? null;
-  const frameRec = (state.frameGalleryId ? findGalleryRecord(input.dataDir, state.frameGalleryId) : null)
-    ?? latestPhoto;
+  // 当前查看房间的墙上相框照片（支持固定 / 最新 / 每日一换 / 推门一换 4 种模式）
+  const { mode: frameMode, record: frameRec } = resolveFrameRecordForSpace(
+    input.dataDir,
+    viewingRoom,
+    parts.date,
+    input.frameShuffleSeed,
+  );
   let frameDataUrl: string | undefined;
   if (frameRec) {
     const img = readGalleryImageDataUrl(input.dataDir, frameRec.id);
     if (img.ok) frameDataUrl = img.dataUrl;
   }
 
-  // 预加载自定义物件贴纸 dataUrl
+  // 预加载当前查看房间的自定义物件贴纸 dataUrl
   const customAssetDataUrls: Record<string, string> = {};
-  for (const obj of state.objects) {
+  for (const obj of viewingRoom.objects) {
     if (!obj.visible || !obj.image) continue;
     if (obj.image.kind === 'room_asset' && !customAssetDataUrls[obj.image.ref]) {
       const url = readRoomAssetDataUrl(input.dataDir, obj.image.ref);
@@ -441,9 +561,24 @@ export function buildRoomSnapshot(input: RoomContextInput): RoomSnapshot {
   }
 
   const latestJournal = input.journal[input.journal.length - 1] ?? null;
+  const roomsSummary = spaces.map((sp) => ({
+    id: sp.id,
+    name: sp.name,
+    ...(sp.builtin ? { builtin: true } : {}),
+    layoutPreset: sp.layoutPreset,
+    keywords: sp.keywords,
+    theme: sp.theme,
+    isOccupied: sp.id === occupiedRoomId,
+    spotCount: sp.spots.length,
+    objectCount: sp.objects.filter((o) => !o.builtinKey).length,
+  }));
 
   return {
     state,
+    viewingRoomId: viewingRoom.id,
+    viewingRoom,
+    occupiedRoomId,
+    roomsSummary,
     env: {
       date: parts.date,
       time: hm,
@@ -459,12 +594,13 @@ export function buildRoomSnapshot(input: RoomContextInput): RoomSnapshot {
     ...(backgroundDataUrl ? { backgroundDataUrl } : {}),
     frame: frameRec
       ? {
+          mode: frameMode,
           galleryId: frameRec.id,
           filename: frameRec.filename,
           prompt: frameRec.prompt,
           dataUrl: frameDataUrl,
         }
-      : {},
+      : { mode: frameMode },
     links: {
       currentOutfit: wardrobe.currentOutfit || '',
       latestJournalText: latestJournal?.text?.slice(0, 80) || '',
@@ -480,12 +616,12 @@ export function buildRoomSnapshot(input: RoomContextInput): RoomSnapshot {
   };
 }
 
-/** 构造精简的「此刻」迷你房间橱窗摘要（随 dashboard 零额外请求返回）。 */
+/** 构造精简的「此刻」迷你房间橱窗摘要（自动追踪角色当前所在房间，随 dashboard 零额外请求返回）。 */
 export function buildRoomNowPreview(input: RoomContextInput): RoomNowPreview {
-  const snap = buildRoomSnapshot(input);
+  const snap = buildRoomSnapshot({ ...input, viewingRoomId: undefined });
   const latestNote = snap.state.notes[0];
   const props: NonNullable<RoomNowPreview['props']> = [];
-  for (const obj of snap.state.objects) {
+  for (const obj of snap.viewingRoom.objects) {
     if (!obj.visible || !obj.image) continue;
     if (obj.image.kind === 'builtin') {
       props.push({
@@ -526,7 +662,10 @@ export function buildRoomNowPreview(input: RoomContextInput): RoomNowPreview {
     }
   }
   return {
-    theme: snap.state.theme,
+    roomId: snap.viewingRoom.id,
+    roomName: snap.viewingRoom.name,
+    layoutPreset: snap.viewingRoom.layoutPreset,
+    theme: snap.viewingRoom.theme,
     phase: snap.env.phase,
     weatherKind: snap.env.weatherKind,
     weatherText: snap.env.weatherText,
@@ -552,14 +691,28 @@ export function buildRoomNowPreview(input: RoomContextInput): RoomNowPreview {
 /** 给环境提示词注入的一行精简房间状态背景。 */
 export function buildRoomEnvLine(dataDir: string): string {
   const state = readRoomState(dataDir);
-  const spots = resolveSpotsList(state);
+  const spaces = listRoomSpaces(state);
+  const mainSpots = resolveSpotsList(state);
   const ownerNote = state.notes.find((n) => n.by === 'owner');
   const notePart = ownerNote ? `；桌上主人留了纸条：「${ownerNote.text.slice(0, 48)}」` : '';
-  const manualSpotCfg = state.character.manualSpot ? spots.find((s) => s.id === state.character.manualSpot) : undefined;
-  const spotPart = manualSpotCfg ? `，最近停在${manualSpotCfg.label}` : '';
-  const customSpotNames = spots.filter((s) => !s.builtin).map((s) => s.label);
-  const customPart = customSpotNames.length > 0 ? `；房间自定义角落：${customSpotNames.join('、')}` : '';
-  return `内置 2D 小房间已启用（companion_room 可换角落/姿态、开关暖灯、留纸条或换墙上挂画${spotPart}${customPart}${notePart}）。`;
+  const manualSpace = state.character.manualRoomId ? getRoomSpace(state, state.character.manualRoomId) : spaces[0];
+  const manualSpotCfg = state.character.manualSpot
+    ? manualSpace.spots.find((s) => s.id === state.character.manualSpot)
+    : undefined;
+  const spotPart = manualSpotCfg
+    ? `，最近停在${spaces.length > 1 ? `${manualSpace.name}·` : ''}${manualSpotCfg.label}`
+    : '';
+  const roomsPart = spaces.length > 1 ? `；家里房间：${spaces.map((s) => s.name).join('、')}` : '';
+  const customSpotNames = mainSpots.filter((s) => !s.builtin).map((s) => s.label);
+  const customPart = customSpotNames.length > 0 ? `；主房自定义角落：${customSpotNames.join('、')}` : '';
+  return `内置 2D 小房间已启用（companion_room 可查房间/换房间角落与姿态、开关暖灯、留纸条或换墙上挂画${spotPart}${roomsPart}${customPart}${notePart}）。`;
+}
+
+function findRoomSpaceByQuery(spaces: RoomSpace[], raw: string): RoomSpace | undefined {
+  const q = raw.trim().toLowerCase();
+  if (!q) return undefined;
+  return spaces.find((s) => s.id.toLowerCase() === q || s.name.toLowerCase() === q)
+    ?? spaces.find((s) => s.name.toLowerCase().includes(q));
 }
 
 /** 角色工具 companion_room 统一分发处理。 */
@@ -590,36 +743,100 @@ export function handleRoomTool(
       openTodosCount: 0,
       openPromisesCount: 0,
     });
+    const spaces = listRoomSpaces(snap.state);
     const notesText = snap.state.notes.length
       ? snap.state.notes.slice(0, 4).map((n) => `${n.by === 'owner' ? '主人' : '你'}：「${n.text}」`).join('；')
       : '暂无纸条';
     const frameText = snap.frame.filename ? `${snap.frame.filename}（${snap.frame.prompt?.slice(0, 30) || ''}）` : '暂未挂画';
-    const spotsText = resolveSpotsList(snap.state).map((s) => `${s.label}(${s.id})`).join('、');
     const posesText = snap.activeCharacterPoses
       .filter((p) => p.hasSprite || p.builtin)
       .map((p) => `${p.label}(${p.id})`)
       .join('、');
+
+    if (spaces.length === 1) {
+      const spotsText = spaces[0].spots.map((s) => `${s.label}(${s.id})`).join('、');
+      return [
+        `【小房间状态】时间 ${snap.env.time}（${snap.env.phase}），窗外 ${snap.env.weatherText}${snap.env.temp !== undefined ? ` ${snap.env.temp}℃` : ''}，暖灯${snap.env.lampOn ? '开着' : '关着'}。`,
+        `当前位置：${snap.presence.spotLabel}（${snap.presence.statusText}）。`,
+        `可用角落：${spotsText}。`,
+        `可用姿态：${posesText}。`,
+        `墙上相框：${frameText}。`,
+        `桌上便利贴：${notesText}。`,
+      ].join('\n');
+    }
+
+    const roomLines = spaces.map((sp) => {
+      const mark = sp.id === snap.occupiedRoomId ? '（此刻所在）' : '';
+      const spList = sp.spots.map((s) => `${s.label}(${s.id})`).join('、');
+      return `- ${sp.name}(${sp.id})${mark}：${spList}`;
+    });
     return [
-      `【小房间状态】时间 ${snap.env.time}（${snap.env.phase}），窗外 ${snap.env.weatherText}${snap.env.temp !== undefined ? ` ${snap.env.temp}℃` : ''}，暖灯${snap.env.lampOn ? '开着' : '关着'}。`,
-      `当前位置：${snap.presence.spotLabel}（${snap.presence.statusText}）。`,
-      `可用角落：${spotsText}。`,
+      `【小房间状态】时间 ${snap.env.time}（${snap.env.phase}），窗外 ${snap.env.weatherText}${snap.env.temp !== undefined ? ` ${snap.env.temp}℃` : ''}，当前房间暖灯${snap.env.lampOn ? '开着' : '关着'}。`,
+      `当前位置：${snap.presence.roomName} · ${snap.presence.spotLabel}（${snap.presence.statusText}）。`,
+      `家里房间与可用角落（move 时可传 room 与 spot，或只传唯一角落名自动跨房定位）：`,
+      ...roomLines,
       `可用姿态：${posesText}。`,
-      `墙上相框：${frameText}。`,
-      `桌上便利贴：${notesText}。`,
+      `当前房间相框：${frameText}。`,
+      `家庭留言板：${notesText}。`,
     ].join('\n');
   }
 
   if (action === 'move') {
     const state = readRoomState(dataDir);
-    const spots = resolveSpotsList(state);
+    const spaces = listRoomSpaces(state);
+    const rawRoom = String(args.room ?? '').trim();
     const rawSpot = String(args.spot ?? '').trim();
     const rawSpotLower = rawSpot.toLowerCase();
-    const matchedSpot = spots.find(
-      (s) => s.id.toLowerCase() === rawSpotLower || s.label.toLowerCase() === rawSpotLower,
-    );
-    if (!matchedSpot) {
-      const listText = spots.map((s) => `${s.id}（${s.label}）`).join(' / ');
-      return `请指定有效的房间角落 spot：${listText}。`;
+
+    let targetSpace: RoomSpace | undefined;
+    let matchedSpot: RoomSpotConfig | undefined;
+
+    if (rawRoom) {
+      targetSpace = findRoomSpaceByQuery(spaces, rawRoom);
+      if (!targetSpace) {
+        return `未找到房间「${rawRoom}」，家里现有房间：${spaces.map((s) => `${s.name}(${s.id})`).join(' / ')}。`;
+      }
+      if (rawSpot) {
+        matchedSpot = targetSpace.spots.find(
+          (s) => s.id.toLowerCase() === rawSpotLower || s.label.toLowerCase() === rawSpotLower,
+        );
+        if (!matchedSpot) {
+          return `房间「${targetSpace.name}」里没有角落「${rawSpot}」，可选角落：${targetSpace.spots.map((s) => `${s.id}（${s.label}）`).join(' / ')}。`;
+        }
+      } else {
+        matchedSpot = targetSpace.spots.find((s) => !s.isAway) ?? targetSpace.spots[0];
+      }
+    } else {
+      if (!rawSpot) {
+        return `请指定目标角落 spot 或目标房间 room（可先调 action="look" 查看清单）。`;
+      }
+      // 先在当前停留/主房间里找，找不到再跨所有房间自动寻路
+      const curSpace = state.character.manualRoomId ? getRoomSpace(state, state.character.manualRoomId) : spaces[0];
+      const ordered = [curSpace, ...spaces.filter((s) => s.id !== curSpace.id)];
+      for (const sp of ordered) {
+        const hit = sp.spots.find(
+          (s) => s.id.toLowerCase() === rawSpotLower || s.label.toLowerCase() === rawSpotLower,
+        );
+        if (hit) {
+          targetSpace = sp;
+          matchedSpot = hit;
+          break;
+        }
+      }
+      // 若 spot 直接写成了房间名，也体贴地当作切到那个房间
+      if (!matchedSpot) {
+        const roomAsSpot = findRoomSpaceByQuery(spaces, rawSpot);
+        if (roomAsSpot) {
+          targetSpace = roomAsSpot;
+          matchedSpot = roomAsSpot.spots.find((s) => !s.isAway) ?? roomAsSpot.spots[0];
+        }
+      }
+      if (!targetSpace || !matchedSpot) {
+        const allText = spaces
+          .map((sp) => `${sp.name}：${sp.spots.map((s) => `${s.id}（${s.label}）`).join('/')}`)
+          .join('；');
+        return `请指定有效的房间角落 spot（或房间 room）：${allText}。`;
+      }
     }
 
     const wardrobe = readWardrobeState(dataDir);
@@ -633,46 +850,71 @@ export function handleRoomTool(
       : undefined;
     const pose: StudioChibiPose = matchedPose || matchedSpot.defaultPose || 'idle';
     const note = typeof args.note === 'string' ? args.note.trim().slice(0, 80) : '';
+    const finalRoomId = matchedSpot.isAway ? MAIN_ROOM_ID : targetSpace.id;
+
     updateRoomState(dataDir, (prev) => ({
       ...prev,
       character: {
         ...prev.character,
-        manualSpot: matchedSpot.id,
+        manualRoomId: finalRoomId === MAIN_ROOM_ID ? undefined : finalRoomId,
+        manualSpot: matchedSpot!.id,
         manualPose: pose,
         manualStatus: note || undefined,
         manualSetAt: Date.now(),
       },
     }));
-    return `已同步房间状态：移动到「${matchedSpot.label}」${note ? `（${note}）` : ''}。`;
+    const roomPrefix = spaces.length > 1 && !matchedSpot.isAway ? `${targetSpace.name} · ` : '';
+    return `已同步房间状态：移动到「${roomPrefix}${matchedSpot.label}」${note ? `（${note}）` : ''}。`;
   }
 
   if (action === 'note') {
     const text = typeof args.note === 'string' && args.note.trim()
       ? args.note.trim()
       : (typeof args.text === 'string' ? args.text.trim() : '');
-    if (!text) return '请通过 note 参数写一句想留在房间桌上的小纸条内容。';
+    if (!text) return '请通过 note 参数写一句想留在家庭留言板上的小纸条内容。';
     const { note } = addRoomNote(dataDir, { by: 'companion', text });
-    return `已在房间书桌上留下一张小纸条：「${note.text}」。`;
+    return `已在房间留言板上留下一张小纸条：「${note.text}」。`;
   }
 
   if (action === 'lamp') {
     const raw = String(args.lamp ?? args.mode ?? 'toggle').trim().toLowerCase();
-    const state = updateRoomState(dataDir, (prev) => {
-      const nextMode = raw === 'on' ? 'on' : raw === 'off' ? 'off' : raw === 'auto' ? 'auto' : (prev.lampMode === 'on' ? 'off' : 'on');
-      return { ...prev, lampMode: nextMode };
-    });
-    return `已调整房间暖灯模式为：${state.lampMode === 'on' ? '常亮' : state.lampMode === 'off' ? '关闭' : '随天色自动'}。`;
+    const rawRoom = String(args.room ?? '').trim();
+    const prevState = readRoomState(dataDir);
+    const spaces = listRoomSpaces(prevState);
+    const targetSpace = (rawRoom ? findRoomSpaceByQuery(spaces, rawRoom) : undefined)
+      ?? getRoomSpace(prevState, prevState.character.manualRoomId);
+    let nextMode: 'on' | 'off' | 'auto' = 'auto';
+    updateRoomState(dataDir, (prev) =>
+      applySpacePatch(prev, targetSpace.id, (sp) => {
+        nextMode = raw === 'on' ? 'on' : raw === 'off' ? 'off' : raw === 'auto' ? 'auto' : (sp.lampMode === 'on' ? 'off' : 'on');
+        return { ...sp, lampMode: nextMode };
+      }),
+    );
+    const roomLabel = spaces.length > 1 ? `「${targetSpace.name}」` : '房间';
+    return `已调整${roomLabel}暖灯模式为：${nextMode === 'on' ? '常亮' : nextMode === 'off' ? '关闭' : '随天色自动'}。`;
   }
 
   if (action === 'frame') {
     const file = typeof args.file === 'string' ? args.file.trim() : '';
+    const rawRoom = String(args.room ?? '').trim();
+    const prevState = readRoomState(dataDir);
+    const spaces = listRoomSpaces(prevState);
+    const targetSpace = (rawRoom ? findRoomSpaceByQuery(spaces, rawRoom) : undefined)
+      ?? getRoomSpace(prevState, prevState.character.manualRoomId);
     const allGallery = readGalleryRecords(dataDir);
     const hit = file
       ? findGalleryRecord(dataDir, file)
       : (allGallery.find((r) => !r.category || r.category === 'photo') ?? allGallery[0]);
     if (!hit) return '相册里还没有找到可以挂进相框的照片。';
-    updateRoomState(dataDir, (prev) => ({ ...prev, frameGalleryId: hit.id }));
-    return `已把照片 ${hit.filename} 挂进小房间墙上的相框啦。`;
+    updateRoomState(dataDir, (prev) =>
+      applySpacePatch(prev, targetSpace.id, (sp) => ({
+        ...sp,
+        frameGalleryId: hit.id,
+        frameMode: 'pinned',
+      })),
+    );
+    const roomLabel = spaces.length > 1 ? `「${targetSpace.name}」` : '小房间';
+    return `已把照片 ${hit.filename} 挂进${roomLabel}墙上的相框啦。`;
   }
 
   return '未知 action，支持 look / move / note / lamp / frame。';

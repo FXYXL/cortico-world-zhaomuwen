@@ -493,9 +493,9 @@ export const TOOL_SPECS: ToolSpec[] = [
     parameters: obj(
       {
         action: { type: 'string', enum: ['draw', 'redraw', 'queue', 'cancel', 'loras', 'keywords', 'list', 'resend', 'profiles', 'use_profile'] },
-        prompt: { type: 'string', description: 'draw / redraw 时的画面描述（请遵循当前生图档案的写词风格指引：例如 SDXL/Anima 写英文 tag、Krea2/MOSS/Qwen 写完整自然语言；人物/服饰 LoRA 与激活词系统会自动注入，无需手写）' },
+        prompt: { type: 'string', description: 'draw / redraw 时的画面描述（请遵循当前生图档案的写词风格指引：例如 SDXL/Anima 写英文 tag、Krea2/MOSS/Qwen 写完整自然语言；人物/服饰 LoRA 与激活词系统会自动注入，无需手写。在无参考图的本地直写档案如 Krea2/MOSS/Anima/SDXL 下：想画衣柜里的某套服装，可先调 companion_wardrobe(action="get") 查阅详细外观描述再融入 prompt；想画衣柜之外的临时服装直接自由描写即可）' },
         characters: { type: 'array', items: { type: 'string' }, description: '素材库人物正名或别名（本地模式下自动联动对应人物 LoRA）' },
-        outfits: { type: 'array', items: { type: 'string' }, description: '服饰正名；留空时自动沿用衣柜此刻穿着或情境推荐' },
+        outfits: { type: 'array', items: { type: 'string' }, description: '服饰正名；留空时自动沿用衣柜此刻穿着或情境推荐（云端与 Qwen 会自动附带参考图/外观描述；本地直写档案仅自动联动服饰 LoRA，需还原衣柜服装细节可先查 companion_wardrobe(action="get")，非衣柜服装直接在 prompt 自由描写）' },
         scene: { type: 'string', description: '素材库场景正名' },
         props: { type: 'array', items: { type: 'string' }, description: '素材库道具正名' },
         situation: { type: 'string', description: '情境关键词（如 在家休息/外出游玩/睡前）' },
@@ -503,6 +503,7 @@ export const TOOL_SPECS: ToolSpec[] = [
         pose: { type: 'string', description: '动作关键词（如 托腮/回头看/比耶）' },
         shot: { type: 'string', description: '镜头关键词（如 自拍/半身/全身）' },
         light: { type: 'string', description: '光线关键词（留空则沿用情境默认光线）' },
+        style: { type: 'string', description: '可选画风快捷包名称或 ID（按当前档案架构自动联动画风 LoRA、激活词与推荐角色权重；可用 action=keywords 查看清单）' },
         size: { type: 'string', description: '可选尺寸/画幅覆盖（云端与本地档案均支持）：想画横版/竖版/方图时务必显式传此参数，如 16:9、3:4、9:16、1:1、1920x1080、横版、竖版，不要只在 prompt 里写；系统会自动适配目标服务商合法尺寸' },
         count: { type: 'integer', minimum: 1, maximum: 4, description: '生成张数，默认 1' },
         profile: { type: 'string', description: '指定或切换生图档案 ID 或名称（支持云端与本地 ComfyUI）' },
@@ -526,14 +527,15 @@ export const TOOL_SPECS: ToolSpec[] = [
   {
     name: 'companion_room',
     description:
-      '内置 2D 温馨小房间联动工具：action=look 查看房间此刻天色、暖灯、可用角落与姿态清单、墙上挂画与主人留的小纸条；'
-      + 'action=move 移动到房间某个角落（内置 desk/bed/sofa/window/away 或自定义角落名称/ID）并附一句状态；'
-      + 'action=note 在房间书桌上留一张小纸条给主人看；'
-      + 'action=lamp 开关暖灯或恢复自动（on/off/auto/toggle）；'
-      + 'action=frame 把相册里的某张照片挂进墙上相框。',
+      '内置 2D 温馨小房间联动工具（支持多房间）：action=look 查看家里房间列表、此刻天色、暖灯、可用角落与姿态清单、墙上挂画与主人留的小纸条；'
+      + 'action=move 移动到某个房间的指定角落（支持传 room 与 spot，或只传唯一角落名自动跨房寻路）并附一句状态；'
+      + 'action=note 在家庭留言板上留一张小纸条给主人看；'
+      + 'action=lamp 开关暖灯或恢复自动（on/off/auto/toggle，可选指定 room）；'
+      + 'action=frame 把相册里的某张照片挂进墙上相框（可选指定 room）。',
     parameters: obj(
       {
         action: { type: 'string', enum: ['look', 'move', 'note', 'lamp', 'frame'] },
+        room: { type: 'string', description: '可选目标房间 ID 或中文名（多房间时可指定，如 书房 / 客厅；留空自动匹配当前或跨房唯一角落）' },
         spot: { type: 'string', description: 'move 时的目标房间角落 ID 或中文名（内置 desk/bed/sofa/window/away，也支持用户自定义角落，可先用 action=look 查看清单）' },
         pose: { type: 'string', description: 'move 时可选 Q 版姿态 ID 或中文名（内置 idle/sit/sleep/wave 及人物卡自定义姿态）' },
         note: { type: 'string', description: 'move 时的简短状态，或 note 时的桌上小纸条内容' },

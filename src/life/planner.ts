@@ -165,15 +165,21 @@ const BUILTIN_SLOT_SPECS: Record<
   },
   room: {
     flagKey: 'room',
-    prepareTools: [],
+    prepareTools: [
+      {
+        toolName: 'companion_room',
+        purpose: '规划日程前可按需查看家里有哪些房间、角落与可用姿态（不必每次强查）',
+        argsHint: 'action="look"',
+      },
+    ],
     executeTools: [
       {
         toolName: 'companion_room',
-        purpose: '查看或同步 2D 小房间状态（移动角落、切换姿势、留纸条、开关暖灯、把刚画的图挂进墙上相框）',
-        argsHint: 'action="move", spot="desk|bed|sofa|window|away|自定义角落", pose="idle|sit|sleep|reading|自定义姿态", note="简短状态"',
+        purpose: '查看或同步 2D 小房间状态（切换房间与角落、切换姿势、留纸条、开关暖灯、把刚画的图挂进墙上相框）',
+        argsHint: 'action="move", room="可选房间名", spot="desk|bed|sofa|window|away|自定义角落", pose="idle|sit|sleep|自定义姿态", note="简短状态"',
       },
     ],
-    defaultNote: '切换活动角落或姿势、画完新图想挂墙上、或想在房间书桌留小纸条时调用 companion_room，不必每次对话都重复调。',
+    defaultNote: '切换活动房间/角落或姿势、画完新图想挂墙上、或想在家庭留言板留小纸条时调用 companion_room，不必每次对话都重复调。',
   },
 };
 
