@@ -345,9 +345,11 @@ export function ComfyProfileEditor({
       comfyPositivePrefix: meta.positivePrefix,
       comfyNegative: meta.negative,
       comfyUseRefs: meta.useRefs,
+      comfyAllowRedraw: nextArch !== 'custom',
       comfyPromptMode: meta.promptMode,
       comfyPromptGuide: meta.promptGuide,
       maxRefs: meta.useRefs ? 4 : 0,
+      timeoutSec: Math.max(profile.timeoutSec || 0, nextArch === 'krea2' || nextArch === 'moss' ? 600 : 360),
       ...autoModels,
     });
   };
@@ -579,9 +581,9 @@ export function ComfyProfileEditor({
             type="number"
             className="cw-input"
             min={30}
-            max={900}
+            max={1200}
             value={profile.timeoutSec || 300}
-            onChange={(e) => onPatch({ timeoutSec: Math.max(30, Math.min(900, Number(e.target.value) || 300)) })}
+            onChange={(e) => onPatch({ timeoutSec: Math.max(30, Math.min(1200, Number(e.target.value) || 300)) })}
           />
         </label>
       </div>
@@ -635,29 +637,41 @@ export function ComfyProfileEditor({
         </label>
       </div>
 
-      <div style={{ display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
-        <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 12.5, cursor: 'pointer' }}>
-          <input
-            type="checkbox"
-            checked={profile.comfyUseRefs ?? archMeta.useRefs}
-            onChange={(e) => onPatch({ comfyUseRefs: e.target.checked, maxRefs: e.target.checked ? Math.max(1, profile.maxRefs || 4) : 0 })}
-          />
-          <span>传入素材库参考图（Qwen-Image 2.1 原生多图参考，或带 LoadImage 槽位的自定义工作流）</span>
-        </label>
-        {(profile.comfyUseRefs ?? archMeta.useRefs) && (
-          <label style={{ display: 'inline-flex', alignItems: 'center', gap: 4, fontSize: 12 }}>
-            <span style={{ color: 'var(--cw-ink-3)' }}>最多张数：</span>
+      <div className="cw-stack-sm" style={{ gap: 8 }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
+          <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 12.5, cursor: 'pointer' }}>
             <input
-              type="number"
-              className="cw-input"
-              style={{ width: 64 }}
-              min={1}
-              max={10}
-              value={profile.maxRefs || 4}
-              onChange={(e) => onPatch({ maxRefs: Math.max(1, Math.min(10, Number(e.target.value) || 4)) })}
+              type="checkbox"
+              checked={profile.comfyAllowRedraw ?? (arch !== 'custom')}
+              onChange={(e) => onPatch({ comfyAllowRedraw: e.target.checked })}
             />
+            <span>允许图生图重绘（底图 + Denoise 降噪改画；五大内置架构均支持，取消勾选则试画中隐藏重绘区）</span>
           </label>
-        )}
+        </div>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
+          <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 12.5, cursor: 'pointer' }}>
+            <input
+              type="checkbox"
+              checked={profile.comfyUseRefs ?? archMeta.useRefs}
+              onChange={(e) => onPatch({ comfyUseRefs: e.target.checked, maxRefs: e.target.checked ? Math.max(1, profile.maxRefs || 4) : 0 })}
+            />
+            <span>传入参考图（仅 Qwen-Image 2.1 原生多图参考，或带 LoadImage 槽位的自定义工作流适用）</span>
+          </label>
+          {(profile.comfyUseRefs ?? archMeta.useRefs) && (
+            <label style={{ display: 'inline-flex', alignItems: 'center', gap: 4, fontSize: 12 }}>
+              <span style={{ color: 'var(--cw-ink-3)' }}>最多张数：</span>
+              <input
+                type="number"
+                className="cw-input"
+                style={{ width: 64 }}
+                min={1}
+                max={10}
+                value={profile.maxRefs || 4}
+                onChange={(e) => onPatch({ maxRefs: Math.max(1, Math.min(10, Number(e.target.value) || 4)) })}
+              />
+            </label>
+          )}
+        </div>
       </div>
 
       {/* 档案常驻画风/辅助 LoRA */}

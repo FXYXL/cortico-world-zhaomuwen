@@ -195,7 +195,7 @@ function normalizeProfile(raw: unknown, idx: number): StudioProfile | null {
     refMode,
     size: cleanStr(o.size, 32) || '1024x1024',
     maxRefs: Math.max(0, Math.min(12, Math.round(Number(o.maxRefs ?? 6)))),
-    timeoutSec: Math.max(15, Math.min(900, Math.round(Number(o.timeoutSec ?? (backend === 'comfyui' ? 300 : 120))))),
+    timeoutSec: Math.max(15, Math.min(1200, Math.round(Number(o.timeoutSec ?? (backend === 'comfyui' ? 300 : 120))))),
     extraBody: cleanMultiline(o.extraBody, 4000),
     extraHeaders: cleanMultiline(o.extraHeaders, 2000),
     ...(cleanStr(o.apiKeyEnv, 64).replace(/[^A-Za-z0-9_]/g, '')
@@ -217,6 +217,7 @@ function normalizeProfile(raw: unknown, idx: number): StudioProfile | null {
     ...(cleanMultiline(o.comfyPositivePrefix, 600) ? { comfyPositivePrefix: cleanMultiline(o.comfyPositivePrefix, 600) } : {}),
     ...(cleanMultiline(o.comfyNegative, 800) ? { comfyNegative: cleanMultiline(o.comfyNegative, 800) } : {}),
     ...(typeof o.comfyUseRefs === 'boolean' ? { comfyUseRefs: o.comfyUseRefs } : {}),
+    ...(typeof o.comfyAllowRedraw === 'boolean' ? { comfyAllowRedraw: o.comfyAllowRedraw } : {}),
     ...(o.comfyPromptMode === 'direct' || o.comfyPromptMode === 'append_desc'
       ? { comfyPromptMode: o.comfyPromptMode }
       : {}),

@@ -143,8 +143,10 @@ export interface StudioProfile {
   comfyPositivePrefix?: string;
   /** 可选：档案默认负面提示词。 */
   comfyNegative?: string;
-  /** 是否允许向本地工作流传入素材库参考图（Qwen-Image 2.1 或带 LoadImage 槽位的自定义工作流有效）。 */
+  /** 是否允许向本地工作流传入素材库/附加参考图（Qwen-Image 2.1 或带 LoadImage 槽位的自定义工作流有效）。 */
   comfyUseRefs?: boolean;
+  /** 是否允许该本地档案作为图生图重绘引擎（五大内置架构默认支持，用户可按需勾选或关闭）。 */
+  comfyAllowRedraw?: boolean;
   /** 本地提示词组装方式：direct=仅自动补 LoRA 激活词与前缀、正文全由角色/用户自由直写；append_desc=自动附带素材库人物/服饰外观描述。 */
   comfyPromptMode?: ComfyPromptMode;
   /** 可选：给对话角色看的当前档案写词风格指引（留空按架构自动提供默认指引）。 */

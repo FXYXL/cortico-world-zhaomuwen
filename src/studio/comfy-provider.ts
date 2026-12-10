@@ -481,7 +481,7 @@ export async function generateComfyImages(input: ComfyGenerateInput): Promise<Co
   const seed = typeof input.seed === 'number' && Number.isFinite(input.seed) && input.seed >= 0
     ? Math.floor(input.seed)
     : Math.floor(Math.random() * 1e15);
-  const timeoutMs = Math.max(60_000, Math.min(900_000, (profile.timeoutSec || 300) * 1000));
+  const timeoutMs = Math.max(60_000, Math.min(1_200_000, (profile.timeoutSec || 300) * 1000));
   const notes: string[] = [];
 
   onProgress?.('正在检查本地 ComfyUI 服务…');

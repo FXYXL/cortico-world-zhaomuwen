@@ -21,7 +21,7 @@ function example(): ContextInput {
     memory: { rules: [], recent: ['之前的事', '另一件事'] } };
 }
 
-test('时间跨五分钟、精力小幅波动、措辞和最近记忆顺序变化都不重推', async () => {
+test('时间跨五分钟、日程切段、精力小幅波动、措辞和最近记忆顺序变化都不重推', async () => {
   const input = example();
   const messages: string[] = [];
   const sink = new SnapshotPusher({ push: async text => messages.push(text), withdraw: async () => false });
@@ -35,19 +35,21 @@ test('时间跨五分钟、精力小幅波动、措辞和最近记忆顺序变�
   input.memory!.conversationStats = '今天有 3 条对话（12:01–12:05）';
   await push();
   assert.equal(messages.length, 1);
+  // 跨入下一日程段不再单独触发 2000 字大上下文重推（改由生活引擎时段提醒负责）
   input.now = new Date('2026-12-01T12:12:00+08:00');
+  await push();
+  assert.equal(messages.length, 1);
+  input.memory!.recent[0] = '修正后的记忆';
+  await push();
+  assert.equal(messages.length, 1);
+  // 下次因规矩更新等真正稳定状态变化推送时，正文自动携带最新日程、精力与近期对话
+  input.memory!.rules.push('新的约定');
   await push();
   assert.equal(messages.length, 2);
   assert.match(messages[1], /今日：.*拼模型.*现在/);
   assert.match(messages[1], /精力 87/);
   assert.match(messages[1], /今天有 3 条对话/);
-  input.memory!.recent[0] = '修正后的记忆';
-  await push();
-  assert.equal(messages.length, 2);
-  input.memory!.rules.push('新的约定');
-  await push();
-  assert.equal(messages.length, 3);
-  assert.match(messages[2], /修正后的记忆/);
+  assert.match(messages[1], /修正后的记忆/);
 });
 
 test('世界实测：连续记事和切换输入来源后，桌宠随下次状态刷新，规则立即同步', async t => {

@@ -4,6 +4,7 @@
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  AlertTriangle,
   Camera,
   Cloud,
   Cpu,
@@ -14,6 +15,7 @@ import {
   Palette,
   Plus,
   RefreshCw,
+  RotateCcw,
   Search,
   Send,
   Sliders,
@@ -37,6 +39,7 @@ import type {
   StudioLibraryCategory,
   StudioLoraCatalog,
   StudioPresets,
+  StudioProfile,
   StudioStylePreset,
 } from '../../api/types';
 import {
@@ -129,8 +132,10 @@ export function ImggenView({ ctx, petDisplayName, initialSubTab }: ModuleRuntime
   const [redrawDenoise, setRedrawDenoise] = useState<number>(0.55);
   const redrawFileRef = useRef<HTMLInputElement | null>(null);
 
-  /** 试画工坊：从相册额外勾选的多图参考列表（最多 3 张） */
+  /** 试画工坊：附加参考图（支持从相册挑选与本地上传，合计最多 3 张） */
   const [extraRefGalleryIds, setExtraRefGalleryIds] = useState<string[]>([]);
+  const [extraRefUploads, setExtraRefUploads] = useState<Array<{ id: string; name: string; dataUrl: string }>>([]);
+  const extraRefFileRef = useRef<HTMLInputElement | null>(null);
   const [refPickerOpen, setRefPickerOpen] = useState<boolean>(false);
 
   /** 历史相册：按用途分类筛选、搜索与分页状态 */
@@ -288,6 +293,58 @@ export function ImggenView({ ctx, petDisplayName, initialSubTab }: ModuleRuntime
 
   const isLocalProfile = activeProfile?.backend === 'comfyui';
 
+  const profileSupportsRedraw = useCallback(
+    (p: StudioProfile | null | undefined): boolean => {
+      if (!p || p.backend !== 'comfyui') return false;
+      if (typeof p.comfyAllowRedraw === 'boolean') return p.comfyAllowRedraw;
+      const arch = String(p.comfyArch || '').trim().toLowerCase();
+      if (arch && arch !== 'custom') return true;
+      if (p.comfyWorkflow && data?.comfyWorkflows?.length) {
+        const wf = data.comfyWorkflows.find((w) => w.id === p.comfyWorkflow);
+        if (wf) return wf.summary.hasImageInput;
+      }
+      return false;
+    },
+    [data?.comfyWorkflows],
+  );
+
+  const profileSupportsRefs = useCallback(
+    (p: StudioProfile | null | undefined): boolean => {
+      if (!p) return false;
+      if (p.backend === 'cloud') {
+        return p.refMode !== 'none' && (p.maxRefs ?? 6) > 0;
+      }
+      if (typeof p.comfyUseRefs === 'boolean') return p.comfyUseRefs;
+      const arch = String(p.comfyArch || '').trim().toLowerCase();
+      if (arch === 'qwen') return true;
+      if (arch === 'custom' && p.comfyWorkflow && data?.comfyWorkflows?.length) {
+        const wf = data.comfyWorkflows.find((w) => w.id === p.comfyWorkflow);
+        if (wf) return wf.summary.hasImageInput;
+      }
+      return false;
+    },
+    [data?.comfyWorkflows],
+  );
+
+  const activeSupportsRedraw = profileSupportsRedraw(activeProfile);
+  const activeSupportsRefs = profileSupportsRefs(activeProfile);
+  const hasRedrawImage = Boolean(redrawSourceFile || redrawUploadDataUrl);
+  const totalExtraRefs = extraRefGalleryIds.length + extraRefUploads.length;
+
+  /** 按优先级寻找首个支持重绘的本地档案（优先 Qwen-Image 2.1）。 */
+  const preferredRedrawProfile = useMemo(() => {
+    const list = (data?.settings.profiles ?? []).filter((p) => profileSupportsRedraw(p));
+    return list.find((p) => String(p.comfyArch || '').toLowerCase() === 'qwen') ?? list[0] ?? null;
+  }, [data?.settings.profiles, profileSupportsRedraw]);
+
+  /** 按优先级寻找首个支持参考图传入的档案（优先 Qwen-Image 2.1，其次云端）。 */
+  const preferredRefProfile = useMemo(() => {
+    const list = (data?.settings.profiles ?? []).filter((p) => profileSupportsRefs(p));
+    return list.find((p) => p.backend === 'comfyui' && String(p.comfyArch || '').toLowerCase() === 'qwen')
+      ?? list[0]
+      ?? null;
+  }, [data?.settings.profiles, profileSupportsRefs]);
+
   const handleProbeComfy = useCallback(
     async (url?: string): Promise<ComfyProbeResult | null> => {
       setComfyProbing(true);
@@ -416,17 +473,42 @@ export function ImggenView({ ctx, petDisplayName, initialSubTab }: ModuleRuntime
         : `（已同步原图尺寸 ${rec.width}×${rec.height}）`;
     }
     if (!prompt.trim()) setPrompt(rec.prompt);
-    if (data && activeProfile?.backend !== 'comfyui') {
-      const firstLocal = data.settings.profiles.find((p) => p.backend === 'comfyui');
-      if (firstLocal) {
-        setProfileId(firstLocal.id);
-        showToast(`已载入底图 ${rec.filename}${sizeHint}，并自动切换到本地档案「${firstLocal.name}」`);
+    if (!activeSupportsRedraw) {
+      if (preferredRedrawProfile) {
+        setProfileId(preferredRedrawProfile.id);
+        showToast(`已载入底图 ${rec.filename}${sizeHint}，并自动切换到可重绘档案「${preferredRedrawProfile.name}」`);
       } else {
-        showToast(`已载入底图 ${rec.filename}${sizeHint}；请先在「模型档案」新建一个本地 ComfyUI 档案用于重绘`);
+        showToast(`已载入底图 ${rec.filename}${sizeHint}；当前没有开启「允许图生图重绘」的本地档案，请先在「模型档案」中勾选`);
       }
     } else {
       showToast(`已载入重绘底图 ${rec.filename}${sizeHint}，调整重绘幅度和描述即可生成`);
     }
+    setTab('draw');
+  };
+
+  /** 从历史相册一键复用原图参数（档案、提示词、尺寸、画风、人物/服饰/场景，不带重绘底图）。 */
+  const handleReuseGalleryParams = (rec: StudioGalleryRecord) => {
+    if (rec.profileId && data?.settings.profiles.some((p) => p.id === rec.profileId)) {
+      setProfileId(rec.profileId);
+    }
+    if (rec.prompt) setPrompt(rec.prompt);
+    if (rec.width && rec.height) {
+      setSize(`${rec.width}x${rec.height}`);
+    }
+    if (Array.isArray(rec.characters)) setSelectedChars(rec.characters);
+    if (Array.isArray(rec.outfits)) setSelectedOutfits(rec.outfits);
+    setSelectedScene(rec.scene || '');
+    if (Array.isArray(rec.props)) setSelectedProps(rec.props);
+    if (rec.stylePreset && data?.settings.stylePresets?.length) {
+      const sp = data.settings.stylePresets.find((s) => s.name === rec.stylePreset || s.id === rec.stylePreset);
+      setSelectedStyleId(sp?.id ?? '');
+    } else {
+      setSelectedStyleId('');
+    }
+    setRedrawSourceFile('');
+    setRedrawSourcePreview('');
+    setRedrawUploadDataUrl('');
+    showToast(`已复用「${rec.filename}」的档案、提示词与画风参数，改几句就能再抽一张`);
     setTab('draw');
   };
 
@@ -454,9 +536,10 @@ export function ImggenView({ ctx, petDisplayName, initialSubTab }: ModuleRuntime
       ...(isLocalProfile && localNegative.trim() ? { negative: localNegative.trim() } : {}),
       ...(isLocalProfile && parsedSeed !== undefined && Number.isFinite(parsedSeed) ? { seed: Math.floor(parsedSeed) } : {}),
       ...(isLocalProfile && extraLorasText.trim() ? { extraLoras: extraLorasText.trim() } : {}),
-      ...(isLocalProfile && redrawSourceFile ? { sourceFile: redrawSourceFile, denoise: redrawDenoise } : {}),
-      ...(isLocalProfile && redrawUploadDataUrl ? { initImageDataUrl: redrawUploadDataUrl, denoise: redrawDenoise } : {}),
-      ...(extraRefGalleryIds.length > 0 ? { extraRefGalleryIds } : {}),
+      ...(activeSupportsRedraw && redrawSourceFile ? { sourceFile: redrawSourceFile, denoise: redrawDenoise } : {}),
+      ...(activeSupportsRedraw && redrawUploadDataUrl ? { initImageDataUrl: redrawUploadDataUrl, denoise: redrawDenoise } : {}),
+      ...(activeSupportsRefs && extraRefGalleryIds.length > 0 ? { extraRefGalleryIds } : {}),
+      ...(activeSupportsRefs && extraRefUploads.length > 0 ? { extraRefDataUrls: extraRefUploads.map((u) => u.dataUrl) } : {}),
       sendQq: sendQqAfterDraw,
       caption: qqCaption.trim() || undefined,
     };
@@ -578,13 +661,42 @@ export function ImggenView({ ctx, petDisplayName, initialSubTab }: ModuleRuntime
       if (prev.includes(rec.id)) {
         return prev.filter((id) => id !== rec.id);
       }
-      if (prev.length >= 3) {
-        showToast('最多可附加 3 张相册参考图，请先移除一张');
+      if (prev.length + extraRefUploads.length >= 3) {
+        showToast('附加参考图最多 3 张（含本地上传），请先移除一张');
         return prev;
       }
       showToast(`已将 ${rec.filename} 加入试画参考图`);
       return [...prev, rec.id];
     });
+  };
+
+  const handleUploadExtraRefs = (files: FileList | null) => {
+    if (!files || files.length === 0) return;
+    const remain = Math.max(0, 3 - extraRefGalleryIds.length - extraRefUploads.length);
+    if (remain <= 0) {
+      showToast('附加参考图已达 3 张上限，请先移除再上传');
+      return;
+    }
+    const picked = Array.from(files).slice(0, remain);
+    for (const file of picked) {
+      if (file.size > 8 * 1024 * 1024) {
+        showToast(`「${file.name}」超过 8MB，已跳过`);
+        continue;
+      }
+      const reader = new FileReader();
+      reader.onload = () => {
+        if (typeof reader.result !== 'string') return;
+        const dataUrl = reader.result;
+        setExtraRefUploads((prev) => {
+          if (extraRefGalleryIds.length + prev.length >= 3) return prev;
+          return [
+            ...prev,
+            { id: `up-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`, name: file.name || '本地参考图', dataUrl },
+          ];
+        });
+      };
+      reader.readAsDataURL(file);
+    }
   };
 
   const openCollectModal = (rec: StudioGalleryRecord) => {
@@ -980,8 +1092,8 @@ export function ImggenView({ ctx, petDisplayName, initialSubTab }: ModuleRuntime
                 )}
               </div>
 
-              {/* 从历史相册附加多张参考图（独占整行，避免挤在场景栏右侧） */}
-              {data.gallery.length > 0 && (
+              {/* 附加参考图（支持相册选图 + 上传本地图；仅当前档案支持参考图传入时显示，否则若已有选图则提示） */}
+              {(activeSupportsRefs || totalExtraRefs > 0) && (
                 <div
                   className="cw-stack-sm"
                   style={{
@@ -990,36 +1102,99 @@ export function ImggenView({ ctx, petDisplayName, initialSubTab }: ModuleRuntime
                     borderTop: '1px dashed var(--cw-border)',
                   }}
                 >
-                    <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-                      <span style={{ fontSize: 12, color: 'var(--cw-ink-3)' }}>
-                        附加相册参考图（已选 {extraRefGalleryIds.length}/3，可用于 Qwen 多图参考或云端融合）：
-                      </span>
-                      <button
-                        type="button"
-                        className="cw-btn is-ghost is-sm"
-                        onClick={() => setRefPickerOpen(true)}
-                      >
-                        <Plus size={12} /> 从分类相册选图
-                      </button>
-                      {extraRefGalleryIds.length > 0 && (
+                  <input
+                    ref={extraRefFileRef}
+                    type="file"
+                    accept="image/*"
+                    multiple
+                    style={{ display: 'none' }}
+                    onChange={(e) => {
+                      handleUploadExtraRefs(e.target.files);
+                      e.target.value = '';
+                    }}
+                  />
+                  {activeSupportsRefs ? (
+                    <>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                        <span style={{ fontSize: 12, color: 'var(--cw-ink-3)' }}>
+                          附加参考图（已选 {totalExtraRefs}/3，支持云端多图融合与本地 Qwen 2.1 参考）：
+                        </span>
+                        {data.gallery.length > 0 && (
+                          <button
+                            type="button"
+                            className="cw-btn is-ghost is-sm"
+                            disabled={totalExtraRefs >= 3}
+                            onClick={() => setRefPickerOpen(true)}
+                          >
+                            <Plus size={12} /> 从分类相册选图
+                          </button>
+                        )}
                         <button
                           type="button"
                           className="cw-btn is-ghost is-sm"
-                          onClick={() => setExtraRefGalleryIds([])}
+                          disabled={totalExtraRefs >= 3}
+                          onClick={() => extraRefFileRef.current?.click()}
                         >
-                          <X size={12} /> 清空参考
+                          <Upload size={12} /> 上传本地参考图
                         </button>
-                      )}
-                    </div>
+                        {totalExtraRefs > 0 && (
+                          <button
+                            type="button"
+                            className="cw-btn is-ghost is-sm"
+                            onClick={() => {
+                              setExtraRefGalleryIds([]);
+                              setExtraRefUploads([]);
+                            }}
+                          >
+                            <X size={12} /> 清空参考
+                          </button>
+                        )}
+                      </div>
 
-                    {extraRefGalleryIds.length > 0 && (
-                      <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-                        {extraRefGalleryIds.map((id) => {
-                          const rec = data.gallery.find((g) => g.id === id);
-                          const thumb = galleryImages[id];
-                          return (
+                      {totalExtraRefs > 0 && (
+                        <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+                          {extraRefGalleryIds.map((id) => {
+                            const rec = data.gallery.find((g) => g.id === id);
+                            const thumb = galleryImages[id];
+                            return (
+                              <div
+                                key={id}
+                                style={{
+                                  display: 'inline-flex',
+                                  alignItems: 'center',
+                                  gap: 6,
+                                  padding: '3px 8px 3px 4px',
+                                  borderRadius: 999,
+                                  border: '1px solid var(--cw-accent)',
+                                  background: 'var(--cw-surface)',
+                                  fontSize: 11.5,
+                                }}
+                              >
+                                {thumb ? (
+                                  <img
+                                    src={thumb}
+                                    alt={rec?.filename || id}
+                                    style={{ width: 22, height: 22, borderRadius: '50%', objectFit: 'cover' }}
+                                  />
+                                ) : (
+                                  <ImageIcon size={14} />
+                                )}
+                                <span>{rec?.filename || id}</span>
+                                <button
+                                  type="button"
+                                  className="cw-link-btn"
+                                  title="移除此参考图"
+                                  onClick={() => setExtraRefGalleryIds((prev) => prev.filter((x) => x !== id))}
+                                  style={{ display: 'inline-flex', alignItems: 'center' }}
+                                >
+                                  <X size={12} />
+                                </button>
+                              </div>
+                            );
+                          })}
+                          {extraRefUploads.map((up) => (
                             <div
-                              key={id}
+                              key={up.id}
                               style={{
                                 display: 'inline-flex',
                                 alignItems: 'center',
@@ -1031,30 +1206,69 @@ export function ImggenView({ ctx, petDisplayName, initialSubTab }: ModuleRuntime
                                 fontSize: 11.5,
                               }}
                             >
-                              {thumb ? (
-                                <img
-                                  src={thumb}
-                                  alt={rec?.filename || id}
-                                  style={{ width: 22, height: 22, borderRadius: '50%', objectFit: 'cover' }}
-                                />
-                              ) : (
-                                <ImageIcon size={14} />
-                              )}
-                              <span>{rec?.filename || id}</span>
+                              <img
+                                src={up.dataUrl}
+                                alt={up.name}
+                                style={{ width: 22, height: 22, borderRadius: '50%', objectFit: 'cover' }}
+                              />
+                              <span>本地 · {up.name}</span>
                               <button
                                 type="button"
                                 className="cw-link-btn"
-                                title="移除此参考图"
-                                onClick={() => setExtraRefGalleryIds((prev) => prev.filter((x) => x !== id))}
+                                title="移除此本地参考图"
+                                onClick={() => setExtraRefUploads((prev) => prev.filter((x) => x.id !== up.id))}
                                 style={{ display: 'inline-flex', alignItems: 'center' }}
                               >
                                 <X size={12} />
                               </button>
                             </div>
-                          );
-                        })}
+                          ))}
+                        </div>
+                      )}
+                    </>
+                  ) : (
+                    <div
+                      style={{
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'space-between',
+                        gap: 8,
+                        flexWrap: 'wrap',
+                        padding: '7px 10px',
+                        borderRadius: 'var(--cw-radius-sm)',
+                        background: 'rgba(217, 119, 6, 0.10)',
+                        border: '1px solid rgba(217, 119, 6, 0.35)',
+                        fontSize: 12,
+                        color: 'var(--cw-ink)',
+                      }}
+                    >
+                      <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                        <AlertTriangle size={13} style={{ color: '#b45309', flexShrink: 0 }} />
+                        当前档案「{activeProfile?.name}」未开启参考图传入，本次生成将忽略已选的 {totalExtraRefs} 张附加参考图。
+                      </span>
+                      <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                        {preferredRefProfile && (
+                          <button
+                            type="button"
+                            className="cw-btn is-sm"
+                            onClick={() => setProfileId(preferredRefProfile.id)}
+                          >
+                            切回「{preferredRefProfile.name}」
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          className="cw-btn is-ghost is-sm"
+                          onClick={() => {
+                            setExtraRefGalleryIds([]);
+                            setExtraRefUploads([]);
+                          }}
+                        >
+                          <X size={12} /> 清空参考图
+                        </button>
                       </div>
-                    )}
+                    </div>
+                  )}
                 </div>
               )}
             </div>
@@ -1227,83 +1441,133 @@ export function ImggenView({ ctx, petDisplayName, initialSubTab }: ModuleRuntime
                   </div>
                 </label>
 
-                {/* 图生图重绘底图 */}
-                <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap', paddingTop: 4, borderTop: '1px dashed var(--cw-border)' }}>
-                  <input
-                    ref={redrawFileRef}
-                    type="file"
-                    accept="image/*"
-                    style={{ display: 'none' }}
-                    onChange={(e) => {
-                      const f = e.target.files?.[0];
-                      e.target.value = '';
-                      if (!f) return;
-                      const reader = new FileReader();
-                      reader.onload = () => {
-                        if (typeof reader.result === 'string') {
-                          const dataUrl = reader.result;
-                          setRedrawUploadDataUrl(dataUrl);
-                          setRedrawSourcePreview(dataUrl);
-                          setRedrawSourceFile('');
-                          const probeImg = new Image();
-                          probeImg.onload = () => {
-                            if (probeImg.naturalWidth > 0 && probeImg.naturalHeight > 0) {
-                              const fitted = fitLocalRedrawSize(probeImg.naturalWidth, probeImg.naturalHeight);
-                              setSize(fitted.size);
-                            }
-                          };
-                          probeImg.src = dataUrl;
-                        }
-                      };
-                      reader.readAsDataURL(f);
-                    }}
-                  />
-                  <span style={{ fontSize: 12, color: 'var(--cw-ink-2)', fontWeight: 600 }}>图生图重绘底图（可选）：</span>
-                  {redrawSourceFile || redrawUploadDataUrl ? (
-                    <>
-                      {redrawSourcePreview && (
-                        <img
-                          src={redrawSourcePreview}
-                          alt="重绘底图"
-                          style={{ width: 34, height: 34, objectFit: 'cover', borderRadius: 4, border: '1px solid var(--cw-border)' }}
-                        />
-                      )}
-                      <span className="cw-pill tone-accent">{redrawSourceFile || '已上传本地底图'}</span>
-                      <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 12 }}>
-                        <span>重绘幅度 Denoise：{redrawDenoise.toFixed(2)}</span>
-                        <input
-                          type="range"
-                          min={0.1}
-                          max={0.95}
-                          step={0.05}
-                          value={redrawDenoise}
-                          onChange={(e) => setRedrawDenoise(Number(e.target.value))}
-                        />
-                      </label>
-                      <button
-                        type="button"
-                        className="cw-btn is-ghost is-sm"
-                        onClick={() => {
-                          setRedrawSourceFile('');
-                          setRedrawSourcePreview('');
-                          setRedrawUploadDataUrl('');
-                        }}
-                      >
-                        <X size={12} /> 清除底图
-                      </button>
-                    </>
-                  ) : (
-                    <>
-                      <button
-                        type="button"
-                        className="cw-btn is-ghost is-sm"
-                        onClick={() => redrawFileRef.current?.click()}
-                      >
-                        <Upload size={12} /> 上传底图重绘
-                      </button>
-                      <span className="cw-time">也可在「历史相册」里对任意照片点「本地重绘」一键带入</span>
-                    </>
+                {/* 图生图重绘底图（仅当前本地档案勾选了可重绘时显示；若已有底图却切到不支持重绘的档案，给出明确防呆提醒） */}
+                {activeSupportsRedraw && (
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap', paddingTop: 4, borderTop: '1px dashed var(--cw-border)' }}>
+                    <input
+                      ref={redrawFileRef}
+                      type="file"
+                      accept="image/*"
+                      style={{ display: 'none' }}
+                      onChange={(e) => {
+                        const f = e.target.files?.[0];
+                        e.target.value = '';
+                        if (!f) return;
+                        const reader = new FileReader();
+                        reader.onload = () => {
+                          if (typeof reader.result === 'string') {
+                            const dataUrl = reader.result;
+                            setRedrawUploadDataUrl(dataUrl);
+                            setRedrawSourcePreview(dataUrl);
+                            setRedrawSourceFile('');
+                            const probeImg = new Image();
+                            probeImg.onload = () => {
+                              if (probeImg.naturalWidth > 0 && probeImg.naturalHeight > 0) {
+                                const fitted = fitLocalRedrawSize(probeImg.naturalWidth, probeImg.naturalHeight);
+                                setSize(fitted.size);
+                              }
+                            };
+                            probeImg.src = dataUrl;
+                          }
+                        };
+                        reader.readAsDataURL(f);
+                      }}
+                    />
+                    <span style={{ fontSize: 12, color: 'var(--cw-ink-2)', fontWeight: 600 }}>图生图重绘底图（可选）：</span>
+                    {hasRedrawImage ? (
+                      <>
+                        {redrawSourcePreview && (
+                          <img
+                            src={redrawSourcePreview}
+                            alt="重绘底图"
+                            style={{ width: 34, height: 34, objectFit: 'cover', borderRadius: 4, border: '1px solid var(--cw-border)' }}
+                          />
+                        )}
+                        <span className="cw-pill tone-accent">{redrawSourceFile || '已上传本地底图'}</span>
+                        <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 12 }}>
+                          <span>重绘幅度 Denoise：{redrawDenoise.toFixed(2)}</span>
+                          <input
+                            type="range"
+                            min={0.1}
+                            max={0.95}
+                            step={0.05}
+                            value={redrawDenoise}
+                            onChange={(e) => setRedrawDenoise(Number(e.target.value))}
+                          />
+                        </label>
+                        <button
+                          type="button"
+                          className="cw-btn is-ghost is-sm"
+                          onClick={() => {
+                            setRedrawSourceFile('');
+                            setRedrawSourcePreview('');
+                            setRedrawUploadDataUrl('');
+                          }}
+                        >
+                          <X size={12} /> 清除底图
+                        </button>
+                      </>
+                    ) : (
+                      <>
+                        <button
+                          type="button"
+                          className="cw-btn is-ghost is-sm"
+                          onClick={() => redrawFileRef.current?.click()}
+                        >
+                          <Upload size={12} /> 上传底图重绘
+                        </button>
+                        <span className="cw-time">也可在「历史相册」里对任意照片点「重绘」一键带入</span>
+                      </>
+                    )}
+                  </div>
+                )}
+              </div>
+            )}
+
+            {/* 已载入重绘底图，但当前切换到的档案不支持重绘（未勾选可重绘或切到了云端档案）时的醒目提醒 */}
+            {!activeSupportsRedraw && hasRedrawImage && (
+              <div
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  gap: 8,
+                  flexWrap: 'wrap',
+                  padding: '8px 12px',
+                  borderRadius: 'var(--cw-radius-sm)',
+                  background: 'rgba(217, 119, 6, 0.10)',
+                  border: '1px solid rgba(217, 119, 6, 0.38)',
+                  fontSize: 12,
+                  color: 'var(--cw-ink)',
+                }}
+              >
+                <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                  <AlertTriangle size={14} style={{ color: '#b45309', flexShrink: 0 }} />
+                  {isLocalProfile
+                    ? `当前本地档案「${activeProfile?.name}」未勾选「允许图生图重绘」，本次生成将忽略已载入的重绘底图（${redrawSourceFile || '本地底图'}）。`
+                    : `当前已切换为云端档案「${activeProfile?.name}」（云端请使用上方「附加参考图 + 提示词」），本次生成将忽略本地重绘底图（${redrawSourceFile || '本地底图'}）。`}
+                </span>
+                <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                  {preferredRedrawProfile && (
+                    <button
+                      type="button"
+                      className="cw-btn is-sm"
+                      onClick={() => setProfileId(preferredRedrawProfile.id)}
+                    >
+                      切回「{preferredRedrawProfile.name}」
+                    </button>
                   )}
+                  <button
+                    type="button"
+                    className="cw-btn is-ghost is-sm"
+                    onClick={() => {
+                      setRedrawSourceFile('');
+                      setRedrawSourcePreview('');
+                      setRedrawUploadDataUrl('');
+                    }}
+                  >
+                    <X size={12} /> 清除底图
+                  </button>
                 </div>
               </div>
             )}
@@ -1336,7 +1600,7 @@ export function ImggenView({ ctx, petDisplayName, initialSubTab }: ModuleRuntime
                 <Eye size={13} /> {previewing ? '拼词中…' : '预览拼词（不花钱）'}
               </button>
               <button type="button" className="cw-btn is-primary is-sm" disabled={drawing} onClick={() => void handleDraw()}>
-                <Sparkles size={13} /> {drawing ? (isLocalProfile ? '本地 ComfyUI 生成中…' : '正在云端出图…') : (redrawSourceFile || redrawUploadDataUrl ? '开始本地重绘' : '开始生成')}
+                <Sparkles size={13} /> {drawing ? (isLocalProfile ? '本地 ComfyUI 生成中…' : '正在云端出图…') : (activeSupportsRedraw && hasRedrawImage ? '开始本地重绘' : '开始生成')}
               </button>
             </div>
           </section>
@@ -1564,10 +1828,18 @@ export function ImggenView({ ctx, petDisplayName, initialSubTab }: ModuleRuntime
                             <button
                               type="button"
                               className="cw-btn is-ghost is-sm"
-                              title="用本地 ComfyUI 以此图为底图进行图生图重绘"
+                              title="用支持重绘的本地 ComfyUI 档案以此图为底图进行图生图重绘"
                               onClick={() => handleStartRedrawFromGallery(rec)}
                             >
                               <Wand2 size={11} /> 重绘
+                            </button>
+                            <button
+                              type="button"
+                              className="cw-btn is-ghost is-sm"
+                              title="一键复用这张图的档案、提示词、尺寸与画风包回试画工坊再抽一张"
+                              onClick={() => handleReuseGalleryParams(rec)}
+                            >
+                              <RotateCcw size={11} /> 复用
                             </button>
                             <button
                               type="button"
@@ -1742,6 +2014,17 @@ export function ImggenView({ ctx, petDisplayName, initialSubTab }: ModuleRuntime
                     {lightbox.record.filename} · {lightbox.record.profileName}（{lightbox.record.model}） · 参考图 {lightbox.record.refCount} 张
                   </div>
                   <div style={{ display: 'flex', gap: 6 }}>
+                    <button
+                      type="button"
+                      className="cw-btn is-sm"
+                      onClick={() => {
+                        const target = lightbox.record!;
+                        setLightbox(null);
+                        handleReuseGalleryParams(target);
+                      }}
+                    >
+                      <RotateCcw size={12} /> 复用参数
+                    </button>
                     <button
                       type="button"
                       className="cw-btn is-sm"
@@ -1930,15 +2213,15 @@ export function ImggenView({ ctx, petDisplayName, initialSubTab }: ModuleRuntime
       {refPickerOpen && data && (
         <GalleryPickerModal
           ctx={ctx}
-          title="从相册挑选附加参考图（最多 3 张）"
+          title={`从相册挑选附加参考图（当前还可选 ${Math.max(0, 3 - extraRefUploads.length)} 张）`}
           records={data.gallery}
           mode="multi"
-          maxSelect={3}
+          maxSelect={Math.max(0, 3 - extraRefUploads.length)}
           selectedIds={extraRefGalleryIds}
           defaultCategory="photo"
           onCancel={() => setRefPickerOpen(false)}
           onConfirm={(ids) => {
-            setExtraRefGalleryIds(ids.slice(0, 3));
+            setExtraRefGalleryIds(ids.slice(0, Math.max(0, 3 - extraRefUploads.length)));
             setRefPickerOpen(false);
           }}
         />

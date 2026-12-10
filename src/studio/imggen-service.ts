@@ -383,6 +383,17 @@ export function previewStudioDrawPrompt(
       composed.refs.map((r) => r.path),
       profile.maxRefs ?? 4,
     );
+    const localUploadCount = Math.min(
+      3,
+      Math.max(0, (profile.maxRefs ?? 4) - composed.refs.length - extraGalleryRefs.length),
+      Array.isArray(req.extraRefDataUrls) ? req.extraRefDataUrls.filter(Boolean).length : 0,
+    );
+    const uploadedRefPreview = Array.from({ length: localUploadCount }, (_, i) => ({
+      category: 'upload',
+      entryId: `upload-${i + 1}`,
+      name: `本地上传参考图 #${i + 1}`,
+      note: '临时上传参考图',
+    }));
     return {
       backend: 'comfyui' as const,
       arch: composed.arch,
@@ -397,6 +408,7 @@ export function previewStudioDrawPrompt(
       refs: [
         ...composed.refs.map((r) => ({ category: r.category, entryId: r.entryId, name: r.name, note: r.note })),
         ...extraGalleryRefs.map((g) => ({ category: 'gallery', entryId: g.id, name: g.filename, note: '相册参考图' })),
+        ...uploadedRefPreview,
       ],
       outfitNote: composed.outfitNote,
       missing: [...composed.missing, ...styleMissing],
@@ -430,6 +442,17 @@ export function previewStudioDrawPrompt(
     composed.refs.map((r) => r.path),
     profile?.maxRefs ?? 6,
   );
+  const cloudUploadCount = Math.min(
+    3,
+    Math.max(0, (profile?.maxRefs ?? 6) - composed.refs.length - extraGalleryRefs.length),
+    Array.isArray(req.extraRefDataUrls) ? req.extraRefDataUrls.filter(Boolean).length : 0,
+  );
+  const cloudUploadPreview = Array.from({ length: cloudUploadCount }, (_, i) => ({
+    category: 'upload',
+    entryId: `upload-${i + 1}`,
+    name: `本地上传参考图 #${i + 1}`,
+    note: '临时上传参考图',
+  }));
   return {
     backend: 'cloud' as const,
     prompt: composed.prompt,
@@ -437,6 +460,7 @@ export function previewStudioDrawPrompt(
     refs: [
       ...composed.refs.map((r) => ({ category: r.category, entryId: r.entryId, name: r.name, note: r.note })),
       ...extraGalleryRefs.map((g) => ({ category: 'gallery', entryId: g.id, name: g.filename, note: '相册参考图' })),
+      ...cloudUploadPreview,
     ],
     outfitNote: composed.outfitNote,
     missing: [...composed.missing, ...styleMissing],
@@ -571,24 +595,26 @@ export async function executeStudioDraw(
     });
     if (styleMissing.length) composed.missing.push(...styleMissing);
 
-    // 解析可选图生图底图（相册文件或直接上传的 dataUrl）
+    // 解析可选图生图底图（相册文件或直接上传的 dataUrl；若档案关闭了图生图重绘则自动跳过）
     let initImage: { bytes: Buffer; filename: string } | undefined;
-    if (req.initImageDataUrl) {
-      const parsed = parseDataUrlBytes(req.initImageDataUrl);
-      if (!parsed) {
-        return { ok: false, message: '上传的重绘底图格式无效。', records: [], composedPrompt: composed.prompt, qqNote: '' };
+    if (profile.comfyAllowRedraw !== false) {
+      if (req.initImageDataUrl) {
+        const parsed = parseDataUrlBytes(req.initImageDataUrl);
+        if (!parsed) {
+          return { ok: false, message: '上传的重绘底图格式无效。', records: [], composedPrompt: composed.prompt, qqNote: '' };
+        }
+        initImage = parsed;
+      } else if (req.sourceFile?.trim()) {
+        const hit = findGalleryRecord(dataDir, req.sourceFile.trim());
+        if (!hit) {
+          return { ok: false, message: `未在相册中找到底图「${req.sourceFile.trim()}」。`, records: [], composedPrompt: composed.prompt, qqNote: '' };
+        }
+        const absPath = resolveGalleryImagePath(dataDir, hit);
+        if (!absPath) {
+          return { ok: false, message: `相册图片文件 ${hit.filename} 已不在磁盘上。`, records: [], composedPrompt: composed.prompt, qqNote: '' };
+        }
+        initImage = { bytes: readFileSync(absPath), filename: hit.filename };
       }
-      initImage = parsed;
-    } else if (req.sourceFile?.trim()) {
-      const hit = findGalleryRecord(dataDir, req.sourceFile.trim());
-      if (!hit) {
-        return { ok: false, message: `未在相册中找到底图「${req.sourceFile.trim()}」。`, records: [], composedPrompt: composed.prompt, qqNote: '' };
-      }
-      const absPath = resolveGalleryImagePath(dataDir, hit);
-      if (!absPath) {
-        return { ok: false, message: `相册图片文件 ${hit.filename} 已不在磁盘上。`, records: [], composedPrompt: composed.prompt, qqNote: '' };
-      }
-      initImage = { bytes: readFileSync(absPath), filename: hit.filename };
     }
 
     const extraGalleryRefs = resolveExtraGalleryRefs(

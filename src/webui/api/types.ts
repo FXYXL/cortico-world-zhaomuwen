@@ -915,6 +915,7 @@ export interface StudioProfile {
   comfyPositivePrefix?: string;
   comfyNegative?: string;
   comfyUseRefs?: boolean;
+  comfyAllowRedraw?: boolean;
   comfyPromptMode?: ComfyPromptMode;
   comfyPromptGuide?: string;
   comfyDefaultLoras?: ComfyLoraItem[];

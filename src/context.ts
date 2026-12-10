@@ -84,7 +84,7 @@ export function contextSignature(input: ContextInput): string {
     moodLabel(state.mood),
     state.sleeping,
     Date.parse(state.restUntil) > now.getTime(),
-    agendaText(state.agenda, p),
+    // 日程切段已由生活引擎时段提醒独立告知，不单独触发完整大上下文重推；正文仍随下次状态刷新带上最新今日日程。
     profileText(profile, input.profileKey),
     input.journal.map((entry) => {
       const maxPreview = Math.max(40, Math.min(800, Math.round(Number(input.cfg.lifeJournalContextChars) || 160)));
