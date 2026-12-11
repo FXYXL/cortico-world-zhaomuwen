@@ -945,6 +945,8 @@ export interface StudioImggenSettings {
   profiles: StudioProfile[];
   qq: StudioQqConfig;
   returnBlobToSession: boolean;
+  compressSessionBlob?: boolean;
+  sessionBlobMaxEdge?: number;
   redrawDiscipline: boolean;
   autoWearFromWardrobe: boolean;
   compressRefs: boolean;
@@ -1021,6 +1023,26 @@ export interface MonthBookExportResult {
     photoCount: number;
     embeddedImageCount: number;
   };
+}
+
+export interface StudioSessionBlobsStatus {
+  available: boolean;
+  filePath: string;
+  totalLines: number;
+  blobLines: number;
+  totalBlobs: number;
+  studioBlobs: number;
+  otherBlobs: number;
+  warning: boolean;
+}
+
+export interface StudioSessionBlobsStripResult {
+  ok: boolean;
+  removedBlobs: number;
+  removedLines: number;
+  keptBlobs: number;
+  backupFile: string;
+  status: StudioSessionBlobsStatus;
 }
 
 export interface StudioImggenOverviewPayload {

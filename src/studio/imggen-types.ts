@@ -169,8 +169,12 @@ export interface StudioImggenSettings {
   activeProfileId: string;
   profiles: StudioProfile[];
   qq: StudioQqConfig;
-  /** 工具回执是否把成图直接返给模型审看（默认关闭以省看图 token）。 */
+  /** 工具回执是否把成图直接返给模型审看（默认开启）。 */
   returnBlobToSession: boolean;
+  /** 返回给角色审看前是否先压缩为轻巧 JPEG 预览图（同时通过 archive-only 注册无损原图句柄给 pet_say 发给主人看高清图，默认开启）。 */
+  compressSessionBlob: boolean;
+  /** 返回给角色审看的预览图长边上限像素（默认 960，仅作用于进模型上下文的审看副本）。 */
+  sessionBlobMaxEdge: number;
   /** 云端参考图是否附加防照搬姿势/构图的纪律说明（默认开启）。 */
   redrawDiscipline: boolean;
   /** 未显式指定服饰时，是否优先沿用内置衣柜「此刻正在穿的服饰」（默认开启）。 */

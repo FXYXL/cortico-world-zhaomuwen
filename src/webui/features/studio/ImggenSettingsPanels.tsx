@@ -3,8 +3,9 @@
  * 1. ImggenProfilesTab：云端多协议档案管理、独立密钥保存、主流厂商模板、QQ 发送通道与全局开关；
  * 2. ImggenPresetsTab：情境 / 神态 / 动作 / 镜头 / 光线 关键词词表可视化编辑。
  */
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import {
+  AlertTriangle,
   Check,
   FolderOpen,
   KeyRound,
@@ -28,6 +29,8 @@ import type {
   StudioPresetItem,
   StudioPresets,
   StudioProfile,
+  StudioSessionBlobsStatus,
+  StudioSessionBlobsStripResult,
 } from '../../api/types';
 import { COMFY_VENDOR_TEMPLATES, ComfyProfileEditor } from './ComfyProfileEditor';
 
@@ -760,6 +763,9 @@ export function ImggenDeliveryTab({
   onSaveSettings,
   onSaveOnebotToken,
   onTestQq,
+  onCheckSessionBlobs,
+  onStripSessionBlobs,
+  confirmAction,
 }: {
   petName?: string;
   defaultGalleryDir?: string;
@@ -770,12 +776,67 @@ export function ImggenDeliveryTab({
   onSaveSettings: (next: StudioImggenSettings) => Promise<void>;
   onSaveOnebotToken: (token: string) => Promise<void>;
   onTestQq: () => Promise<{ ok: boolean; detail: string }>;
+  onCheckSessionBlobs?: () => Promise<StudioSessionBlobsStatus>;
+  onStripSessionBlobs?: (keepRecent: number) => Promise<StudioSessionBlobsStripResult>;
+  confirmAction?: (opts: { title: string; body: string; danger?: boolean }) => Promise<boolean>;
 }) {
   const [draft, setDraft] = useState<StudioImggenSettings>(settings);
   const [tokenInput, setTokenInput] = useState<string>('');
   const [testingQq, setTestingQq] = useState<boolean>(false);
   const [qqTestRes, setQqTestRes] = useState<{ ok: boolean; detail: string } | null>(null);
   const [dirty, setDirty] = useState<boolean>(false);
+  const [blobStatus, setBlobStatus] = useState<StudioSessionBlobsStatus | null>(null);
+  const [checkingBlobs, setCheckingBlobs] = useState<boolean>(false);
+  const [strippingBlobs, setStrippingBlobs] = useState<boolean>(false);
+  const [stripNote, setStripNote] = useState<{ ok: boolean; text: string } | null>(null);
+
+  const refreshBlobStatus = useCallback(async () => {
+    if (!onCheckSessionBlobs) return;
+    setCheckingBlobs(true);
+    try {
+      const st = await onCheckSessionBlobs();
+      setBlobStatus(st);
+    } catch {
+      // 读取异常静默跳过
+    } finally {
+      setCheckingBlobs(false);
+    }
+  }, [onCheckSessionBlobs]);
+
+  useEffect(() => {
+    void refreshBlobStatus();
+  }, [refreshBlobStatus]);
+
+  const handleStripBlobs = async (keepRecent: number) => {
+    if (!onStripSessionBlobs || !blobStatus?.available) return;
+    const modeLabel = keepRecent > 0 ? `保留最近 ${keepRecent} 条含图消息，移出更早的图片引用` : '移出当前会话中的全部历史图片引用';
+    const ok = confirmAction
+      ? await confirmAction({
+          title: '移出当前会话历史图片附件引用？',
+          body: `将${modeLabel}。\n\n• 不会删除任何对话文字、记忆、相册或原图文件；\n• 操作前会自动备份原 session-main.jsonl；\n• 清理完成后请重启一次桌宠使其生效。`,
+          danger: keepRecent === 0,
+        })
+      : window.confirm(`确认${modeLabel}吗？清理后请重启一次桌宠生效（原图与记忆均保留）。`);
+    if (!ok) return;
+    setStrippingBlobs(true);
+    setStripNote(null);
+    try {
+      const res = await onStripSessionBlobs(keepRecent);
+      setBlobStatus(res.status);
+      if (res.removedBlobs > 0) {
+        setStripNote({
+          ok: true,
+          text: `已安全移出 ${res.removedBlobs} 张图片附件引用（保留 ${res.keptBlobs} 张），备份文件：${res.backupFile}。请重启一次桌宠让清理后的上下文立即生效！`,
+        });
+      } else {
+        setStripNote({ ok: true, text: '当前没有需要移出的历史图片附件引用。' });
+      }
+    } catch (err) {
+      setStripNote({ ok: false, text: err instanceof Error ? err.message : String(err) });
+    } finally {
+      setStrippingBlobs(false);
+    }
+  };
 
   const handleSaveAll = async () => {
     await onSaveSettings(draft);
@@ -807,6 +868,139 @@ export function ImggenDeliveryTab({
           />
           <span>画完把成图返给{petName}自己审看，并允许她满意后通过 pet_say 发到本地聊天页或重画（推荐开启；会耗少量看图 token）</span>
         </label>
+
+        {draft.returnBlobToSession && (
+          <div
+            className="cw-stack-sm"
+            style={{
+              marginLeft: 20,
+              padding: '8px 10px',
+              borderRadius: 'var(--cw-radius-sm)',
+              background: 'var(--cw-surface-muted)',
+              border: '1px solid var(--cw-border)',
+              gap: 6,
+            }}
+          >
+            <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+              <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 12, cursor: 'pointer' }}>
+                <input
+                  type="checkbox"
+                  checked={draft.compressSessionBlob !== false}
+                  onChange={(e) => {
+                    setDraft((prev) => ({ ...prev, compressSessionBlob: e.target.checked }));
+                    setDirty(true);
+                  }}
+                />
+                <span>进对话上下文前先压缩预览图（强烈推荐；桌宠发给主人看仍自动走无损高清原图）</span>
+              </label>
+              {draft.compressSessionBlob !== false && (
+                <label style={{ display: 'inline-flex', alignItems: 'center', gap: 5, fontSize: 12 }}>
+                  <span style={{ color: 'var(--cw-ink-3)' }}>预览长边：</span>
+                  <select
+                    className="cw-input"
+                    style={{ width: 155 }}
+                    value={String(draft.sessionBlobMaxEdge || 960)}
+                    onChange={(e) => {
+                      setDraft((prev) => ({ ...prev, sessionBlobMaxEdge: Number(e.target.value) || 960 }));
+                      setDirty(true);
+                    }}
+                  >
+                    <option value="768">768px（超轻防卡）</option>
+                    <option value="960">960px（均衡推荐）</option>
+                    <option value="1280">1280px（较清晰）</option>
+                  </select>
+                </label>
+              )}
+            </div>
+            <div style={{ display: 'flex', alignItems: 'flex-start', gap: 6, fontSize: 11.5, color: 'var(--cw-ink-3)' }}>
+              <AlertTriangle size={13} style={{ color: '#b45309', flexShrink: 0, marginTop: 1 }} />
+              <span>
+                本地无损 PNG 单张常达 1~2 MB，长会话累积 20~30 张原图会导致每轮对话请求体暴涨卡死。
+                开启双通道压缩后，进模型上下文审看的仅约 60~100 KB 轻巧图，而桌宠聊天发给主人看、历史相册与发 QQ 均完整保留无损原图。
+              </span>
+            </div>
+          </div>
+        )}
+
+        {/* 当前主会话图片附件引用体检与一键移出上下文 */}
+        {onCheckSessionBlobs && (
+          <div
+            className="cw-stack-sm"
+            style={{
+              padding: '9px 11px',
+              borderRadius: 'var(--cw-radius-sm)',
+              background: blobStatus?.warning ? 'rgba(217, 119, 6, 0.09)' : 'var(--cw-surface-muted)',
+              border: blobStatus?.warning ? '1px solid rgba(217, 119, 6, 0.38)' : '1px solid var(--cw-border)',
+              gap: 6,
+            }}
+          >
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap' }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap', fontSize: 12 }}>
+                <span style={{ fontWeight: 600 }}>当前会话图片附件瘦身：</span>
+                {blobStatus === null ? (
+                  <span className="cw-time">正在扫描主会话附件…</span>
+                ) : !blobStatus.available ? (
+                  <span className="cw-time">未检测到宿主主会话文件（session-main.jsonl）</span>
+                ) : (
+                  <>
+                    <span>
+                      上下文共挂着 <b>{blobStatus.totalBlobs}</b> 张图片引用
+                      {blobStatus.totalBlobs > 0 && (
+                        <span className="cw-time">（工坊生图 {blobStatus.studioBlobs} · 其他来源 {blobStatus.otherBlobs}）</span>
+                      )}
+                    </span>
+                    {blobStatus.warning && (
+                      <span className="cw-pill tone-accent" style={{ fontSize: 11 }}>
+                        偏多，建议清理防卡死
+                      </span>
+                    )}
+                  </>
+                )}
+              </div>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                <button
+                  type="button"
+                  className="cw-btn is-sm is-ghost"
+                  disabled={checkingBlobs || strippingBlobs}
+                  onClick={() => void refreshBlobStatus()}
+                  title="重新扫描当前主会话的图片附件数量"
+                >
+                  <RefreshCw size={12} /> 刷新
+                </button>
+                {blobStatus?.available && onStripSessionBlobs && (
+                  <>
+                    <button
+                      type="button"
+                      className="cw-btn is-sm"
+                      disabled={strippingBlobs || blobStatus.blobLines <= 2}
+                      onClick={() => void handleStripBlobs(2)}
+                      title="仅保留最近 2 条含图消息，把更早的历史图片引用移出上下文请求"
+                    >
+                      保留最近 2 张
+                    </button>
+                    <button
+                      type="button"
+                      className="cw-btn is-sm"
+                      disabled={strippingBlobs || blobStatus.totalBlobs === 0}
+                      onClick={() => void handleStripBlobs(0)}
+                      title="一键将所有历史图片附件引用移出当前会话上下文（保留文字、记忆、相册与原图，重启桌宠生效）"
+                    >
+                      <Trash2 size={12} /> {strippingBlobs ? '处理中…' : '一键移出全部图片引用'}
+                    </button>
+                  </>
+                )}
+              </div>
+            </div>
+            <div className="cw-time">
+              仅移出会话上下文里的图片二进制引用（保留对话正文、记忆与相册原图，并自动生成备份）；清理后需<b>重启一次桌宠</b>生效。
+            </div>
+            {stripNote && (
+              <div className={`cw-banner ${stripNote.ok ? 'is-ok' : 'is-error'}`} style={{ fontSize: 12 }}>
+                {stripNote.text}
+              </div>
+            )}
+          </div>
+        )}
         <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 12.5, cursor: 'pointer' }}>
           <input
             type="checkbox"

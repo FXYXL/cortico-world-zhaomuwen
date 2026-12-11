@@ -40,6 +40,8 @@ import type {
   StudioLoraCatalog,
   StudioPresets,
   StudioProfile,
+  StudioSessionBlobsStatus,
+  StudioSessionBlobsStripResult,
   StudioStylePreset,
 } from '../../api/types';
 import {
@@ -1938,6 +1940,8 @@ export function ImggenView({ ctx, petDisplayName, initialSubTab }: ModuleRuntime
             JSON.stringify(data.settings.qq)
             + (data.settings.galleryDir || '')
             + String(data.settings.returnBlobToSession)
+            + String(data.settings.compressSessionBlob)
+            + String(data.settings.sessionBlobMaxEdge)
             + String(data.settings.compressRefs)
             + String(data.settings.compressRefMaxEdge)
             + String(data.settings.comfyAsyncTool)
@@ -1959,6 +1963,9 @@ export function ImggenView({ ctx, petDisplayName, initialSubTab }: ModuleRuntime
           onSaveSettings={handleSaveSettings}
           onSaveOnebotToken={handleSaveOnebotToken}
           onTestQq={() => ctx.invoke<{ ok: boolean; detail: string }>('studio_imggen_test_qq')}
+          onCheckSessionBlobs={() => ctx.invoke<StudioSessionBlobsStatus>('studio_session_blobs_status')}
+          onStripSessionBlobs={(keepRecent) => ctx.invoke<StudioSessionBlobsStripResult>('studio_session_blobs_strip', [{ keepRecent }])}
+          confirmAction={ctx.ui?.confirm ? (opts) => ctx.ui!.confirm!(opts) : undefined}
         />
       )}
 

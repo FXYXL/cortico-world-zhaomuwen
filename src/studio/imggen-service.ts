@@ -6,9 +6,9 @@
  */
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { basename, extname, join } from 'node:path';
 import type { ToolOutcome } from 'cortico/core/types.ts';
-import { generateCloudImages } from './cloud-provider.ts';
+import { compressImageFileToJpeg, generateCloudImages } from './cloud-provider.ts';
 import {
   fetchComfyObjectInfo,
   generateComfyImages,
@@ -76,6 +76,8 @@ export interface StudioDrawRuntimeHooks {
     blobs?: StudioDrawBlob[];
     meta?: Record<string, unknown>;
   }) => void | Promise<void>;
+  /** 可选：将无损高清原图以 deliver:false 仅归档落库（绝不进 LLM 上下文），返回给 pet_say 展示给主人看高清图的句柄。 */
+  registerHdBlob?: (blob: StudioDrawBlob) => Promise<string | null>;
 }
 
 export interface StudioDrawRequest {
@@ -486,8 +488,8 @@ async function resolveCustomWorkflowGraph(dataDir: string, profile: StudioProfil
   throw new Error(`未找到档案绑定的自定义工作流「${raw}」，请在模型档案里重新选择或导入`);
 }
 
-/** 构造画完后的回执文案与审图 blobs（云端同步 / 本地同步 / 本地异步完成事件共用）。 */
-function buildCompletedOutcome(opts: {
+/** 构造画完后的回执文案与审图 blobs（支持双通道：模型看压缩轻巧预览图，主人通过 archive-only 高清句柄在桌宠看无损原图）。 */
+async function prepareCompletedOutcome(opts: {
   profile: StudioProfile;
   savedItems: Array<{ record: StudioGalleryRecord; absPath: string; bytes: Buffer; mime: string }>;
   refCount: number;
@@ -499,7 +501,9 @@ function buildCompletedOutcome(opts: {
   shouldSendQq: boolean;
   settings: StudioImggenSettings;
   isAsyncEvent?: boolean;
-}): { message: string; blobs?: StudioDrawBlob[] } {
+  source?: 'tool' | 'panel';
+  registerHdBlob?: StudioDrawRuntimeHooks['registerHdBlob'];
+}): Promise<{ message: string; blobs?: StudioDrawBlob[] }> {
   const { profile, savedItems, refCount, outfitNote, missing, noImage, extraNotes, qqNote, shouldSendQq, settings } = opts;
   const lines: string[] = [];
   if (opts.isAsyncEvent) lines.push('【本地生图工坊 · 出图完成】');
@@ -517,25 +521,86 @@ function buildCompletedOutcome(opts: {
     if (n) lines.push(`说明：${n}`);
   }
   if (qqNote) lines.push(`QQ 通道：${qqNote}`);
+
+  let blobs: StudioDrawBlob[] | undefined;
+  const hdHandles: Array<{ filename: string; handle: string }> = [];
+  let compressedPreviewCount = 0;
+
   if (settings.returnBlobToSession) {
+    const needSessionBlobs = opts.source !== 'panel';
+    const wantCompress = needSessionBlobs && settings.compressSessionBlob !== false;
+    const maxEdge = settings.sessionBlobMaxEdge || 960;
+    const outBlobs: StudioDrawBlob[] = [];
+
+    for (const it of savedItems) {
+      let previewBytes = it.bytes;
+      let previewMime = it.mime;
+      let previewName = it.record.filename;
+      let didCompress = false;
+
+      if (wantCompress) {
+        const comp = await compressImageFileToJpeg(it.absPath, it.bytes, it.mime, {
+          maxEdge,
+          quality: 82,
+          minBytes: 100 * 1024,
+        });
+        if (comp.compressed) {
+          previewBytes = comp.bytes;
+          previewMime = comp.mime;
+          const stem = basename(it.record.filename, extname(it.record.filename)) || 'image';
+          previewName = `${stem}-preview.jpg`;
+          didCompress = true;
+          compressedPreviewCount += 1;
+
+          // 同步把无损高清原图以 deliver:false 归档落库（绝不进 LLM 上下文），换取给 pet_say 展示给主人看的高清句柄
+          if (opts.registerHdBlob) {
+            try {
+              const handle = await opts.registerHdBlob({
+                bytes: it.bytes,
+                mime: it.mime,
+                name: it.record.filename,
+                fallbackText: `[工坊高清原图 ${it.record.filename}]`,
+              });
+              if (handle) hdHandles.push({ filename: it.record.filename, handle });
+            } catch {
+              // 归档失败时自动回退到预览句柄，不影响正常出图
+            }
+          }
+        }
+      }
+
+      outBlobs.push({
+        bytes: previewBytes,
+        mime: previewMime,
+        name: previewName,
+        fallbackText: didCompress
+          ? `[工坊生图预览 ${it.record.filename}]`
+          : `[工坊生图 ${it.record.filename}]`,
+      });
+    }
+
+    blobs = outBlobs;
+
     const fileHint = savedItems[0]?.record.filename ?? '';
     const qqHint = !shouldSendQq && settings.qq.mode !== 'off'
       ? `；若想发往 QQ 可调 companion_draw(action="resend", file="${fileHint}")`
       : '';
-    lines.push(
-      `成图已附在本次回执中供你先审看：满意后若想在桌面端本地聊天发给主人，请把回执里对应的 [blob ...] 句柄填进 pet_say 的 images 参数${qqHint}；觉得画崩了或不满意就别发，改改描述重画即可。`,
-    );
+    if (hdHandles.length > 0) {
+      const mapping = hdHandles.map((h) => `${h.filename} → ${h.handle}`).join('；');
+      lines.push(
+        `成图已附轻巧压缩预览供你先审看（防止长会话卡顿）。满意后若想在桌面端发给主人看【无损高清原图】，请务必把下面对应的高清原图句柄填进 pet_say 的 images 参数（不要填压缩预览句柄）：${mapping}${qqHint}；觉得画崩了或不满意就别发，改改描述重画即可。`,
+      );
+    } else if (compressedPreviewCount > 0) {
+      lines.push(
+        `成图已附压缩预览供你先审看（防止长会话卡顿）：满意后若想在桌面端本地聊天发给主人，请把回执里对应的 [blob ...] 句柄填进 pet_say 的 images 参数${qqHint}；觉得画崩了或不满意就别发，改改描述重画即可。`,
+      );
+    } else {
+      lines.push(
+        `成图已附在本次回执中供你先审看：满意后若想在桌面端本地聊天发给主人，请把回执里对应的 [blob ...] 句柄填进 pet_say 的 images 参数${qqHint}；觉得画崩了或不满意就别发，改改描述重画即可。`,
+      );
+    }
   }
   lines.push('画完随口自然聊一句即可，不必复述提示词或文件路径。');
-
-  const blobs = settings.returnBlobToSession
-    ? savedItems.map((it) => ({
-        bytes: it.bytes,
-        mime: it.mime,
-        name: it.record.filename,
-        fallbackText: `[工坊生图 ${it.record.filename}]`,
-      }))
-    : undefined;
 
   return { message: lines.join('\n'), blobs };
 }
@@ -746,7 +811,7 @@ export async function executeStudioDraw(
           ? async (outcome) => {
               if (!hooks.onAsyncDone) return;
               if (outcome.ok && captured) {
-                const done = buildCompletedOutcome({
+                const done = await prepareCompletedOutcome({
                   profile,
                   savedItems: captured.savedItems,
                   refCount: composed.refs.length,
@@ -758,6 +823,8 @@ export async function executeStudioDraw(
                   shouldSendQq,
                   settings,
                   isAsyncEvent: true,
+                  source: req.source,
+                  registerHdBlob: hooks.registerHdBlob,
                 });
                 await hooks.onAsyncDone({
                   ok: true,
@@ -806,7 +873,7 @@ export async function executeStudioDraw(
           qqNote: '',
         };
       }
-      const done = buildCompletedOutcome({
+      const done = await prepareCompletedOutcome({
         profile,
         savedItems: captured.savedItems,
         refCount: composed.refs.length,
@@ -817,6 +884,8 @@ export async function executeStudioDraw(
         qqNote: captured.qqNote,
         shouldSendQq,
         settings,
+        source: req.source,
+        registerHdBlob: hooks.registerHdBlob,
       });
       return {
         ok: true,
@@ -831,7 +900,7 @@ export async function executeStudioDraw(
 
     // 无队列注入时（例如纯单测直调）直接同步跑
     const direct = await runCore();
-    const done = buildCompletedOutcome({
+    const done = await prepareCompletedOutcome({
       profile,
       savedItems: direct.savedItems,
       refCount: composed.refs.length,
@@ -842,6 +911,8 @@ export async function executeStudioDraw(
       qqNote: direct.qqNote,
       shouldSendQq,
       settings,
+      source: req.source,
+      registerHdBlob: hooks?.registerHdBlob,
     });
     return {
       ok: true,
@@ -968,7 +1039,7 @@ export async function executeStudioDraw(
     void (async () => {
       try {
         const res = await runCloudCore();
-        const done = buildCompletedOutcome({
+        const done = await prepareCompletedOutcome({
           profile,
           savedItems: res.savedItems,
           refCount: composed.refs.length,
@@ -979,6 +1050,8 @@ export async function executeStudioDraw(
           shouldSendQq,
           settings,
           isAsyncEvent: true,
+          source: req.source,
+          registerHdBlob: hooks.registerHdBlob,
         });
         await hooks.onAsyncDone?.({
           ok: true,
@@ -1014,7 +1087,7 @@ export async function executeStudioDraw(
   }
 
   const directCloud = await runCloudCore();
-  const done = buildCompletedOutcome({
+  const done = await prepareCompletedOutcome({
     profile,
     savedItems: directCloud.savedItems,
     refCount: composed.refs.length,
@@ -1024,6 +1097,8 @@ export async function executeStudioDraw(
     qqNote: directCloud.qqNote,
     shouldSendQq,
     settings,
+    source: req.source,
+    registerHdBlob: hooks?.registerHdBlob,
   });
 
   return {

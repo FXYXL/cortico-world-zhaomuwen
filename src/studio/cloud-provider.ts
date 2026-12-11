@@ -82,19 +82,20 @@ function probeRefDimensions(buf: Buffer): { w: number; h: number } | null {
 }
 
 /**
- * 在内存中轻压大参考图（Windows 使用内置 .NET System.Drawing 高质量 Bicubic + JPEG Q88）；
- * 绝不修改本地素材库原图，任何异常均安全回退原图。
+ * 在内存中轻压图片为高质量 JPEG（Windows 使用内置 .NET System.Drawing Bicubic + JPEG）；
+ * 绝不修改磁盘原图，任何异常或体积未缩小均安全回退原图。
  */
-async function maybeCompressRefImage(
+export async function compressImageFileToJpeg(
   filePath: string,
   origBytes: Buffer,
   origMime: string,
-  mtimeMs: number,
-  maxEdge: number,
+  opts: { maxEdge: number; quality?: number; minBytes?: number; cacheKey?: string },
 ): Promise<{ bytes: Buffer; mime: string; compressed: boolean }> {
-  const safeEdge = Math.max(768, Math.min(2048, Math.round(maxEdge) || 1280));
+  const safeEdge = Math.max(512, Math.min(2048, Math.round(opts.maxEdge) || 960));
+  const safeQuality = Math.max(60, Math.min(95, Math.round(opts.quality ?? 82)));
+  const minBytes = Math.max(16 * 1024, Math.round(opts.minBytes ?? 100 * 1024));
   const dims = probeRefDimensions(origBytes);
-  const exceedsSize = origBytes.length > COMPRESS_TRIGGER_BYTES;
+  const exceedsSize = origBytes.length > minBytes;
   const exceedsDim = Boolean(dims && Math.max(dims.w, dims.h) > safeEdge);
   if (!exceedsSize && !exceedsDim) {
     return { bytes: origBytes, mime: origMime, compressed: false };
@@ -103,17 +104,20 @@ async function maybeCompressRefImage(
     return { bytes: origBytes, mime: origMime, compressed: false };
   }
 
-  const cacheKey = `${filePath}|${mtimeMs}|${origBytes.length}|${safeEdge}`;
-  const cached = COMPRESSED_REF_CACHE.get(cacheKey);
-  if (cached) {
-    return { bytes: cached.bytes, mime: cached.mime, compressed: true };
+  const cacheKey = opts.cacheKey;
+  if (cacheKey) {
+    const cached = COMPRESSED_REF_CACHE.get(cacheKey);
+    if (cached) {
+      return { bytes: cached.bytes, mime: cached.mime, compressed: true };
+    }
   }
 
-  // 通过环境变量传路径和长边上限，完全规避命令行注入或中文路径转义问题
+  // 通过环境变量传路径、长边上限与 JPEG 质量，完全规避命令行注入或中文路径转义问题
   const scriptWithEnv = [
     'Add-Type -AssemblyName System.Drawing',
     '$src = $env:CW_REF_SRC',
     '$maxEdge = [int]$env:CW_REF_MAX_EDGE',
+    '$quality = [long]$env:CW_REF_QUALITY',
     '$img = [System.Drawing.Image]::FromFile($src)',
     'try {',
     '  $w = $img.Width; $h = $img.Height',
@@ -134,7 +138,7 @@ async function maybeCompressRefImage(
     '    try {',
     '      $codec = [System.Drawing.Imaging.ImageCodecInfo]::GetImageEncoders() | Where-Object { $_.MimeType -eq "image/jpeg" } | Select-Object -First 1',
     '      $ep = New-Object System.Drawing.Imaging.EncoderParameters(1)',
-    '      $ep.Param[0] = New-Object System.Drawing.Imaging.EncoderParameter([System.Drawing.Imaging.Encoder]::Quality, [long]88)',
+    '      $ep.Param[0] = New-Object System.Drawing.Imaging.EncoderParameter([System.Drawing.Imaging.Encoder]::Quality, $quality)',
     '      $bmp.Save($ms, $codec, $ep)',
     '      [Console]::Out.Write([Convert]::ToBase64String($ms.ToArray()))',
     '    } finally { $ms.Dispose() }',
@@ -151,7 +155,12 @@ async function maybeCompressRefImage(
         timeout: 12_000,
         maxBuffer: 12 * 1024 * 1024,
         windowsHide: true,
-        env: { ...process.env, CW_REF_SRC: filePath, CW_REF_MAX_EDGE: String(safeEdge) },
+        env: {
+          ...process.env,
+          CW_REF_SRC: filePath,
+          CW_REF_MAX_EDGE: String(safeEdge),
+          CW_REF_QUALITY: String(safeQuality),
+        },
       },
     );
     const b64 = String(stdout ?? '').trim();
@@ -161,15 +170,37 @@ async function maybeCompressRefImage(
     if (!sniffed || outBuf.length >= origBytes.length) {
       return { bytes: origBytes, mime: origMime, compressed: false };
     }
-    if (COMPRESSED_REF_CACHE.size >= COMPRESSED_REF_CACHE_MAX) {
-      const oldest = COMPRESSED_REF_CACHE.keys().next().value;
-      if (oldest) COMPRESSED_REF_CACHE.delete(oldest);
+    if (cacheKey) {
+      if (COMPRESSED_REF_CACHE.size >= COMPRESSED_REF_CACHE_MAX) {
+        const oldest = COMPRESSED_REF_CACHE.keys().next().value;
+        if (oldest) COMPRESSED_REF_CACHE.delete(oldest);
+      }
+      COMPRESSED_REF_CACHE.set(cacheKey, { bytes: outBuf, mime: sniffed.mime });
     }
-    COMPRESSED_REF_CACHE.set(cacheKey, { bytes: outBuf, mime: sniffed.mime });
     return { bytes: outBuf, mime: sniffed.mime, compressed: true };
   } catch {
     return { bytes: origBytes, mime: origMime, compressed: false };
   }
+}
+
+/**
+ * 在内存中轻压大参考图（Windows 使用内置 .NET System.Drawing 高质量 Bicubic + JPEG Q88）；
+ * 绝不修改本地素材库原图，任何异常均安全回退原图。
+ */
+async function maybeCompressRefImage(
+  filePath: string,
+  origBytes: Buffer,
+  origMime: string,
+  mtimeMs: number,
+  maxEdge: number,
+): Promise<{ bytes: Buffer; mime: string; compressed: boolean }> {
+  const safeEdge = Math.max(768, Math.min(2048, Math.round(maxEdge) || 1280));
+  return compressImageFileToJpeg(filePath, origBytes, origMime, {
+    maxEdge: safeEdge,
+    quality: 88,
+    minBytes: COMPRESS_TRIGGER_BYTES,
+    cacheKey: `${filePath}|${mtimeMs}|${origBytes.length}|${safeEdge}`,
+  });
 }
 
 const ENDPOINT_ALIASES: Record<string, string> = {

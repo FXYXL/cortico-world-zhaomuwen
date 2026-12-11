@@ -124,6 +124,7 @@ import {
 } from './studio/imggen-store.ts';
 import { defaultStudioPresets, readStudioPresets, writeStudioPresets } from './studio/presets.ts';
 import { testOnebotConnection } from './studio/qq-sender.ts';
+import { inspectSessionBlobs, stripSessionBlobs } from './studio/session-blobs.ts';
 
 const ENV_PROMPT_FILE = fileURLToPath(new URL('../ENV_PROMPT.md', import.meta.url));
 const TICK_MS = 60_000;
@@ -731,6 +732,16 @@ export class CompanionWorld implements World {
       const secrets = readImggenSecrets(this.dataDir);
       return testOnebotConnection(settings.qq, secrets.onebotToken);
     }
+    if (method === 'studio_session_blobs_status') {
+      return inspectSessionBlobs(this.dataDir);
+    }
+    if (method === 'studio_session_blobs_strip') {
+      const payload = (args[0] && typeof args[0] === 'object' ? args[0] : {}) as Record<string, unknown>;
+      const keepRecent = typeof payload.keepRecent === 'number' && Number.isFinite(payload.keepRecent)
+        ? payload.keepRecent
+        : 0;
+      return stripSessionBlobs(this.dataDir, { keepRecent });
+    }
     if (method === 'studio_imggen_save_presets') {
       const raw = args[0];
       const saved = raw === 'reset'
@@ -756,6 +767,9 @@ export class CompanionWorld implements World {
         extraLoras: parseExtraLoras(payload.extraLoras),
         negative: typeof payload.negative === 'string' ? payload.negative : undefined,
         extraRefGalleryIds: Array.isArray(payload.extraRefGalleryIds) ? payload.extraRefGalleryIds.map(String) : undefined,
+        extraRefDataUrls: Array.isArray(payload.extraRefDataUrls)
+          ? payload.extraRefDataUrls.filter((x): x is string => typeof x === 'string').slice(0, 3)
+          : undefined,
         autoWardrobe: payload.autoWardrobe === false ? false : true,
       });
     }
@@ -1800,12 +1814,31 @@ export class CompanionWorld implements World {
 
   // ---- 内部 ----
 
-  /** 本地 ComfyUI 后台队列与异步完成回推钩子。 */
+  /** 本地 ComfyUI 后台队列、异步完成回推与高清原图 archive-only 归档钩子。 */
   private studioDrawHooks(): StudioDrawRuntimeHooks {
     return {
       queue: this.comfyQueue,
       onAsyncDone: async (payload) => {
         await this.push('companion.studio.draw_done', payload.text, 'flush', payload.blobs, payload.meta);
+      },
+      registerHdBlob: async (blob) => {
+        if (!this.host) return null;
+        try {
+          const env = await this.host.pushEvent(
+            {
+              type: 'companion.studio.hd_asset',
+              ts: new Date().toISOString(),
+              source: this.id,
+              origin: 'internal',
+              text: blob.fallbackText,
+              blobs: [blob],
+            },
+            { deliver: false },
+          );
+          return env?.blobs?.[0]?.handle ?? null;
+        } catch {
+          return null;
+        }
       },
     };
   }
