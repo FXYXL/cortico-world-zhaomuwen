@@ -12,6 +12,7 @@ import type {
   ComfyPromptMode,
   StudioPresets,
   StudioProfile,
+  StudioRefPurpose,
   StudioStylePreset,
 } from './imggen-types.ts';
 import type { StudioLibraryCategory, StudioLibraryEntry, StudioLibrarySnapshot } from './types.ts';
@@ -37,12 +38,215 @@ const REF_PRIORITY: Record<StudioLibraryCategory, number> = {
   props: 3,
 };
 
+export type StudioRefSourceKind = StudioLibraryCategory | 'ref_library' | 'gallery' | 'upload' | 'temp';
+
+export interface ComposeExtraRef {
+  /** 磁盘绝对路径（仅用于免费预览未落盘上传图时可留空） */
+  path: string;
+  sourceKind: 'ref_library' | 'gallery' | 'upload' | 'temp';
+  entryId: string;
+  label: string;
+  purpose: StudioRefPurpose;
+  note?: string;
+}
+
 export interface StudioRefPlan {
   path: string;
-  category: StudioLibraryCategory;
+  category: StudioRefSourceKind;
   entryId: string;
   name: string;
   note: string;
+  purpose?: StudioRefPurpose;
+}
+
+const EXTRA_REF_PURPOSE_CLOUD_ROLE: Record<StudioRefPurpose, { title: string; rule: string }> = {
+  pose: {
+    title: '姿势参考',
+    rule: '严格参照此图的身体姿势、肢体动作与体态重心（不要照搬此图原人物的长相与服装）',
+  },
+  outfit: {
+    title: '服装参考',
+    rule: '严格参照此图的服装款式、剪裁、配色与配饰细节，穿在画面人物身上（不要照搬此图原人物的长相）',
+  },
+  composition: {
+    title: '构图视角参考',
+    rule: '严格参照此图的构图、机位、镜头角度与景别比例（人物长相与服装按人物/服饰图为准）',
+  },
+  style: {
+    title: '画风光影参考',
+    rule: '参照此图的画风笔触、色调与光影氛围（不要照搬原图人物长相与动作）',
+  },
+  scene: {
+    title: '场景参考',
+    rule: '参照此图的环境空间、背景陈设与氛围（不要照搬原图人物）',
+  },
+  general: {
+    title: '自定义参考',
+    rule: '按画面文字描述合理参考此图元素',
+  },
+};
+
+const EXTRA_REF_PURPOSE_QWEN_ROLE: Record<StudioRefPurpose, { title: string; rule: string }> = {
+  pose: {
+    title: 'pose reference',
+    rule: 'strictly follow this body pose and limb posture, do NOT copy its face or outfit',
+  },
+  outfit: {
+    title: 'outfit reference',
+    rule: 'follow this clothing design and accessories, do NOT copy its face',
+  },
+  composition: {
+    title: 'composition/camera reference',
+    rule: 'follow this framing, shot scale, and camera angle',
+  },
+  style: {
+    title: 'style/lighting reference',
+    rule: 'follow this art style, color palette, and lighting mood',
+  },
+  scene: {
+    title: 'scene reference',
+    rule: 'follow this background environment and setting',
+  },
+  general: {
+    title: 'extra reference',
+    rule: 'reference elements as described in the prompt',
+  },
+};
+
+function formatCloudExtraRefNote(index: number, item: ComposeExtraRef): string {
+  const meta = EXTRA_REF_PURPOSE_CLOUD_ROLE[item.purpose] ?? EXTRA_REF_PURPOSE_CLOUD_ROLE.general;
+  const noteText = item.note?.trim();
+  if (item.purpose === 'general' && noteText) {
+    return `图${index}：${meta.title}「${item.label}」——${noteText}`;
+  }
+  return `图${index}：${meta.title}「${item.label}」——${meta.rule}${noteText ? `；具体要求：${noteText}` : ''}`;
+}
+
+function formatQwenExtraRefNote(index: number, item: ComposeExtraRef): string {
+  const meta = EXTRA_REF_PURPOSE_QWEN_ROLE[item.purpose] ?? EXTRA_REF_PURPOSE_QWEN_ROLE.general;
+  const noteText = item.note?.trim();
+  if (item.purpose === 'general' && noteText) {
+    return `<image${index}>: ${meta.title}「${item.label}」(${noteText})`;
+  }
+  return `<image${index}>: ${meta.title}「${item.label}」(${meta.rule}${noteText ? `; note: ${noteText}` : ''})`;
+}
+
+/** 根据已编入的附加参考图用途动态构造云端参考图纪律句，避免“姿势参考图”与“不要照搬站姿”互相打架。 */
+function buildCloudDisciplineLine(refs: StudioRefPlan[], redrawDiscipline: boolean): string {
+  const byPurpose: Record<StudioRefPurpose, number[]> = {
+    pose: [],
+    outfit: [],
+    composition: [],
+    style: [],
+    scene: [],
+    general: [],
+  };
+  refs.forEach((r, idx) => {
+    if (r.purpose) byPurpose[r.purpose].push(idx + 1);
+  });
+  const hasSpecific = byPurpose.pose.length > 0
+    || byPurpose.outfit.length > 0
+    || byPurpose.composition.length > 0
+    || byPurpose.style.length > 0
+    || byPurpose.scene.length > 0;
+
+  if (!hasSpecific) {
+    return redrawDiscipline
+      ? '要求：画一张全新的画面。人物的长相、服装设计、场景风格严格参照参考图，但构图、视角、景别、姿势、动作与表情一律按上面的文字重新安排，不要照搬参考图里的站姿、表情或取景。'
+      : '要求：尽量贴近参考图的长相、服装与氛围，同时按上面的文字描述组织画面。';
+  }
+
+  const locked: string[] = [];
+  if (byPurpose.pose.length > 0) {
+    locked.push(`身体姿势与动作严格参照姿势参考图（${byPurpose.pose.map((n) => `图${n}`).join('、')}），不要照搬姿势图原人物的脸和服装`);
+  }
+  if (byPurpose.outfit.length > 0) {
+    locked.push(`服装穿搭严格参照服装参考图（${byPurpose.outfit.map((n) => `图${n}`).join('、')}），不要照搬服装图原人物的长相`);
+  }
+  if (byPurpose.composition.length > 0) {
+    locked.push(`构图、视角与景别严格参照构图参考图（${byPurpose.composition.map((n) => `图${n}`).join('、')}）`);
+  }
+  if (byPurpose.style.length > 0) {
+    locked.push(`画风与光影氛围参照画风参考图（${byPurpose.style.map((n) => `图${n}`).join('、')}）`);
+  }
+  if (byPurpose.scene.length > 0) {
+    locked.push(`背景与空间环境参照场景参考图（${byPurpose.scene.map((n) => `图${n}`).join('、')}）`);
+  }
+
+  if (!redrawDiscipline) {
+    return `要求：自然融合各张参考图：人物长相以人物参考图为准；${locked.join('；')}；其余细节按上方文字描述组织画面。`;
+  }
+
+  const freeDims: string[] = [];
+  if (byPurpose.composition.length === 0 && byPurpose.pose.length === 0) freeDims.push('构图、视角与景别');
+  if (byPurpose.pose.length === 0) freeDims.push('姿势与动作');
+  freeDims.push('表情神态');
+  return `要求：画一张融合参考图的新画面。人物长相严格参照人物参考图；${locked.join('；')}；其余${freeDims.join('、')}一律按上方文字描述重新安排，不要照搬人物参考图里的原有站姿或取景。`;
+}
+
+/** 构造本地 Qwen-Image 2.1 动态参考图映射句（支持重绘底图偏移与按用途分权，不与姿势/构图参考冲突）。 */
+function buildQwenReferenceMappingLine(refs: StudioRefPlan[], hasInitImage: boolean): string {
+  const hints: string[] = [];
+  if (hasInitImage) {
+    hints.push('<image1>: base image to redraw');
+  }
+  for (const r of refs) hints.push(r.note);
+  const refHints = hints.join('；');
+
+  const offset = hasInitImage ? 1 : 0;
+  const poseImgs: string[] = [];
+  const outfitImgs: string[] = [];
+  const compImgs: string[] = [];
+  const styleImgs: string[] = [];
+  const sceneImgs: string[] = [];
+  refs.forEach((r, idx) => {
+    const tag = `<image${idx + 1 + offset}>`;
+    if (r.purpose === 'pose') poseImgs.push(tag);
+    else if (r.purpose === 'outfit') outfitImgs.push(tag);
+    else if (r.purpose === 'composition') compImgs.push(tag);
+    else if (r.purpose === 'style') styleImgs.push(tag);
+    else if (r.purpose === 'scene') sceneImgs.push(tag);
+  });
+
+  const hasSpecific = poseImgs.length > 0
+    || outfitImgs.length > 0
+    || compImgs.length > 0
+    || styleImgs.length > 0
+    || sceneImgs.length > 0;
+
+  if (!hasSpecific && !hasInitImage) {
+    return `Reference mapping (${refHints}): preserve character identity and outfit design from the reference images while composing a brand-new pose, expression, and camera angle as described.`;
+  }
+
+  const directives: string[] = [];
+  if (hasInitImage) {
+    directives.push('redraw based on <image1> following the prompt edits');
+  } else {
+    directives.push('preserve character identity from the character reference');
+  }
+  if (poseImgs.length > 0) {
+    directives.push(`strictly match the body pose and posture from ${poseImgs.join(', ')} (do NOT copy its face or outfit)`);
+  }
+  if (outfitImgs.length > 0) {
+    directives.push(`follow the outfit design from ${outfitImgs.join(', ')} (do NOT copy its face)`);
+  }
+  if (compImgs.length > 0) {
+    directives.push(`match the framing and camera angle from ${compImgs.join(', ')}`);
+  }
+  if (styleImgs.length > 0) {
+    directives.push(`adopt the art style and lighting from ${styleImgs.join(', ')}`);
+  }
+  if (sceneImgs.length > 0) {
+    directives.push(`follow the background setting from ${sceneImgs.join(', ')}`);
+  }
+  if (!hasInitImage) {
+    const freeParts: string[] = [];
+    if (poseImgs.length === 0) freeParts.push('pose');
+    freeParts.push('expression');
+    if (compImgs.length === 0 && poseImgs.length === 0) freeParts.push('camera angle');
+    directives.push(`compose a fresh ${freeParts.join(', ')} as described`);
+  }
+  return `Reference mapping (${refHints}): ${directives.join('; ')}.`;
 }
 
 export interface ComposeDrawInput {
@@ -65,6 +269,8 @@ export interface ComposeDrawInput {
   disableAutoOutfit?: boolean;
   /** 可选：启用的画风快捷包（本地自动匹配对应架构画风 LoRA 并可选调整角色 LoRA 权重；云端或无 LoRA 时降级走风格短语）。 */
   stylePreset?: StudioStylePreset | null;
+  /** 可选：统一附加参考图（来自自定义参考图库、相册、本地上传或临时聊天图），会自动编号并生成动态用途说明与纪律词。 */
+  extraRefs?: ComposeExtraRef[];
   maxRefs: number;
   redrawDiscipline?: boolean;
 }
@@ -149,7 +355,8 @@ export function composeCloudDrawPrompt(input: ComposeDrawInput): ComposeDrawResu
     return true;
   };
 
-  if (outfitEntries.length === 0 && !input.disableAutoOutfit) {
+  const hasExtraOutfitRef = (input.extraRefs ?? []).some((r) => r.purpose === 'outfit');
+  if (outfitEntries.length === 0 && !input.disableAutoOutfit && !hasExtraOutfitRef) {
     const mainChar = charEntries[0];
     const mainScene = sceneEntries[0];
     const picked =
@@ -179,17 +386,32 @@ export function composeCloudDrawPrompt(input: ComposeDrawInput): ComposeDrawResu
   const cap = Math.max(0, Math.min(12, Math.round(input.maxRefs)));
   const refs: StudioRefPlan[] = [];
 
+  const seenRefPaths = new Set<string>();
   for (const entry of allEntries) {
     if (refs.length >= cap) break;
     if (entry.images.length === 0) continue;
     const fullPath = resolveStudioImagePath(input.dataDir, entry.category, entry.id);
     if (!fullPath) continue;
+    seenRefPaths.add(fullPath);
     refs.push({
       path: fullPath,
       category: entry.category,
       entryId: entry.id,
       name: entry.name,
       note: `图${refs.length + 1}：${CATEGORY_NOTE_LABEL[entry.category]}「${entry.name}」——${CATEGORY_ROLE[entry.category]}`,
+    });
+  }
+  for (const ex of input.extraRefs ?? []) {
+    if (refs.length >= cap) break;
+    if (ex.path && seenRefPaths.has(ex.path)) continue;
+    if (ex.path) seenRefPaths.add(ex.path);
+    refs.push({
+      path: ex.path,
+      category: ex.sourceKind,
+      entryId: ex.entryId,
+      name: ex.label,
+      purpose: ex.purpose,
+      note: formatCloudExtraRefNote(refs.length + 1, ex),
     });
   }
 
@@ -265,11 +487,7 @@ export function composeCloudDrawPrompt(input: ComposeDrawInput): ComposeDrawResu
     lines.push('【参考图说明（按上传顺序编号）】');
     for (const r of refs) lines.push(r.note);
     lines.push('');
-    lines.push(
-      input.redrawDiscipline === false
-        ? '要求：尽量贴近参考图的长相、服装与氛围，同时按上面的文字描述组织画面。'
-        : '要求：画一张全新的画面。人物的长相、服装设计、场景风格严格参照参考图，但构图、视角、景别、姿势、动作与表情一律按上面的文字重新安排，不要照搬参考图里的站姿、表情或取景。',
-    );
+    lines.push(buildCloudDisciplineLine(refs, input.redrawDiscipline !== false));
   }
 
   return {
@@ -292,6 +510,8 @@ export interface ComposeLocalDrawInput extends ComposeDrawInput {
   extraLoras?: ComfyLoraItem[];
   /** 单次追加或覆盖的负面提示词。 */
   negative?: string;
+  /** 本地 Qwen 图生图重绘时为 true：<image1> 留给重绘底图，参考图编号自动从 <image2> 顺延。 */
+  hasInitImage?: boolean;
 }
 
 export interface ComposeLocalDrawResult extends ComposeDrawResult {
@@ -383,7 +603,8 @@ export function composeLocalDrawPrompt(input: ComposeLocalDrawInput): ComposeLoc
     outfitNote = `按${reason}参考文字穿搭「${q}」`;
     return true;
   };
-  if (outfitEntries.length === 0 && !input.disableAutoOutfit) {
+  const hasExtraOutfitRef = (input.extraRefs ?? []).some((r) => r.purpose === 'outfit');
+  if (outfitEntries.length === 0 && !input.disableAutoOutfit && !hasExtraOutfitRef) {
     const mainChar = charEntries[0];
     const mainScene = sceneEntries[0];
     void (
@@ -456,19 +677,36 @@ export function composeLocalDrawPrompt(input: ComposeLocalDrawInput): ComposeLoc
   const allowRefs = profile.comfyUseRefs ?? archPreset.supportsRefImages;
   const noImage = allowRefs ? allEntries.filter((e) => e.images.length === 0).map((e) => e.name) : [];
   const cap = allowRefs ? Math.max(0, Math.min(10, Math.round(input.maxRefs || 4))) : 0;
+  const hasInitImage = input.hasInitImage === true;
+  const imageIndexOffset = hasInitImage ? 1 : 0;
   const refs: StudioRefPlan[] = [];
+  const seenLocalRefPaths = new Set<string>();
   if (cap > 0) {
     for (const entry of allEntries) {
       if (refs.length >= cap) break;
       if (entry.images.length === 0) continue;
       const fullPath = resolveStudioImagePath(input.dataDir, entry.category, entry.id);
       if (!fullPath) continue;
+      seenLocalRefPaths.add(fullPath);
       refs.push({
         path: fullPath,
         category: entry.category,
         entryId: entry.id,
         name: entry.name,
-        note: `<image${refs.length + 1}>: ${CATEGORY_NOTE_LABEL[entry.category]}「${entry.name}」`,
+        note: `<image${refs.length + 1 + imageIndexOffset}>: ${CATEGORY_NOTE_LABEL[entry.category]}「${entry.name}」`,
+      });
+    }
+    for (const ex of input.extraRefs ?? []) {
+      if (refs.length >= cap) break;
+      if (ex.path && seenLocalRefPaths.has(ex.path)) continue;
+      if (ex.path) seenLocalRefPaths.add(ex.path);
+      refs.push({
+        path: ex.path,
+        category: ex.sourceKind,
+        entryId: ex.entryId,
+        name: ex.label,
+        purpose: ex.purpose,
+        note: formatQwenExtraRefNote(refs.length + 1 + imageIndexOffset, ex),
       });
     }
   }
@@ -526,9 +764,8 @@ export function composeLocalDrawPrompt(input: ComposeLocalDrawInput): ComposeLoc
     if (descParts.length > 0) parts.push(descParts.join(', '));
   }
 
-  if (refs.length > 0 && arch === 'qwen') {
-    const refHints = refs.map((r) => r.note).join('；');
-    parts.push(`Reference mapping (${refHints}): preserve character identity and outfit design from the reference images while composing a brand-new pose, expression, and camera angle as described.`);
+  if (refs.length > 0 && (arch === 'qwen' || profile.comfyUseRefs === true)) {
+    parts.push(buildQwenReferenceMappingLine(refs, hasInitImage));
   }
 
   const baseNeg = String(profile.comfyNegative ?? archPreset.defaultNegative).trim();

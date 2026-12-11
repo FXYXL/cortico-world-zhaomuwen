@@ -105,15 +105,18 @@ import {
   resendGalleryImageToQq,
   type StudioDrawRuntimeHooks,
 } from './studio/imggen-service.ts';
+import type { StudioExtraRefInput } from './studio/imggen-types.ts';
 import {
   deleteGalleryRecord,
   deleteSavedComfyWorkflow,
+  findGalleryRecord,
   getSecretMasks,
   listSavedComfyWorkflows,
   readGalleryImageDataUrl,
   readGalleryRecords,
   readImggenSecrets,
   readImggenSettings,
+  resolveGalleryImagePath,
   resolveProfileApiKey,
   resolveProfileKeyStatuses,
   saveComfyWorkflow,
@@ -124,6 +127,14 @@ import {
 } from './studio/imggen-store.ts';
 import { defaultStudioPresets, readStudioPresets, writeStudioPresets } from './studio/presets.ts';
 import { testOnebotConnection } from './studio/qq-sender.ts';
+import {
+  addCustomRef,
+  deleteCustomRef,
+  normalizeRefPurpose,
+  readCustomRefDataUrl,
+  readCustomRefs,
+  updateCustomRef,
+} from './studio/ref-library.ts';
 import { inspectSessionBlobs, stripSessionBlobs } from './studio/session-blobs.ts';
 
 const ENV_PROMPT_FILE = fileURLToPath(new URL('../ENV_PROMPT.md', import.meta.url));
@@ -676,6 +687,7 @@ export class CompanionWorld implements World {
         onebotTokenMask: masks.onebotTokenMask,
         presets,
         gallery,
+        customRefs: readCustomRefs(this.dataDir),
         currentOutfit: wardrobe.currentOutfit,
         activeCharacterId: wardrobe.activeCharacterId,
         defaultGalleryDir: studioGalleryDir(this.dataDir),
@@ -766,6 +778,9 @@ export class CompanionWorld implements World {
         style: typeof payload.style === 'string' ? payload.style : undefined,
         extraLoras: parseExtraLoras(payload.extraLoras),
         negative: typeof payload.negative === 'string' ? payload.negative : undefined,
+        sourceFile: typeof payload.sourceFile === 'string' ? payload.sourceFile : undefined,
+        initImageDataUrl: typeof payload.initImageDataUrl === 'string' ? payload.initImageDataUrl : undefined,
+        extraRefs: this.parseRpcExtraRefs(payload.extraRefs),
         extraRefGalleryIds: Array.isArray(payload.extraRefGalleryIds) ? payload.extraRefGalleryIds.map(String) : undefined,
         extraRefDataUrls: Array.isArray(payload.extraRefDataUrls)
           ? payload.extraRefDataUrls.filter((x): x is string => typeof x === 'string').slice(0, 3)
@@ -798,6 +813,7 @@ export class CompanionWorld implements World {
           sourceFile: typeof payload.sourceFile === 'string' ? payload.sourceFile : undefined,
           initImageDataUrl: typeof payload.initImageDataUrl === 'string' ? payload.initImageDataUrl : undefined,
           denoise: typeof payload.denoise === 'number' && Number.isFinite(payload.denoise) ? payload.denoise : undefined,
+          extraRefs: this.parseRpcExtraRefs(payload.extraRefs),
           extraRefGalleryIds: Array.isArray(payload.extraRefGalleryIds) ? payload.extraRefGalleryIds.map(String) : undefined,
           extraRefDataUrls: Array.isArray(payload.extraRefDataUrls)
             ? payload.extraRefDataUrls.filter((x): x is string => typeof x === 'string').slice(0, 3)
@@ -960,6 +976,55 @@ export class CompanionWorld implements World {
           props: lib.byCategory.props.map((e) => ({ id: e.id, name: e.name, hasImage: e.images.length > 0 })),
         },
       };
+    }
+    if (method === 'studio_ref_image') {
+      return readCustomRefDataUrl(this.dataDir, String(args[0] ?? ''));
+    }
+    if (method === 'studio_ref_add') {
+      const payload = (args[0] && typeof args[0] === 'object' ? args[0] : {}) as Record<string, unknown>;
+      const title = String(payload.title ?? '').trim();
+      const galleryId = typeof payload.galleryId === 'string' ? payload.galleryId.trim() : '';
+      const dataUrl = typeof payload.dataUrl === 'string' ? payload.dataUrl.trim() : '';
+      let bytes: Buffer;
+      let source: 'owner' | 'gallery' = 'owner';
+      if (galleryId) {
+        const rec = findGalleryRecord(this.dataDir, galleryId);
+        if (!rec) throw new Error('未找到对应的相册照片');
+        const abs = resolveGalleryImagePath(this.dataDir, rec);
+        if (!abs) throw new Error(`相册图片 ${rec.filename} 已不在磁盘上`);
+        bytes = readFileSync(abs);
+        source = 'gallery';
+      } else if (dataUrl) {
+        const m = dataUrl.match(/^data:image\/[^;]+;base64,(.+)$/i);
+        if (!m?.[1]) throw new Error('图片格式无效，请重新选择图片');
+        bytes = Buffer.from(m[1], 'base64');
+      } else {
+        throw new Error('请上传图片或选择一张相册照片');
+      }
+      const item = addCustomRef(this.dataDir, {
+        title: title || '未命名参考图',
+        purpose: payload.purpose,
+        desc: typeof payload.desc === 'string' ? payload.desc : '',
+        tags: payload.tags as string[] | string | undefined,
+        bytes,
+        source,
+      });
+      return { item, customRefs: readCustomRefs(this.dataDir) };
+    }
+    if (method === 'studio_ref_update') {
+      const payload = (args[0] && typeof args[0] === 'object' ? args[0] : {}) as Record<string, unknown>;
+      const id = String(payload.id ?? '');
+      const item = updateCustomRef(this.dataDir, id, {
+        ...(payload.title !== undefined ? { title: String(payload.title) } : {}),
+        ...(payload.purpose !== undefined ? { purpose: payload.purpose } : {}),
+        ...(payload.desc !== undefined ? { desc: String(payload.desc) } : {}),
+        ...(payload.tags !== undefined ? { tags: payload.tags as string[] | string } : {}),
+      });
+      return { item, customRefs: readCustomRefs(this.dataDir) };
+    }
+    if (method === 'studio_ref_delete') {
+      const res = deleteCustomRef(this.dataDir, String(args[0] ?? ''));
+      return { ...res, customRefs: readCustomRefs(this.dataDir) };
     }
     if (method === 'studio_chibi_image') {
       const id = String(args[0] ?? '');
@@ -1814,10 +1879,44 @@ export class CompanionWorld implements World {
 
   // ---- 内部 ----
 
-  /** 本地 ComfyUI 后台队列、异步完成回推与高清原图 archive-only 归档钩子。 */
+  /** 规范化前端 RPC 传入的统一附加参考图数组（支持图库/相册/本地上传与用途说明）。 */
+  private parseRpcExtraRefs(raw: unknown): StudioExtraRefInput[] | undefined {
+    if (!Array.isArray(raw) || raw.length === 0) return undefined;
+    const out: StudioExtraRefInput[] = [];
+    for (const item of raw) {
+      if (!item || typeof item !== 'object') continue;
+      const o = item as Record<string, unknown>;
+      const refId = typeof o.refId === 'string' && o.refId.trim() ? o.refId.trim() : undefined;
+      const galleryId = typeof o.galleryId === 'string' && o.galleryId.trim() ? o.galleryId.trim() : undefined;
+      const dataUrl = typeof o.dataUrl === 'string' && o.dataUrl.trim() ? o.dataUrl.trim() : undefined;
+      const source = typeof o.source === 'string' && o.source.trim() ? o.source.trim() : undefined;
+      if (!refId && !galleryId && !dataUrl && !source) continue;
+      out.push({
+        ...(refId ? { refId } : {}),
+        ...(galleryId ? { galleryId } : {}),
+        ...(dataUrl ? { dataUrl } : {}),
+        ...(source ? { source } : {}),
+        ...(o.purpose ? { purpose: normalizeRefPurpose(o.purpose) } : {}),
+        ...(typeof o.note === 'string' && o.note.trim() ? { note: o.note.trim().slice(0, 400) } : {}),
+        ...(typeof o.label === 'string' && o.label.trim() ? { label: o.label.trim().slice(0, 80) } : {}),
+      });
+      if (out.length >= 10) break;
+    }
+    return out.length > 0 ? out : undefined;
+  }
+
+  /** 本地 ComfyUI 后台队列、异步完成回推、聊天附件读取与高清原图 archive-only 归档钩子。 */
   private studioDrawHooks(): StudioDrawRuntimeHooks {
+    const inferredWorkspace = join(this.dataDir, '..', '..', 'workspace');
     return {
       queue: this.comfyQueue,
+      workspaceDir: existsSync(inferredWorkspace) ? inferredWorkspace : undefined,
+      readChatBlob: (handle) => {
+        const hostAny = this.host as { blob?: (h: string) => { bytes: Uint8Array; mime: string } | null } | null;
+        const hit = hostAny?.blob?.(handle);
+        if (!hit?.bytes) return null;
+        return { bytes: Buffer.from(hit.bytes), mime: hit.mime || 'image/png' };
+      },
       onAsyncDone: async (payload) => {
         await this.push('companion.studio.draw_done', payload.text, 'flush', payload.blobs, payload.meta);
       },

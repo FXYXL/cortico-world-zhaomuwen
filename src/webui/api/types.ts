@@ -940,6 +940,34 @@ export interface StudioStylePreset {
   promptHint?: string;
 }
 
+export type StudioRefPurpose = 'pose' | 'outfit' | 'composition' | 'style' | 'scene' | 'general';
+
+export interface StudioRefItem {
+  id: string;
+  title: string;
+  purpose: StudioRefPurpose;
+  desc: string;
+  tags: string[];
+  filename: string;
+  ext: string;
+  bytes: number;
+  width?: number;
+  height?: number;
+  createdAt: number;
+  updatedAt: number;
+  source: 'owner' | 'companion' | 'gallery';
+}
+
+export interface StudioExtraRefInput {
+  refId?: string;
+  galleryId?: string;
+  dataUrl?: string;
+  source?: string;
+  purpose?: StudioRefPurpose;
+  note?: string;
+  label?: string;
+}
+
 export interface StudioImggenSettings {
   activeProfileId: string;
   profiles: StudioProfile[];
@@ -958,6 +986,9 @@ export interface StudioImggenSettings {
   comfyRestartOnArchSwitch: boolean;
   comfyLaunchCommand: string;
   stylePresets?: StudioStylePreset[];
+  refListLimit?: number;
+  refListIncludeTags?: boolean;
+  refListIncludeDesc?: boolean;
 }
 
 export type PresetGroup = 'situations' | 'expressions' | 'poses' | 'shots' | 'lights';
@@ -1052,6 +1083,7 @@ export interface StudioImggenOverviewPayload {
   onebotTokenMask: string;
   presets: StudioPresets;
   gallery: StudioGalleryRecord[];
+  customRefs?: StudioRefItem[];
   currentOutfit: string;
   activeCharacterId?: string;
   defaultGalleryDir?: string;

@@ -150,6 +150,9 @@ export function defaultStudioImggenSettings(): StudioImggenSettings {
     comfyRestartOnArchSwitch: false,
     comfyLaunchCommand: '',
     stylePresets: [],
+    refListLimit: 20,
+    refListIncludeTags: true,
+    refListIncludeDesc: false,
   };
 }
 
@@ -330,6 +333,9 @@ export function normalizeImggenSettings(raw: unknown): StudioImggenSettings {
     comfyRestartOnArchSwitch: o.comfyRestartOnArchSwitch === true,
     comfyLaunchCommand: cleanStr(o.comfyLaunchCommand, 500),
     stylePresets: normalizeStylePresets(o.stylePresets),
+    refListLimit: Math.max(1, Math.min(50, Math.round(Number(o.refListLimit ?? 20)) || 20)),
+    refListIncludeTags: o.refListIncludeTags !== false,
+    refListIncludeDesc: o.refListIncludeDesc === true,
   };
 }
 

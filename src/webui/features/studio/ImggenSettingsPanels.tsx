@@ -1056,6 +1056,50 @@ export function ImggenDeliveryTab({
           )}
         </div>
 
+        <div className="cw-stack-sm" style={{ gap: 6, marginTop: 4, paddingTop: 8, borderTop: '1px dashed var(--cw-border)' }}>
+          <span style={{ fontSize: 12, fontWeight: 600 }}>自定义参考图库 · 伴侣查询返回配置（与衣柜同款，按需省上下文 token）</span>
+          <div style={{ display: 'flex', gap: 14, alignItems: 'center', flexWrap: 'wrap' }}>
+            <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 12.5, cursor: 'pointer' }}>
+              <input
+                type="checkbox"
+                checked={draft.refListIncludeTags !== false}
+                onChange={(e) => {
+                  setDraft((prev) => ({ ...prev, refListIncludeTags: e.target.checked }));
+                  setDirty(true);
+                }}
+              />
+              <span>列表返回用途与标签</span>
+            </label>
+            <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 12.5, cursor: 'pointer' }}>
+              <input
+                type="checkbox"
+                checked={draft.refListIncludeDesc === true}
+                onChange={(e) => {
+                  setDraft((prev) => ({ ...prev, refListIncludeDesc: e.target.checked }));
+                  setDirty(true);
+                }}
+              />
+              <span>列表附带详细描述预览</span>
+            </label>
+            <label style={{ display: 'inline-flex', alignItems: 'center', gap: 5, fontSize: 12 }}>
+              <span style={{ color: 'var(--cw-ink-3)' }}>列表条数上限：</span>
+              <input
+                type="number"
+                min={1}
+                max={50}
+                className="cw-input"
+                style={{ width: 72 }}
+                value={draft.refListLimit ?? 20}
+                onChange={(e) => {
+                  const v = Math.max(1, Math.min(50, Math.round(Number(e.target.value) || 20)));
+                  setDraft((prev) => ({ ...prev, refListLimit: v }));
+                  setDirty(true);
+                }}
+              />
+            </label>
+          </div>
+        </div>
+
         <div className="cw-stack-sm" style={{ gap: 5, marginTop: 4, paddingTop: 8, borderTop: '1px dashed var(--cw-border)' }}>
           <span style={{ fontSize: 12, fontWeight: 600 }}>相册图片保存文件夹（留空默认存工坊目录，切换后历史旧图仍正常显示）</span>
           <div style={{ display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap' }}>

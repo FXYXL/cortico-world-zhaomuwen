@@ -197,6 +197,12 @@ export interface StudioImggenSettings {
   comfyLaunchCommand: string;
   /** 可选：用户自定义的画风快捷包列表（一键叠加对应架构画风 LoRA + 推荐角色权重）。 */
   stylePresets: StudioStylePreset[];
+  /** 伴侣调用 companion_draw(action="refs_list") 时最多返回多少条（默认 20）。 */
+  refListLimit: number;
+  /** 伴侣查自定义参考图列表时是否附带用途与标签（默认开启）。 */
+  refListIncludeTags: boolean;
+  /** 伴侣查自定义参考图列表时是否附带描述预览（默认关闭，省上下文 token）。 */
+  refListIncludeDesc: boolean;
 }
 
 /** 独立密钥文件结构（仅存本地 studio/imggen-secrets.json，绝不写入 config.json）。 */
@@ -237,6 +243,54 @@ export type StudioPresets = Record<PresetGroup, StudioPresetItem[]>;
 /** 相册图片用途分类：photo=工坊出图/常规照片（老记录缺省值），chibi=Q版人物现画，room_object=物件摆件现画，room_bg=房间底图现画。 */
 export const STUDIO_GALLERY_CATEGORIES = ['photo', 'chibi', 'room_object', 'room_bg'] as const;
 export type StudioGalleryCategory = (typeof STUDIO_GALLERY_CATEGORIES)[number];
+
+/** 自定义参考图与单次附加参考图的用途类型（决定拼词映射与动态纪律词）。 */
+export const STUDIO_REF_PURPOSES = ['pose', 'outfit', 'composition', 'style', 'scene', 'general'] as const;
+export type StudioRefPurpose = (typeof STUDIO_REF_PURPOSES)[number];
+
+export const STUDIO_REF_PURPOSE_LABELS: Record<StudioRefPurpose, string> = {
+  pose: '姿势动作',
+  outfit: '服装穿搭',
+  composition: '构图视角',
+  style: '画风光影',
+  scene: '场景环境',
+  general: '通用参考',
+};
+
+/** 独立存放于 <dataDir>/studio/refs/ 的自定义参考图条目（不混入衣柜）。 */
+export interface StudioRefItem {
+  id: string;
+  title: string;
+  purpose: StudioRefPurpose;
+  desc: string;
+  tags: string[];
+  filename: string;
+  ext: string;
+  bytes: number;
+  width?: number;
+  height?: number;
+  createdAt: number;
+  updatedAt: number;
+  source: 'owner' | 'companion' | 'gallery';
+}
+
+/** 统一的单次附加参考图输入（试画工坊与伴侣工具共用：支持图库、相册、本地上传、聊天句柄、工作区路径）。 */
+export interface StudioExtraRefInput {
+  /** 自定义参考图 ID 或标题 */
+  refId?: string;
+  /** 历史相册记录 ID 或文件名 */
+  galleryId?: string;
+  /** 前端临时上传的图片 dataUrl */
+  dataUrl?: string;
+  /** 伴侣工具通用来源：参考图 ID/标题、相册文件名、聊天句柄 log:...、或本地/工作区图片路径 */
+  source?: string;
+  /** 参考用途（省略时：图库条默认沿用条目自带 purpose，其余默认 general） */
+  purpose?: StudioRefPurpose;
+  /** 本次参考补充说明（如“参考单手托腮坐姿”，省略时图库条沿用 desc） */
+  note?: string;
+  /** 展示名（可选） */
+  label?: string;
+}
 
 export interface StudioGalleryRecord {
   id: string;

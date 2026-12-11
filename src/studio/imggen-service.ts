@@ -6,7 +6,7 @@
  */
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { basename, extname, join } from 'node:path';
+import { basename, extname, isAbsolute, join, resolve } from 'node:path';
 import type { ToolOutcome } from 'cortico/core/types.ts';
 import { compressImageFileToJpeg, generateCloudImages } from './cloud-provider.ts';
 import {
@@ -27,7 +27,7 @@ import {
   parseImportedComfyWorkflow,
   type ComfyApiGraph,
 } from './comfy-workflow.ts';
-import { composeCloudDrawPrompt, composeLocalDrawPrompt } from './compose.ts';
+import { composeCloudDrawPrompt, composeLocalDrawPrompt, type ComposeExtraRef } from './compose.ts';
 import {
   findGalleryRecord,
   readGalleryRecords,
@@ -40,23 +40,37 @@ import {
   updateGalleryQqNote,
   writeImggenSettings,
 } from './imggen-store.ts';
-import type {
-  ComfyLoraItem,
-  StudioGalleryCategory,
-  StudioGalleryRecord,
-  StudioImggenSettings,
-  StudioProfile,
-  StudioStylePreset,
+import {
+  STUDIO_REF_PURPOSE_LABELS,
+  type ComfyLoraItem,
+  type StudioExtraRefInput,
+  type StudioGalleryCategory,
+  type StudioGalleryRecord,
+  type StudioImggenSettings,
+  type StudioProfile,
+  type StudioRefPurpose,
+  type StudioStylePreset,
 } from './imggen-types.ts';
 import {
   addStudioEntryImage,
   isValidLibraryCategory,
   scanStudioLibrary,
+  sniffStudioImage,
   upsertStudioEntry,
 } from './library.ts';
 import type { StudioLibraryCategory, StudioLibraryEntry } from './types.ts';
 import { formatPresetsSummary, readStudioPresets } from './presets.ts';
 import { deliverImagesToQq } from './qq-sender.ts';
+import {
+  addCustomRef,
+  deleteCustomRef,
+  findCustomRef,
+  formatCustomRefDetail,
+  formatCustomRefList,
+  normalizeRefPurpose,
+  readCustomRefs,
+  resolveCustomRefImagePath,
+} from './ref-library.ts';
 import { readWardrobeState } from './wardrobe.ts';
 
 export interface StudioDrawBlob {
@@ -78,6 +92,10 @@ export interface StudioDrawRuntimeHooks {
   }) => void | Promise<void>;
   /** 可选：将无损高清原图以 deliver:false 仅归档落库（绝不进 LLM 上下文），返回给 pet_say 展示给主人看高清图的句柄。 */
   registerHdBlob?: (blob: StudioDrawBlob) => Promise<string | null>;
+  /** 可选：按聊天附件句柄（如 log:xxxx.png）读取原始字节，供伴侣直接收录或临时引用主人发来的图片。 */
+  readChatBlob?: (handle: string) => { bytes: Buffer; mime: string } | null;
+  /** 可选：工作区根目录，便于解析伴侣传入的相对工作区图片路径。 */
+  workspaceDir?: string;
 }
 
 export interface StudioDrawRequest {
@@ -102,13 +120,17 @@ export interface StudioDrawRequest {
   seed?: number;
   steps?: number;
   cfg?: number;
-  /** 本地 ComfyUI 图生图重绘：可传相册记录 ID/文件名或直接传图片 dataUrl。 */
+  /** 是否显式发起图生图重绘（用于防呆校验，避免在不支持重绘的档案上静默降级）。 */
+  isRedraw?: boolean;
+  /** 本地 ComfyUI 图生图重绘：支持相册记录 ID/文件名、自定义参考图、聊天句柄 log:...、本地/工作区路径，或直接传图片 dataUrl。 */
   sourceFile?: string;
   initImageDataUrl?: string;
   denoise?: number;
-  /** 可选：从工坊历史相册额外挑选的参考图 ID/文件名列表（用于 Qwen 2.1 多图或云端多参考图）。 */
+  /** 统一附加参考图列表（支持图库参考图、相册、本地上传、聊天句柄、工作区路径，每张均可指定用途与备注）。 */
+  extraRefs?: StudioExtraRefInput[];
+  /** 兼容旧入参：从工坊历史相册额外挑选的参考图 ID/文件名列表。 */
   extraRefGalleryIds?: string[];
-  /** 可选：直接随本次请求上传的临时参考图 dataUrl 列表（最多 3 张，支持云端与 ComfyUI 多图参考）。 */
+  /** 兼容旧入参：直接随本次请求上传的临时参考图 dataUrl 列表。 */
   extraRefDataUrls?: string[];
   /** 未显式指定 outfits 时是否自动沿用衣柜当前穿着与默认穿搭（默认 true；画贴纸/摆件/底图可设为 false）。 */
   autoWardrobe?: boolean;
@@ -250,38 +272,330 @@ function fitRedrawSizeFromDims(w: number, h: number): string {
   return `${align(w * scale)}x${align(h * scale)}`;
 }
 
-/** 将前端直接传入的临时参考图 dataUrl 落盘到临时目录，供云端或本地 ComfyUI 统一作为 refPaths 使用，用完由调用方清理。 */
-function materializeExtraRefDataUrls(
-  dataUrls: string[] | undefined,
-  budget: number,
-): { paths: string[]; cleanup: () => void } {
-  if (!Array.isArray(dataUrls) || dataUrls.length === 0 || budget <= 0) {
-    return { paths: [], cleanup: () => {} };
+/** 判断某档案是否支持传入参考图（云端 refMode!=none 且 maxRefs>0；本地 comfyUseRefs 或 Qwen 默认支持）。 */
+function profileSupportsRefImages(profile: StudioProfile): boolean {
+  if (profile.backend === 'cloud') {
+    return profile.refMode !== 'none' && (profile.maxRefs ?? 6) > 0;
   }
-  const limit = Math.min(3, budget);
-  const parsedItems: Array<{ bytes: Buffer; ext: string }> = [];
-  for (const raw of dataUrls) {
-    if (parsedItems.length >= limit) break;
-    const parsed = parseDataUrlBytes(raw);
-    if (!parsed || parsed.bytes.length === 0 || parsed.bytes.length > 10 * 1024 * 1024) continue;
-    const ext = parsed.filename.split('.').pop() || 'png';
-    parsedItems.push({ bytes: parsed.bytes, ext });
+  const arch = normalizeComfyArch(profile.comfyArch);
+  const allow = profile.comfyUseRefs ?? COMFY_ARCH_PRESETS[arch].supportsRefImages;
+  return Boolean(allow) && (profile.maxRefs ?? 4) > 0;
+}
+
+/** 判断某档案是否支持本地图生图重绘。 */
+function profileSupportsRedraw(profile: StudioProfile): boolean {
+  return profile.backend === 'comfyui' && profile.comfyAllowRedraw !== false;
+}
+
+/** 清理伴侣传入的聊天 blob 句柄（兼容 `[blob log:xxx]`、`blob log:xxx`、`log:xxx` 等写法）。 */
+function extractBlobHandle(raw: string): string | null {
+  const s = raw.trim();
+  const bracket = s.match(/^\[blob\s+([^\s\]]+)/i);
+  if (bracket?.[1]) return bracket[1].trim();
+  const bare = s.match(/^blob[:\s]+([^\s\]]+)/i);
+  if (bare?.[1]) return bare[1].trim();
+  if (/^(?:log|media|event|blob):/i.test(s)) return s;
+  return null;
+}
+
+/** 统一解析灵活图片来源：支持聊天附件句柄 log:...、自定义参考图、相册记录、或工作区/本地图片路径。 */
+function resolveFlexibleImageSource(
+  dataDir: string,
+  rawSource: string,
+  hooks?: StudioDrawRuntimeHooks,
+): {
+  ok: true;
+  bytes: Buffer;
+  ext: string;
+  filename: string;
+  label: string;
+  absPath?: string;
+  sourceKind: 'ref_library' | 'gallery' | 'temp';
+  entryId: string;
+  defaultPurpose?: StudioRefPurpose;
+  defaultNote?: string;
+} | { ok: false; error: string } {
+  const raw = rawSource.trim();
+  if (!raw) return { ok: false, error: '图片来源不能为空' };
+
+  // 1. 聊天附件句柄（如 log:xxxx.png 或 [blob log:xxxx.png]）
+  const blobHandle = extractBlobHandle(raw);
+  if (blobHandle) {
+    if (!hooks?.readChatBlob) {
+      return { ok: false, error: `当前环境无法直接读取聊天附件「${blobHandle}」` };
+    }
+    const blob = hooks.readChatBlob(blobHandle);
+    if (!blob || blob.bytes.length === 0) {
+      return { ok: false, error: `未找到聊天附件「${blobHandle}」，请确认句柄拼写是否正确` };
+    }
+    const sniff = sniffStudioImage(blob.bytes);
+    if (!sniff) {
+      return { ok: false, error: `聊天附件「${blobHandle}」不是受支持的图片格式` };
+    }
+    const ext = sniff.ext === 'jpeg' ? 'jpg' : sniff.ext;
+    return {
+      ok: true,
+      bytes: blob.bytes,
+      ext,
+      filename: `chat-${blobHandle.replace(/[^\w.-]/g, '_')}.${ext}`,
+      label: `聊天图片(${blobHandle})`,
+      sourceKind: 'temp',
+      entryId: `blob:${blobHandle}`,
+    };
   }
-  if (parsedItems.length === 0) {
-    return { paths: [], cleanup: () => {} };
+
+  // 2. 自定义参考图库（按 ID 或标题）
+  const customHit = findCustomRef(dataDir, raw);
+  if (customHit) {
+    const abs = resolveCustomRefImagePath(dataDir, customHit);
+    if (!abs) return { ok: false, error: `自定义参考图「${customHit.title}」文件已不在磁盘上` };
+    return {
+      ok: true,
+      bytes: readFileSync(abs),
+      ext: customHit.ext || 'png',
+      filename: customHit.filename,
+      label: customHit.title,
+      absPath: abs,
+      sourceKind: 'ref_library',
+      entryId: customHit.id,
+      defaultPurpose: customHit.purpose,
+      defaultNote: customHit.desc || undefined,
+    };
   }
-  const dir = mkdtempSync(join(tmpdir(), 'cw-extra-ref-'));
-  const paths: string[] = [];
-  for (let i = 0; i < parsedItems.length; i += 1) {
-    const file = join(dir, `ref-${i + 1}.${parsedItems[i].ext}`);
-    writeFileSync(file, parsedItems[i].bytes);
-    paths.push(file);
+
+  // 3. 历史相册记录（按 ID 或文件名）
+  const galleryHit = findGalleryRecord(dataDir, raw);
+  if (galleryHit) {
+    const abs = resolveGalleryImagePath(dataDir, galleryHit);
+    if (!abs) return { ok: false, error: `相册图片文件 ${galleryHit.filename} 已不在磁盘上` };
+    return {
+      ok: true,
+      bytes: readFileSync(abs),
+      ext: galleryHit.ext || 'png',
+      filename: galleryHit.filename,
+      label: galleryHit.filename,
+      absPath: abs,
+      sourceKind: 'gallery',
+      entryId: galleryHit.id,
+    };
   }
+
+  // 4. 工作区相对路径或本地绝对文件路径
+  const candidates: string[] = [];
+  if (isAbsolute(raw)) {
+    candidates.push(raw);
+  } else {
+    if (hooks?.workspaceDir) candidates.push(resolve(hooks.workspaceDir, raw));
+    candidates.push(resolve(dataDir, raw));
+  }
+  for (const cand of candidates) {
+    if (!existsSync(cand)) continue;
+    try {
+      const bytes = readFileSync(cand);
+      const sniff = sniffStudioImage(bytes);
+      if (!sniff) {
+        return { ok: false, error: `文件「${raw}」不是有效的图片格式（仅支持 PNG/JPG/WebP/GIF）` };
+      }
+      const ext = sniff.ext === 'jpeg' ? 'jpg' : sniff.ext;
+      return {
+        ok: true,
+        bytes,
+        ext,
+        filename: basename(cand) || `local.${ext}`,
+        label: basename(cand) || raw,
+        absPath: cand,
+        sourceKind: 'temp',
+        entryId: `file:${basename(cand)}`,
+      };
+    } catch {
+      return { ok: false, error: `无法读取本地图片文件「${raw}」` };
+    }
+  }
+
   return {
-    paths,
+    ok: false,
+    error: `未找到图片「${raw}」（支持自定义参考图标题/ID、相册文件名、聊天图片句柄 log:... 或本地/工作区图片路径）`,
+  };
+}
+
+/** 合并自定义参考图库自带的详细描述与单次临时补充 note：保留库内详细描述不丢失，额外 note 自动追加去重。 */
+function mergeRefNote(defaultDesc: string | undefined, extraNote: string | undefined): string | undefined {
+  const base = (defaultDesc ?? '').trim();
+  const extra = (extraNote ?? '').trim();
+  if (!base) return extra || undefined;
+  if (!extra) return base;
+  if (base === extra || base.includes(extra)) return base;
+  if (extra.includes(base)) return extra;
+  return `${base}；本次补充：${extra}`;
+}
+
+/** 统一解析所有附加参考图（兼容新 extraRefs 与旧 extraRefGalleryIds / extraRefDataUrls），按需落盘临时字节并返回清理函数。 */
+function resolveUnifiedExtraRefs(
+  dataDir: string,
+  req: Pick<StudioDrawRequest, 'extraRefs' | 'extraRefGalleryIds' | 'extraRefDataUrls'>,
+  options: { materialize: boolean; hooks?: StudioDrawRuntimeHooks },
+): {
+  items: ComposeExtraRef[];
+  missing: string[];
+  cleanup: () => void;
+} {
+  const inputs: StudioExtraRefInput[] = [];
+  if (Array.isArray(req.extraRefs) && req.extraRefs.length > 0) {
+    inputs.push(...req.extraRefs);
+  }
+  // 兼容未迁移旧调用方传入的 extraRefGalleryIds 与 extraRefDataUrls
+  if (Array.isArray(req.extraRefGalleryIds)) {
+    const existingGallery = new Set(inputs.map((x) => x.galleryId).filter(Boolean));
+    for (const id of req.extraRefGalleryIds) {
+      const clean = cleanStr(id, 160);
+      if (!clean || existingGallery.has(clean)) continue;
+      inputs.push({ galleryId: clean, purpose: 'general' });
+    }
+  }
+  if (Array.isArray(req.extraRefDataUrls)) {
+    const existingUrls = new Set(inputs.map((x) => x.dataUrl).filter(Boolean));
+    for (let i = 0; i < req.extraRefDataUrls.length; i += 1) {
+      const url = req.extraRefDataUrls[i];
+      if (typeof url !== 'string' || !url || existingUrls.has(url)) continue;
+      inputs.push({ dataUrl: url, label: `本地上传参考图 #${i + 1}`, purpose: 'general' });
+    }
+  }
+
+  if (inputs.length === 0) {
+    return { items: [], missing: [], cleanup: () => {} };
+  }
+
+  let tempDir: string | null = null;
+  let tempCounter = 0;
+  const writeTempBytes = (bytes: Buffer, ext: string): string => {
+    if (!tempDir) tempDir = mkdtempSync(join(tmpdir(), 'cw-extra-ref-'));
+    tempCounter += 1;
+    const file = join(tempDir, `ref-${tempCounter}.${ext || 'png'}`);
+    writeFileSync(file, bytes);
+    return file;
+  };
+
+  const items: ComposeExtraRef[] = [];
+  const missing: string[] = [];
+  const seenKeys = new Set<string>();
+
+  for (let i = 0; i < inputs.length && items.length < 10; i += 1) {
+    const raw = inputs[i];
+    if (!raw || typeof raw !== 'object') continue;
+    const explicitPurpose = raw.purpose ? normalizeRefPurpose(raw.purpose) : undefined;
+    const explicitNote = cleanStr(raw.note, 400);
+    const explicitLabel = cleanStr(raw.label, 80);
+
+    // 1. 前端上传 dataUrl
+    if (typeof raw.dataUrl === 'string' && raw.dataUrl.trim()) {
+      const key = `upload:${i}:${raw.dataUrl.slice(0, 64)}`;
+      if (seenKeys.has(key)) continue;
+      seenKeys.add(key);
+      let path = '';
+      if (options.materialize) {
+        const parsed = parseDataUrlBytes(raw.dataUrl);
+        if (!parsed || parsed.bytes.length === 0 || parsed.bytes.length > 10 * 1024 * 1024) {
+          missing.push(explicitLabel || `本地上传参考图 #${i + 1}（格式或大小无效）`);
+          continue;
+        }
+        const ext = parsed.filename.split('.').pop() || 'png';
+        path = writeTempBytes(parsed.bytes, ext);
+      }
+      items.push({
+        path,
+        sourceKind: 'upload',
+        entryId: `upload-${i + 1}`,
+        label: explicitLabel || `本地上传参考图 #${i + 1}`,
+        purpose: explicitPurpose ?? 'general',
+        ...(explicitNote ? { note: explicitNote } : {}),
+      });
+      continue;
+    }
+
+    // 2. 自定义参考图库条目
+    if (typeof raw.refId === 'string' && raw.refId.trim()) {
+      const hit = findCustomRef(dataDir, raw.refId.trim());
+      if (!hit) {
+        missing.push(`参考图「${raw.refId.trim()}」`);
+        continue;
+      }
+      const abs = resolveCustomRefImagePath(dataDir, hit);
+      if (!abs) {
+        missing.push(`参考图「${hit.title}」（文件缺失）`);
+        continue;
+      }
+      if (seenKeys.has(abs)) continue;
+      seenKeys.add(abs);
+      const mergedNote = mergeRefNote(hit.desc, explicitNote);
+      items.push({
+        path: abs,
+        sourceKind: 'ref_library',
+        entryId: hit.id,
+        label: explicitLabel || hit.title,
+        purpose: explicitPurpose ?? hit.purpose,
+        ...(mergedNote ? { note: mergedNote } : {}),
+      });
+      continue;
+    }
+
+    // 3. 历史相册条目
+    if (typeof raw.galleryId === 'string' && raw.galleryId.trim()) {
+      const rec = findGalleryRecord(dataDir, raw.galleryId.trim());
+      if (!rec) {
+        missing.push(`相册图「${raw.galleryId.trim()}」`);
+        continue;
+      }
+      const abs = resolveGalleryImagePath(dataDir, rec);
+      if (!abs) {
+        missing.push(`相册图「${rec.filename}」（文件缺失）`);
+        continue;
+      }
+      if (seenKeys.has(abs)) continue;
+      seenKeys.add(abs);
+      items.push({
+        path: abs,
+        sourceKind: 'gallery',
+        entryId: rec.id,
+        label: explicitLabel || rec.filename,
+        purpose: explicitPurpose ?? 'general',
+        ...(explicitNote ? { note: explicitNote } : {}),
+      });
+      continue;
+    }
+
+    // 4. 伴侣工具通用 source（支持自定义参考图、聊天句柄 log:...、相册文件名、本地/工作区路径）
+    if (typeof raw.source === 'string' && raw.source.trim()) {
+      const resolved = resolveFlexibleImageSource(dataDir, raw.source.trim(), options.hooks);
+      if (!resolved.ok) {
+        missing.push(resolved.error);
+        continue;
+      }
+      const dedupeKey = resolved.absPath || resolved.entryId;
+      if (seenKeys.has(dedupeKey)) continue;
+      seenKeys.add(dedupeKey);
+      let path = resolved.absPath || '';
+      if (!path && options.materialize) {
+        path = writeTempBytes(resolved.bytes, resolved.ext);
+      }
+      const mergedNote = mergeRefNote(resolved.defaultNote, explicitNote);
+      items.push({
+        path,
+        sourceKind: resolved.sourceKind,
+        entryId: resolved.entryId,
+        label: explicitLabel || resolved.label,
+        purpose: explicitPurpose ?? resolved.defaultPurpose ?? 'general',
+        ...(mergedNote ? { note: mergedNote } : {}),
+      });
+    }
+  }
+
+  return {
+    items,
+    missing,
     cleanup: () => {
+      if (!tempDir) return;
       try {
-        rmSync(dir, { recursive: true, force: true });
+        rmSync(tempDir, { recursive: true, force: true });
       } catch {
         // 忽略临时目录清理异常
       }
@@ -289,27 +603,27 @@ function materializeExtraRefDataUrls(
   };
 }
 
-/** 解析用户额外勾选的相册参考图 ID/文件名，去重并限制上限。 */
-function resolveExtraGalleryRefs(
-  dataDir: string,
-  ids: string[] | undefined,
-  existingPaths: string[],
-  maxTotalRefs: number,
-): Array<{ id: string; filename: string; path: string }> {
-  if (!Array.isArray(ids) || ids.length === 0) return [];
-  const seen = new Set<string>(existingPaths);
-  const out: Array<{ id: string; filename: string; path: string }> = [];
-  const budget = Math.max(0, maxTotalRefs - existingPaths.length);
-  for (const raw of ids) {
-    if (out.length >= budget) break;
-    const key = cleanStr(raw, 160);
-    if (!key) continue;
-    const rec = findGalleryRecord(dataDir, key);
-    if (!rec) continue;
-    const absPath = resolveGalleryImagePath(dataDir, rec);
-    if (!absPath || seen.has(absPath)) continue;
-    seen.add(absPath);
-    out.push({ id: rec.id, filename: rec.filename, path: absPath });
+/** 解析伴侣工具传入的 refs 参数（支持字符串数组、对象数组或混合数组）。 */
+export function parseToolExtraRefs(raw: unknown): StudioExtraRefInput[] {
+  if (!raw) return [];
+  const arr = Array.isArray(raw) ? raw : [raw];
+  const out: StudioExtraRefInput[] = [];
+  for (const item of arr) {
+    if (typeof item === 'string') {
+      const s = item.trim();
+      if (s) out.push({ source: s });
+      continue;
+    }
+    if (item && typeof item === 'object') {
+      const o = item as Record<string, unknown>;
+      const source = cleanStr(o.source ?? o.ref ?? o.file ?? o.id ?? o.title, 260);
+      if (!source) continue;
+      const purpose = o.purpose ? normalizeRefPurpose(o.purpose) : undefined;
+      const note = cleanStr(o.note ?? o.desc, 400) || undefined;
+      const label = cleanStr(o.label ?? o.title, 80) || undefined;
+      out.push({ source, ...(purpose ? { purpose } : {}), ...(note ? { note } : {}), ...(label ? { label } : {}) });
+    }
+    if (out.length >= 8) break;
   }
   return out;
 }
@@ -367,12 +681,16 @@ export function buildImggenEnvLine(dataDir: string): string {
   const styleTip = styleNames.length > 0
     ? ` 可用画风包：${styleNames.slice(0, 6).join('、')}${styleNames.length > 6 ? '等' : ''}（传 style="画风名" 生效）。`
     : '';
+  const customRefCount = readCustomRefs(dataDir).length;
+  const refLibTip = customRefCount > 0
+    ? ` 自定义参考图库共 ${customRefCount} 张（查/存用 companion_draw 的 refs_list/refs_add，云端或 Qwen 支持在 draw 时用 refs 引用姿势/服装/构图图，也可临时直传聊天图 log:... 或工作区路径）。`
+    : ' 支持在 companion_draw 中用 refs_add 把主人发的姿势/服装参考图收进自定义参考图库，或用 refs 临时传图参考（云端/Qwen 档案有效）。';
   if (active.backend === 'comfyui') {
     const guide = resolveLocalPromptGuide(active);
     const outfitTip = resolveLocalPromptMode(active) === 'direct' ? ` ${DIRECT_OUTFIT_GUIDE}` : '';
-    return `内置生图工坊已启用：当前档案「${active.name}」（本地 ComfyUI · ${comfyArchLabel(active.comfyArch)}，${qqText}）。写词要求：${guide} 人物/服饰 LoRA 与激活词由系统按衣柜自动拼接，无需手写。${outfitTip}${styleTip}`;
+    return `内置生图工坊已启用：当前档案「${active.name}」（本地 ComfyUI · ${comfyArchLabel(active.comfyArch)}，${qqText}）。写词要求：${guide} 人物/服饰 LoRA 与激活词由系统按衣柜自动拼接，无需手写。${outfitTip}${styleTip}${refLibTip}`;
   }
-  return `内置生图工坊已启用：当前档案「${active.name}」（云端 · ${active.model || '未填模型'}，默认尺寸 ${active.size || '1024x1024'}，${qqText}）。拍照/画图用 companion_draw（云端同样支持传 size 参数如 16:9/3:4/横版/竖版 覆盖画幅），查关键词词表用 companion_draw(action="keywords")。${styleTip}`;
+  return `内置生图工坊已启用：当前档案「${active.name}」（云端 · ${active.model || '未填模型'}，默认尺寸 ${active.size || '1024x1024'}，${qqText}）。拍照/画图用 companion_draw（云端同样支持传 size 参数如 16:9/3:4/横版/竖版 覆盖画幅），查关键词词表用 companion_draw(action="keywords")。${styleTip}${refLibTip}`;
 }
 
 /** 免费预览拼词（供试画工坊使用，云端与本地自动分流）。 */
@@ -387,6 +705,9 @@ export function previewStudioDrawPrompt(
   const wardrobe = settings.autoWearFromWardrobe ? readWardrobeState(dataDir) : null;
   const stylePreset = resolveStylePreset(dataDir, settings, req.style, profile.backend === 'comfyui');
   const styleMissing = cleanStr(req.style, 48) && !stylePreset ? [`画风「${cleanStr(req.style, 48)}」`] : [];
+
+  const previewExtra = resolveUnifiedExtraRefs(dataDir, req, { materialize: false });
+  const hasInitPreview = Boolean(req.initImageDataUrl || req.sourceFile?.trim()) && profileSupportsRedraw(profile);
 
   if (profile.backend === 'comfyui') {
     const enrichedProfile: StudioProfile = {
@@ -411,27 +732,12 @@ export function previewStudioDrawPrompt(
       currentWardrobeOutfit: req.autoWardrobe === false ? undefined : (wardrobe?.currentOutfit || undefined),
       disableAutoOutfit: req.autoWardrobe === false,
       stylePreset,
+      extraRefs: previewExtra.items,
+      hasInitImage: hasInitPreview,
       maxRefs: profile.maxRefs ?? 4,
       extraLoras: enrichLorasWithTriggers(dataDir, req.extraLoras, settings.comfyLaunchCommand),
       negative: req.negative,
     });
-    const extraGalleryRefs = resolveExtraGalleryRefs(
-      dataDir,
-      req.extraRefGalleryIds,
-      composed.refs.map((r) => r.path),
-      profile.maxRefs ?? 4,
-    );
-    const localUploadCount = Math.min(
-      3,
-      Math.max(0, (profile.maxRefs ?? 4) - composed.refs.length - extraGalleryRefs.length),
-      Array.isArray(req.extraRefDataUrls) ? req.extraRefDataUrls.filter(Boolean).length : 0,
-    );
-    const uploadedRefPreview = Array.from({ length: localUploadCount }, (_, i) => ({
-      category: 'upload',
-      entryId: `upload-${i + 1}`,
-      name: `本地上传参考图 #${i + 1}`,
-      note: '临时上传参考图',
-    }));
     return {
       backend: 'comfyui' as const,
       arch: composed.arch,
@@ -443,13 +749,15 @@ export function previewStudioDrawPrompt(
       loras: composed.loras,
       loraNotes: composed.loraNotes,
       stylePreset: stylePreset?.name,
-      refs: [
-        ...composed.refs.map((r) => ({ category: r.category, entryId: r.entryId, name: r.name, note: r.note })),
-        ...extraGalleryRefs.map((g) => ({ category: 'gallery', entryId: g.id, name: g.filename, note: '相册参考图' })),
-        ...uploadedRefPreview,
-      ],
+      refs: composed.refs.map((r) => ({
+        category: r.category,
+        entryId: r.entryId,
+        name: r.name,
+        note: r.note,
+        ...(r.purpose ? { purpose: r.purpose } : {}),
+      })),
       outfitNote: composed.outfitNote,
-      missing: [...composed.missing, ...styleMissing],
+      missing: [...composed.missing, ...styleMissing, ...previewExtra.missing],
       noImage: composed.noImage,
     };
   }
@@ -471,37 +779,23 @@ export function previewStudioDrawPrompt(
     currentWardrobeOutfit: req.autoWardrobe === false ? undefined : (wardrobe?.currentOutfit || undefined),
     disableAutoOutfit: req.autoWardrobe === false,
     stylePreset,
+    extraRefs: previewExtra.items,
     maxRefs: profile?.maxRefs ?? 6,
     redrawDiscipline: settings.redrawDiscipline,
   });
-  const extraGalleryRefs = resolveExtraGalleryRefs(
-    dataDir,
-    req.extraRefGalleryIds,
-    composed.refs.map((r) => r.path),
-    profile?.maxRefs ?? 6,
-  );
-  const cloudUploadCount = Math.min(
-    3,
-    Math.max(0, (profile?.maxRefs ?? 6) - composed.refs.length - extraGalleryRefs.length),
-    Array.isArray(req.extraRefDataUrls) ? req.extraRefDataUrls.filter(Boolean).length : 0,
-  );
-  const cloudUploadPreview = Array.from({ length: cloudUploadCount }, (_, i) => ({
-    category: 'upload',
-    entryId: `upload-${i + 1}`,
-    name: `本地上传参考图 #${i + 1}`,
-    note: '临时上传参考图',
-  }));
   return {
     backend: 'cloud' as const,
     prompt: composed.prompt,
     stylePreset: stylePreset?.name,
-    refs: [
-      ...composed.refs.map((r) => ({ category: r.category, entryId: r.entryId, name: r.name, note: r.note })),
-      ...extraGalleryRefs.map((g) => ({ category: 'gallery', entryId: g.id, name: g.filename, note: '相册参考图' })),
-      ...cloudUploadPreview,
-    ],
+    refs: composed.refs.map((r) => ({
+      category: r.category,
+      entryId: r.entryId,
+      name: r.name,
+      note: r.note,
+      ...(r.purpose ? { purpose: r.purpose } : {}),
+    })),
     outfitNote: composed.outfitNote,
-    missing: [...composed.missing, ...styleMissing],
+    missing: [...composed.missing, ...styleMissing, ...previewExtra.missing],
     noImage: composed.noImage,
   };
 }
@@ -666,12 +960,68 @@ export async function executeStudioDraw(
       ? false
       : settings.qq.mode !== 'off' && settings.qq.autoSend;
 
+  // 防呆校验 1：请求了图生图重绘，但当前档案不支持重绘时直接明确拦截，不悄悄降级为纯文生图
+  const wantsRedraw = req.isRedraw === true || Boolean(req.initImageDataUrl) || Boolean(req.sourceFile?.trim());
+  if (wantsRedraw && !profileSupportsRedraw(profile)) {
+    const redrawProfiles = settings.profiles.filter(profileSupportsRedraw).map((p) => `「${p.name}」(${p.id})`);
+    const hint = redrawProfiles.length > 0
+      ? `可切换到支持重绘的本地档案：${redrawProfiles.join('、')}`
+      : '当前尚无开启图生图重绘的本地档案，请先在生图工坊档案设置中勾选「允许图生图重绘」';
+    const reason = profile.backend === 'cloud'
+      ? `当前档案「${profile.name}」为云端档案，不支持图生图重绘（云端请改用 draw 配合 refs 参数传入参考图）。${hint}。`
+      : `当前本地档案「${profile.name}」未开启图生图重绘。${hint}。`;
+    return { ok: false, message: reason, records: [], composedPrompt: '', qqNote: '' };
+  }
+
+  // 防呆校验 2：请求了附加参考图，但当前档案不支持传入参考图时直接明确拦截
+  const hasRequestedExtraRefs = Boolean(
+    (req.extraRefs && req.extraRefs.length > 0)
+    || (req.extraRefGalleryIds && req.extraRefGalleryIds.length > 0)
+    || (req.extraRefDataUrls && req.extraRefDataUrls.length > 0),
+  );
+  if (hasRequestedExtraRefs && !profileSupportsRefImages(profile)) {
+    const refProfiles = settings.profiles.filter(profileSupportsRefImages).map((p) => `「${p.name}」(${p.id})`);
+    const hint = refProfiles.length > 0
+      ? `请切换到支持多图参考的档案：${refProfiles.join('、')}`
+      : '请改用云端档案或在本地档案设置中开启「传入参考图」（如 Qwen-Image 2.1）';
+    return {
+      ok: false,
+      message: `当前档案「${profile.name}」不支持传入参考图。${hint}，或移除参考图后纯文生图。`,
+      records: [],
+      composedPrompt: '',
+      qqNote: '',
+    };
+  }
+
   // ── 分支 A：本地 ComfyUI ──
   if (profile.backend === 'comfyui') {
     const enrichedProfile: StudioProfile = {
       ...profile,
       comfyDefaultLoras: enrichLorasWithTriggers(dataDir, profile.comfyDefaultLoras, settings.comfyLaunchCommand),
     };
+
+    // 先解析可选图生图底图（支持 dataUrl、相册文件、自定义参考图、聊天附件句柄 log:...、本地/工作区图片路径）
+    let initImage: { bytes: Buffer; filename: string } | undefined;
+    let initImageDims: { width: number; height: number } | null = null;
+    if (wantsRedraw) {
+      if (req.initImageDataUrl) {
+        const parsed = parseDataUrlBytes(req.initImageDataUrl);
+        if (!parsed) {
+          return { ok: false, message: '上传的重绘底图格式无效。', records: [], composedPrompt: '', qqNote: '' };
+        }
+        initImage = parsed;
+        initImageDims = sniffImageDims(parsed.bytes);
+      } else if (req.sourceFile?.trim()) {
+        const resolved = resolveFlexibleImageSource(dataDir, req.sourceFile.trim(), hooks);
+        if (!resolved.ok) {
+          return { ok: false, message: resolved.error, records: [], composedPrompt: '', qqNote: '' };
+        }
+        initImage = { bytes: resolved.bytes, filename: resolved.filename };
+        initImageDims = sniffImageDims(resolved.bytes);
+      }
+    }
+
+    const resolvedExtra = resolveUnifiedExtraRefs(dataDir, req, { materialize: true, hooks });
     const composed = composeLocalDrawPrompt({
       dataDir,
       library,
@@ -690,49 +1040,24 @@ export async function executeStudioDraw(
       currentWardrobeOutfit: req.autoWardrobe === false ? undefined : (wardrobe?.currentOutfit || undefined),
       disableAutoOutfit: req.autoWardrobe === false,
       stylePreset,
+      extraRefs: resolvedExtra.items,
+      hasInitImage: Boolean(initImage),
       maxRefs: profile.maxRefs ?? 4,
       extraLoras: enrichLorasWithTriggers(dataDir, req.extraLoras, settings.comfyLaunchCommand),
       negative: req.negative,
     });
     if (styleMissing.length) composed.missing.push(...styleMissing);
+    if (resolvedExtra.missing.length) composed.missing.push(...resolvedExtra.missing);
 
-    // 解析可选图生图底图（相册文件或直接上传的 dataUrl；若档案关闭了图生图重绘则自动跳过）
-    let initImage: { bytes: Buffer; filename: string } | undefined;
-    let initImageDims: { width: number; height: number } | null = null;
-    if (profile.comfyAllowRedraw !== false) {
-      if (req.initImageDataUrl) {
-        const parsed = parseDataUrlBytes(req.initImageDataUrl);
-        if (!parsed) {
-          return { ok: false, message: '上传的重绘底图格式无效。', records: [], composedPrompt: composed.prompt, qqNote: '' };
-        }
-        initImage = parsed;
-        initImageDims = sniffImageDims(parsed.bytes);
-      } else if (req.sourceFile?.trim()) {
-        const hit = findGalleryRecord(dataDir, req.sourceFile.trim());
-        if (!hit) {
-          return { ok: false, message: `未在相册中找到底图「${req.sourceFile.trim()}」。`, records: [], composedPrompt: composed.prompt, qqNote: '' };
-        }
-        const absPath = resolveGalleryImagePath(dataDir, hit);
-        if (!absPath) {
-          return { ok: false, message: `相册图片文件 ${hit.filename} 已不在磁盘上。`, records: [], composedPrompt: composed.prompt, qqNote: '' };
-        }
-        const rawBytes = readFileSync(absPath);
-        initImage = { bytes: rawBytes, filename: hit.filename };
-        initImageDims = (hit.width && hit.height)
-          ? { width: hit.width, height: hit.height }
-          : sniffImageDims(rawBytes);
-      }
+    const effectiveLocalRefPaths = composed.refs.map((r) => r.path).filter(Boolean);
+
+    let customWorkflowGraph: ComfyApiGraph | null = null;
+    try {
+      customWorkflowGraph = await resolveCustomWorkflowGraph(dataDir, profile);
+    } catch (err) {
+      resolvedExtra.cleanup();
+      throw err;
     }
-
-    const extraGalleryRefs = resolveExtraGalleryRefs(
-      dataDir,
-      req.extraRefGalleryIds,
-      composed.refs.map((r) => r.path),
-      profile.maxRefs ?? 4,
-    );
-    const localRefPaths = [...composed.refs.map((r) => r.path), ...extraGalleryRefs.map((g) => g.path)];
-
-    const customWorkflowGraph = await resolveCustomWorkflowGraph(dataDir, profile);
     const explicitSize = cleanStr(req.size, 32);
     const size = explicitSize
       || (initImage && initImageDims ? fitRedrawSizeFromDims(initImageDims.width, initImageDims.height) : '')
@@ -740,12 +1065,6 @@ export async function executeStudioDraw(
       || '1024x1024';
 
     const runCore = async (ctx?: { signal?: AbortSignal; setProgress?: (text: string) => void }) => {
-      const localMaxRefs = profile.maxRefs ?? 4;
-      const uploadedRefs = materializeExtraRefDataUrls(
-        req.extraRefDataUrls,
-        Math.max(0, localMaxRefs - localRefPaths.length),
-      );
-      const effectiveLocalRefPaths = [...localRefPaths, ...uploadedRefs.paths];
       let gen: Awaited<ReturnType<typeof generateComfyImages>>;
       try {
         gen = await generateComfyImages({
@@ -769,7 +1088,7 @@ export async function executeStudioDraw(
           onProgress: ctx?.setProgress,
         });
       } finally {
-        uploadedRefs.cleanup();
+        resolvedExtra.cleanup();
       }
 
       const savedItems: Array<{ record: StudioGalleryRecord; absPath: string; bytes: Buffer; mime: string }> = [];
@@ -971,6 +1290,7 @@ export async function executeStudioDraw(
   }
 
   // ── 分支 B：云端多协议 ──
+  const resolvedCloudExtra = resolveUnifiedExtraRefs(dataDir, req, { materialize: true, hooks });
   const composed = composeCloudDrawPrompt({
     dataDir,
     library,
@@ -988,28 +1308,17 @@ export async function executeStudioDraw(
     currentWardrobeOutfit: req.autoWardrobe === false ? undefined : (wardrobe?.currentOutfit || undefined),
     disableAutoOutfit: req.autoWardrobe === false,
     stylePreset,
+    extraRefs: resolvedCloudExtra.items,
     maxRefs: profile.maxRefs,
     redrawDiscipline: settings.redrawDiscipline,
   });
   if (styleMissing.length) composed.missing.push(...styleMissing);
+  if (resolvedCloudExtra.missing.length) composed.missing.push(...resolvedCloudExtra.missing);
 
   const apiKey = resolveProfileApiKey(dataDir, profile.id, profile.apiKeyEnv);
   const size = cleanStr(req.size, 32) || profile.size || '1024x1024';
-  const cloudMaxRefs = profile.maxRefs ?? 6;
-  const extraGalleryRefs = resolveExtraGalleryRefs(
-    dataDir,
-    req.extraRefGalleryIds,
-    composed.refs.map((r) => r.path),
-    cloudMaxRefs,
-  );
-  const baseCloudRefPaths = [...composed.refs.map((r) => r.path), ...extraGalleryRefs.map((g) => g.path)];
+  const cloudRefPaths = composed.refs.map((r) => r.path).filter(Boolean);
   const runCloudCore = async () => {
-    const uploadedCloudRefs = materializeExtraRefDataUrls(
-      req.extraRefDataUrls,
-      Math.max(0, cloudMaxRefs - baseCloudRefPaths.length),
-    );
-    const cloudRefPaths = [...baseCloudRefPaths, ...uploadedCloudRefs.paths];
-
     let generated: Awaited<ReturnType<typeof generateCloudImages>>;
     try {
       generated = await generateCloudImages({
@@ -1023,7 +1332,7 @@ export async function executeStudioDraw(
         compressRefMaxEdge: settings.compressRefMaxEdge,
       });
     } finally {
-      uploadedCloudRefs.cleanup();
+      resolvedCloudExtra.cleanup();
     }
 
     const savedItems: Array<{ record: StudioGalleryRecord; absPath: string; bytes: Buffer; mime: string }> = [];
@@ -1263,17 +1572,91 @@ export async function handleImggenTool(
     for (const p of settings.profiles) {
       const mark = p.id === settings.activeProfileId ? '（当前）' : '';
       const sizeText = `默认尺寸 ${p.size || '1024x1024'}`;
+      const caps: string[] = [];
+      if (profileSupportsRefImages(p)) caps.push('多图参考');
+      if (profileSupportsRedraw(p)) caps.push('可重绘');
+      const capTag = caps.length > 0 ? ` [${caps.join(' / ')}]` : '';
       const desc = p.backend === 'cloud'
         ? `云端 ${p.model || '未填模型'}，${sizeText}`
         : `本地 ComfyUI · ${comfyArchLabel(p.comfyArch)}，${sizeText}（写词：${resolveLocalPromptGuide(p)}）`;
-      lines.push(`- ${p.name} [id=${p.id}]${mark}：${desc}`);
+      lines.push(`- ${p.name} [id=${p.id}]${capTag}${mark}：${desc}`);
     }
     if ((settings.stylePresets ?? []).length > 0) {
       lines.push(`可用画风快捷包：${settings.stylePresets.map((s) => s.name).join('、')}（draw 时传 style="画风名" 即可一键叠加）。`);
     }
-    lines.push('提示：以上所有云端与本地档案均可在 companion_draw 中通过 size 参数（如 16:9 / 3:4 / 9:16 / 1920x1080 / 横版 / 竖版）按次覆盖画幅。');
+    lines.push('提示：以上所有云端与本地档案均可在 companion_draw 中通过 size 参数（如 16:9 / 3:4 / 9:16 / 1920x1080 / 横版 / 竖版）按次覆盖画幅；标有 [多图参考] 的档案支持传 refs 参数，标有 [可重绘] 的档案支持 action="redraw"。');
     lines.push(`提示（本地直写档案如 Krea2/MOSS/Anima/SDXL）：${DIRECT_OUTFIT_GUIDE}`);
     return lines.join('\n');
+  }
+
+  if (action === 'refs_list') {
+    const settings = readImggenSettings(dataDir);
+    const items = readCustomRefs(dataDir);
+    const limit = typeof args.limit === 'number' && Number.isFinite(args.limit)
+      ? Math.max(1, Math.min(50, Math.round(args.limit)))
+      : settings.refListLimit;
+    const includeDesc = typeof args.with_desc === 'boolean'
+      ? args.with_desc
+      : typeof args.withDesc === 'boolean'
+        ? args.withDesc
+        : settings.refListIncludeDesc;
+    return formatCustomRefList(items, {
+      purpose: cleanStr(args.purpose, 24) || undefined,
+      tag: cleanStr(args.tag, 32) || undefined,
+      q: cleanStr(args.q, 60) || undefined,
+      limit,
+      includeTags: settings.refListIncludeTags,
+      includeDesc,
+    });
+  }
+
+  if (action === 'refs_get') {
+    const target = cleanStr(args.ref ?? args.title ?? args.id ?? args.name, 120);
+    if (!target) return '查询参考图详情请提供 title / id / ref。';
+    const hit = findCustomRef(dataDir, target);
+    if (!hit) return `未找到自定义参考图「${target}」，可先用 action="refs_list" 查看清单。`;
+    const detail = formatCustomRefDetail(hit);
+    if (args.with_image === true || args.withImage === true) {
+      const abs = resolveCustomRefImagePath(dataDir, hit);
+      if (abs) {
+        const bytes = readFileSync(abs);
+        const mime = hit.ext === 'jpg' || hit.ext === 'jpeg' ? 'image/jpeg' : `image/${hit.ext || 'png'}`;
+        return {
+          text: detail,
+          blobs: [{ bytes, mime, name: hit.filename, fallbackText: `[自定义参考图 ${hit.title}]` }],
+        };
+      }
+    }
+    return detail;
+  }
+
+  if (action === 'refs_add') {
+    const title = cleanStr(args.title ?? args.name, 60);
+    const fileRaw = cleanStr(args.file ?? args.source ?? args.source_file, 260);
+    if (!title) return { text: '收录自定义参考图需要填写 title（标题，如「窗边抱膝坐姿」）。', failed: true };
+    if (!fileRaw) return { text: '收录自定义参考图需要提供 file（聊天图片句柄 log:...、本地/工作区图片路径或相册文件名）。', failed: true };
+    const resolved = resolveFlexibleImageSource(dataDir, fileRaw, hooks);
+    if (!resolved.ok) return { text: `收录失败：${resolved.error}`, failed: true };
+    try {
+      const saved = addCustomRef(dataDir, {
+        title,
+        purpose: args.purpose,
+        desc: cleanStr(args.desc ?? args.description ?? args.note, 400),
+        tags: (args.tags as string[] | string | undefined),
+        bytes: resolved.bytes,
+        source: resolved.sourceKind === 'gallery' ? 'gallery' : 'companion',
+      });
+      return `已将图片收录进自定义参考图库：「${saved.title}」[id=${saved.id}]（用途：${STUDIO_REF_PURPOSE_LABELS[saved.purpose]}）。以后画图时在 companion_draw 传入 refs=["${saved.title}"] 即可按此用途参考！`;
+    } catch (err) {
+      return { text: `收录失败：${err instanceof Error ? err.message : String(err)}`, failed: true };
+    }
+  }
+
+  if (action === 'refs_remove') {
+    const target = cleanStr(args.ref ?? args.title ?? args.id ?? args.name, 120);
+    if (!target) return '删除自定义参考图需要提供 id 或 title。';
+    const res = deleteCustomRef(dataDir, target);
+    return res.removed ? `已从自定义参考图库删除「${res.title ?? target}」。` : `未找到自定义参考图「${target}」。`;
   }
 
   if (action === 'use_profile') {
@@ -1388,11 +1771,12 @@ export async function handleImggenTool(
   // action === 'draw' 或 'redraw'
   try {
     const sourceFile = action === 'redraw'
-      ? (cleanStr(args.source_file ?? args.file, 120) || readGalleryRecords(dataDir)[0]?.filename || '')
-      : cleanStr(args.source_file, 120) || undefined;
+      ? (cleanStr(args.source_file ?? args.file, 260) || readGalleryRecords(dataDir)[0]?.filename || '')
+      : cleanStr(args.source_file, 260) || undefined;
     if (action === 'redraw' && !sourceFile) {
-      return { text: '相册里还没有可供重绘的底图。', failed: true };
+      return { text: '未指定底图且相册为空，请传入 source_file（相册文件名、聊天图片句柄 log:...、自定义参考图或本地图片路径）。', failed: true };
     }
+    const extraRefs = parseToolExtraRefs(args.refs ?? args.extra_refs);
     const parsedOutfits = cleanStrArr(args.outfits);
     // 区分「省略不传 outfits（自动沿用衣柜此刻穿着）」与「显式传 outfits: [] / "" 或 auto_wardrobe: false（本次自由穿搭，不套衣柜服装）」
     const explicitFreeOutfit = args.auto_wardrobe === false
@@ -1421,7 +1805,9 @@ export async function handleImggenTool(
         negative: cleanStr(args.negative, 600) || undefined,
         seed: typeof args.seed === 'number' ? args.seed : undefined,
         denoise: typeof args.denoise === 'number' ? args.denoise : undefined,
+        isRedraw: action === 'redraw',
         sourceFile,
+        ...(extraRefs.length > 0 ? { extraRefs } : {}),
         sendQq: typeof args.send === 'boolean' ? args.send : undefined,
         qqTarget: cleanStr(args.to, 48) || undefined,
         caption: cleanStr(args.caption, 200) || undefined,

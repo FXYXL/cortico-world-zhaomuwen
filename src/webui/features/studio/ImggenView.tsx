@@ -5,6 +5,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
+  BookmarkPlus,
   Camera,
   Cloud,
   Cpu,
@@ -12,6 +13,7 @@ import {
   Eye,
   FolderPlus,
   Image as ImageIcon,
+  Layers,
   Palette,
   Plus,
   RefreshCw,
@@ -33,6 +35,7 @@ import type {
   ComfyProbeResult,
   ComfyQueueSnapshot,
   StudioComfyWorkflowMeta,
+  StudioExtraRefInput,
   StudioGalleryRecord,
   StudioImggenOverviewPayload,
   StudioImggenSettings,
@@ -40,6 +43,8 @@ import type {
   StudioLoraCatalog,
   StudioPresets,
   StudioProfile,
+  StudioRefItem,
+  StudioRefPurpose,
   StudioSessionBlobsStatus,
   StudioSessionBlobsStripResult,
   StudioStylePreset,
@@ -53,10 +58,29 @@ import {
 } from '../../components/GalleryPickerModal';
 import { PaginationBar } from '../../components/PaginationBar';
 import type { ModuleRuntimeProps } from '../../shell/types';
+import {
+  CustomRefPickerModal,
+  ImggenRefsTab,
+  REF_PURPOSE_OPTIONS,
+  SaveGalleryAsRefModal,
+} from './ImggenRefsPanel';
 import { ImggenDeliveryTab, ImggenPresetsTab, ImggenProfilesTab, SizePickerInput } from './ImggenSettingsPanels';
 import { StylePresetModal } from './StylePresetModal';
 
-type ImggenSubTab = 'draw' | 'gallery' | 'profiles' | 'delivery' | 'presets';
+type ImggenSubTab = 'draw' | 'gallery' | 'refs' | 'profiles' | 'delivery' | 'presets';
+
+interface TrialExtraRef {
+  uid: string;
+  kind: 'ref_library' | 'gallery' | 'upload';
+  refId?: string;
+  galleryId?: string;
+  dataUrl?: string;
+  label: string;
+  purpose: StudioRefPurpose;
+  note: string;
+}
+
+const MAX_TRIAL_EXTRA_REFS = 4;
 
 /** 重绘自动带入尺寸时做显存友好上限适配：面积超过 ~1.1MP 自动按原比例缩到 ~1MP（32 对齐）。 */
 function fitLocalRedrawSize(w: number, h: number): { size: string; scaled: boolean } {
@@ -86,6 +110,7 @@ export function ImggenView({ ctx, petDisplayName, initialSubTab }: ModuleRuntime
     if (
       initialSubTab === 'draw'
       || initialSubTab === 'gallery'
+      || initialSubTab === 'refs'
       || initialSubTab === 'profiles'
       || initialSubTab === 'delivery'
       || initialSubTab === 'presets'
@@ -99,6 +124,7 @@ export function ImggenView({ ctx, petDisplayName, initialSubTab }: ModuleRuntime
     if (
       initialSubTab === 'draw'
       || initialSubTab === 'gallery'
+      || initialSubTab === 'refs'
       || initialSubTab === 'profiles'
       || initialSubTab === 'delivery'
       || initialSubTab === 'presets'
@@ -135,11 +161,14 @@ export function ImggenView({ ctx, petDisplayName, initialSubTab }: ModuleRuntime
   const [redrawDenoise, setRedrawDenoise] = useState<number>(0.55);
   const redrawFileRef = useRef<HTMLInputElement | null>(null);
 
-  /** 试画工坊：附加参考图（支持从相册挑选与本地上传，合计最多 3 张） */
-  const [extraRefGalleryIds, setExtraRefGalleryIds] = useState<string[]>([]);
-  const [extraRefUploads, setExtraRefUploads] = useState<Array<{ id: string; name: string; dataUrl: string }>>([]);
+  /** 试画工坊：统一附加参考图列表（支持自定义参考图库、分类相册、本地上传，每张可独立设定用途与备注） */
+  const [extraRefs, setExtraRefs] = useState<TrialExtraRef[]>([]);
   const extraRefFileRef = useRef<HTMLInputElement | null>(null);
   const [refPickerOpen, setRefPickerOpen] = useState<boolean>(false);
+  const [customRefPickerOpen, setCustomRefPickerOpen] = useState<boolean>(false);
+  const [saveAsRefTarget, setSaveAsRefTarget] = useState<StudioGalleryRecord | null>(null);
+  const [refImages, setRefImages] = useState<Record<string, string>>({});
+  const inflightRefImgRef = useRef<Set<string>>(new Set());
 
   /** 历史相册：按用途分类筛选、搜索与分页状态 */
   const [galleryCategoryFilter, setGalleryCategoryFilter] = useState<GalleryCategoryFilter>('photo');
@@ -276,7 +305,26 @@ export function ImggenView({ ctx, petDisplayName, initialSubTab }: ModuleRuntime
     return filteredGallery.slice(start, start + galleryPageSize);
   }, [filteredGallery, safeGalleryPage, galleryPageSize]);
 
-  // 历史相册按当前分页懒加载缩略图，避免大相册卡顿或超过 24 张后变白框
+  const ensureRefImage = useCallback(
+    async (refId: string) => {
+      if (!refId || refImages[refId] || inflightRefImgRef.current.has(refId)) return;
+      inflightRefImgRef.current.add(refId);
+      try {
+        const res = await ctx.invoke<{ ok: boolean; dataUrl?: string }>('studio_ref_image', [refId]);
+        if (ctx.signal.aborted) return;
+        if (res?.ok && res.dataUrl) {
+          setRefImages((prev) => ({ ...prev, [refId]: res.dataUrl! }));
+        }
+      } catch {
+        // 单张参考图加载失败静默跳过
+      } finally {
+        inflightRefImgRef.current.delete(refId);
+      }
+    },
+    [ctx, refImages],
+  );
+
+  // 历史相册与试画已选参考图懒加载缩略图
   useEffect(() => {
     if (!data) return;
     if (tab === 'gallery') {
@@ -284,10 +332,11 @@ export function ImggenView({ ctx, petDisplayName, initialSubTab }: ModuleRuntime
         void ensureGalleryImage(rec.id);
       }
     }
-    for (const id of extraRefGalleryIds) {
-      void ensureGalleryImage(id);
+    for (const item of extraRefs) {
+      if (item.kind === 'gallery' && item.galleryId) void ensureGalleryImage(item.galleryId);
+      if (item.kind === 'ref_library' && item.refId) void ensureRefImage(item.refId);
     }
-  }, [tab, pagedGallery, extraRefGalleryIds, data, ensureGalleryImage]);
+  }, [tab, pagedGallery, extraRefs, data, ensureGalleryImage, ensureRefImage]);
 
   const activeProfile = useMemo(() => {
     if (!data) return null;
@@ -332,7 +381,15 @@ export function ImggenView({ ctx, petDisplayName, initialSubTab }: ModuleRuntime
   const activeSupportsRedraw = profileSupportsRedraw(activeProfile);
   const activeSupportsRefs = profileSupportsRefs(activeProfile);
   const hasRedrawImage = Boolean(redrawSourceFile || redrawUploadDataUrl);
-  const totalExtraRefs = extraRefGalleryIds.length + extraRefUploads.length;
+  const totalExtraRefs = extraRefs.length;
+  const selectedExtraGalleryIds = useMemo(
+    () => extraRefs.filter((r) => r.kind === 'gallery' && r.galleryId).map((r) => r.galleryId!),
+    [extraRefs],
+  );
+  const selectedExtraCustomRefIds = useMemo(
+    () => extraRefs.filter((r) => r.kind === 'ref_library' && r.refId).map((r) => r.refId!),
+    [extraRefs],
+  );
 
   /** 按优先级寻找首个支持重绘的本地档案（优先 Qwen-Image 2.1）。 */
   const preferredRedrawProfile = useMemo(() => {
@@ -545,8 +602,18 @@ export function ImggenView({ ctx, petDisplayName, initialSubTab }: ModuleRuntime
       ...(isLocalProfile && extraLorasText.trim() ? { extraLoras: extraLorasText.trim() } : {}),
       ...(activeSupportsRedraw && redrawSourceFile ? { sourceFile: redrawSourceFile, denoise: redrawDenoise } : {}),
       ...(activeSupportsRedraw && redrawUploadDataUrl ? { initImageDataUrl: redrawUploadDataUrl, denoise: redrawDenoise } : {}),
-      ...(activeSupportsRefs && extraRefGalleryIds.length > 0 ? { extraRefGalleryIds } : {}),
-      ...(activeSupportsRefs && extraRefUploads.length > 0 ? { extraRefDataUrls: extraRefUploads.map((u) => u.dataUrl) } : {}),
+      ...(activeSupportsRefs && extraRefs.length > 0
+        ? {
+            extraRefs: extraRefs.map<StudioExtraRefInput>((r) => ({
+              ...(r.kind === 'ref_library' && r.refId ? { refId: r.refId } : {}),
+              ...(r.kind === 'gallery' && r.galleryId ? { galleryId: r.galleryId } : {}),
+              ...(r.kind === 'upload' && r.dataUrl ? { dataUrl: r.dataUrl } : {}),
+              label: r.label,
+              purpose: r.purpose,
+              ...(r.note.trim() ? { note: r.note.trim() } : {}),
+            })),
+          }
+        : {}),
       sendQq: sendQqAfterDraw,
       caption: qqCaption.trim() || undefined,
     };
@@ -654,7 +721,7 @@ export function ImggenView({ ctx, petDisplayName, initialSubTab }: ModuleRuntime
     try {
       const res = await ctx.invoke<{ removed: boolean; gallery: StudioGalleryRecord[] }>('studio_gallery_delete', [record.id]);
       setData((prev) => (prev ? { ...prev, gallery: res.gallery } : prev));
-      setExtraRefGalleryIds((prev) => prev.filter((id) => id !== record.id));
+      setExtraRefs((prev) => prev.filter((item) => !(item.kind === 'gallery' && item.galleryId === record.id)));
       if (lightbox?.record?.id === record.id) setLightbox(null);
       showToast('已删除相册图片');
     } catch (err) {
@@ -664,24 +731,65 @@ export function ImggenView({ ctx, petDisplayName, initialSubTab }: ModuleRuntime
 
   const handleToggleExtraRef = (rec: StudioGalleryRecord) => {
     void ensureGalleryImage(rec.id);
-    setExtraRefGalleryIds((prev) => {
-      if (prev.includes(rec.id)) {
-        return prev.filter((id) => id !== rec.id);
+    setExtraRefs((prev) => {
+      if (prev.some((x) => x.kind === 'gallery' && x.galleryId === rec.id)) {
+        return prev.filter((x) => !(x.kind === 'gallery' && x.galleryId === rec.id));
       }
-      if (prev.length + extraRefUploads.length >= 3) {
-        showToast('附加参考图最多 3 张（含本地上传），请先移除一张');
+      if (prev.length >= MAX_TRIAL_EXTRA_REFS) {
+        showToast(`附加参考图最多 ${MAX_TRIAL_EXTRA_REFS} 张，请先移除一张`);
         return prev;
       }
-      showToast(`已将 ${rec.filename} 加入试画参考图`);
-      return [...prev, rec.id];
+      showToast(`已将 ${rec.filename} 加入试画参考图（可在试画区指定用途）`);
+      return [
+        ...prev,
+        {
+          uid: `gal-${rec.id}`,
+          kind: 'gallery',
+          galleryId: rec.id,
+          label: rec.filename,
+          purpose: 'general',
+          note: '',
+        },
+      ];
     });
+  };
+
+  const handleUseCustomRefInDraw = (item: StudioRefItem) => {
+    void ensureRefImage(item.id);
+    setExtraRefs((prev) => {
+      if (prev.some((x) => x.kind === 'ref_library' && x.refId === item.id)) {
+        return prev;
+      }
+      if (prev.length >= MAX_TRIAL_EXTRA_REFS) {
+        showToast(`附加参考图最多 ${MAX_TRIAL_EXTRA_REFS} 张，请先移除一张`);
+        return prev;
+      }
+      return [
+        ...prev,
+        {
+          uid: `ref-${item.id}`,
+          kind: 'ref_library',
+          refId: item.id,
+          label: item.title,
+          purpose: item.purpose,
+          note: item.desc || '',
+        },
+      ];
+    });
+    if (!activeSupportsRefs && preferredRefProfile) {
+      setProfileId(preferredRefProfile.id);
+      showToast(`已带入参考图「${item.title}」并自动切换至支持参考图的档案「${preferredRefProfile.name}」`);
+    } else {
+      showToast(`已带入参考图「${item.title}」到试画工坊`);
+    }
+    setTab('draw');
   };
 
   const handleUploadExtraRefs = (files: FileList | null) => {
     if (!files || files.length === 0) return;
-    const remain = Math.max(0, 3 - extraRefGalleryIds.length - extraRefUploads.length);
+    const remain = Math.max(0, MAX_TRIAL_EXTRA_REFS - extraRefs.length);
     if (remain <= 0) {
-      showToast('附加参考图已达 3 张上限，请先移除再上传');
+      showToast(`附加参考图已达 ${MAX_TRIAL_EXTRA_REFS} 张上限，请先移除再上传`);
       return;
     }
     const picked = Array.from(files).slice(0, remain);
@@ -694,11 +802,18 @@ export function ImggenView({ ctx, petDisplayName, initialSubTab }: ModuleRuntime
       reader.onload = () => {
         if (typeof reader.result !== 'string') return;
         const dataUrl = reader.result;
-        setExtraRefUploads((prev) => {
-          if (extraRefGalleryIds.length + prev.length >= 3) return prev;
+        setExtraRefs((prev) => {
+          if (prev.length >= MAX_TRIAL_EXTRA_REFS) return prev;
           return [
             ...prev,
-            { id: `up-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`, name: file.name || '本地参考图', dataUrl },
+            {
+              uid: `up-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
+              kind: 'upload',
+              dataUrl,
+              label: file.name || '本地参考图',
+              purpose: 'pose',
+              note: '',
+            },
           ];
         });
       };
@@ -891,6 +1006,9 @@ export function ImggenView({ ctx, petDisplayName, initialSubTab }: ModuleRuntime
           </button>
           <button type="button" className={`cw-chip${tab === 'gallery' ? ' is-active' : ''}`} onClick={() => setTab('gallery')}>
             <ImageIcon size={13} /> 历史相册（{data?.gallery.length ?? 0}）
+          </button>
+          <button type="button" className={`cw-chip${tab === 'refs' ? ' is-active' : ''}`} onClick={() => setTab('refs')}>
+            <Layers size={13} /> 参考图库（{data?.customRefs?.length ?? 0}）
           </button>
           <button type="button" className={`cw-chip${tab === 'profiles' ? ' is-active' : ''}`} onClick={() => setTab('profiles')}>
             <Cloud size={13} /> 模型档案
@@ -1154,13 +1272,21 @@ export function ImggenView({ ctx, petDisplayName, initialSubTab }: ModuleRuntime
                     <>
                       <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
                         <span style={{ fontSize: 12, color: 'var(--cw-ink-3)' }}>
-                          附加参考图（已选 {totalExtraRefs}/3，支持云端多图融合与本地 Qwen 2.1 参考）：
+                          附加参考图（已选 {totalExtraRefs}/{MAX_TRIAL_EXTRA_REFS}，每张可指定参考姿势/服装/构图/画风/场景并写一句说明）：
                         </span>
+                        <button
+                          type="button"
+                          className="cw-btn is-ghost is-sm"
+                          disabled={totalExtraRefs >= MAX_TRIAL_EXTRA_REFS}
+                          onClick={() => setCustomRefPickerOpen(true)}
+                        >
+                          <Layers size={12} /> 从参考图库选（{data.customRefs?.length ?? 0}）
+                        </button>
                         {data.gallery.length > 0 && (
                           <button
                             type="button"
                             className="cw-btn is-ghost is-sm"
-                            disabled={totalExtraRefs >= 3}
+                            disabled={totalExtraRefs >= MAX_TRIAL_EXTRA_REFS}
                             onClick={() => setRefPickerOpen(true)}
                           >
                             <Plus size={12} /> 从分类相册选图
@@ -1169,7 +1295,7 @@ export function ImggenView({ ctx, petDisplayName, initialSubTab }: ModuleRuntime
                         <button
                           type="button"
                           className="cw-btn is-ghost is-sm"
-                          disabled={totalExtraRefs >= 3}
+                          disabled={totalExtraRefs >= MAX_TRIAL_EXTRA_REFS}
                           onClick={() => extraRefFileRef.current?.click()}
                         >
                           <Upload size={12} /> 上传本地参考图
@@ -1178,88 +1304,104 @@ export function ImggenView({ ctx, petDisplayName, initialSubTab }: ModuleRuntime
                           <button
                             type="button"
                             className="cw-btn is-ghost is-sm"
-                            onClick={() => {
-                              setExtraRefGalleryIds([]);
-                              setExtraRefUploads([]);
-                            }}
+                            onClick={() => setExtraRefs([])}
                           >
                             <X size={12} /> 清空参考
                           </button>
                         )}
                       </div>
 
-                      {totalExtraRefs > 0 && (
-                        <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-                          {extraRefGalleryIds.map((id) => {
-                            const rec = data.gallery.find((g) => g.id === id);
-                            const thumb = galleryImages[id];
+                      {extraRefs.length > 0 && (
+                        <div className="cw-stack-sm" style={{ gap: 6 }}>
+                          {extraRefs.map((item) => {
+                            const thumb = item.kind === 'upload'
+                              ? item.dataUrl
+                              : item.kind === 'ref_library' && item.refId
+                                ? refImages[item.refId]
+                                : item.galleryId
+                                  ? galleryImages[item.galleryId]
+                                  : undefined;
+                            const kindTag = item.kind === 'ref_library' ? '参考图库' : item.kind === 'gallery' ? '相册' : '本地上传';
                             return (
                               <div
-                                key={id}
+                                key={item.uid}
                                 style={{
-                                  display: 'inline-flex',
+                                  display: 'flex',
                                   alignItems: 'center',
-                                  gap: 6,
-                                  padding: '3px 8px 3px 4px',
-                                  borderRadius: 999,
+                                  gap: 8,
+                                  flexWrap: 'wrap',
+                                  padding: '6px 10px',
+                                  borderRadius: 'var(--cw-radius-sm)',
                                   border: '1px solid var(--cw-accent)',
                                   background: 'var(--cw-surface)',
-                                  fontSize: 11.5,
+                                  fontSize: 12,
                                 }}
                               >
                                 {thumb ? (
                                   <img
                                     src={thumb}
-                                    alt={rec?.filename || id}
-                                    style={{ width: 22, height: 22, borderRadius: '50%', objectFit: 'cover' }}
+                                    alt={item.label}
+                                    style={{ width: 34, height: 34, borderRadius: 6, objectFit: 'cover', flexShrink: 0 }}
                                   />
                                 ) : (
-                                  <ImageIcon size={14} />
+                                  <div
+                                    style={{
+                                      width: 34,
+                                      height: 34,
+                                      borderRadius: 6,
+                                      background: 'var(--cw-surface-2)',
+                                      display: 'inline-flex',
+                                      alignItems: 'center',
+                                      justifyContent: 'center',
+                                      flexShrink: 0,
+                                    }}
+                                  >
+                                    <ImageIcon size={15} />
+                                  </div>
                                 )}
-                                <span>{rec?.filename || id}</span>
+                                <div style={{ minWidth: 96, maxWidth: 160 }}>
+                                  <div style={{ fontWeight: 600, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                                    {item.label}
+                                  </div>
+                                  <div className="cw-time" style={{ fontSize: 10.5 }}>{kindTag}</div>
+                                </div>
+                                <select
+                                  className="cw-input"
+                                  style={{ width: 104, fontSize: 12, padding: '3px 6px' }}
+                                  value={item.purpose}
+                                  title="选择这张图主要参考什么（拼词时会自动按用途写指令并解除对应纪律限制）"
+                                  onChange={(e) => {
+                                    const nextPurpose = e.target.value as StudioRefPurpose;
+                                    setExtraRefs((prev) => prev.map((x) => (x.uid === item.uid ? { ...x, purpose: nextPurpose } : x)));
+                                  }}
+                                >
+                                  {REF_PURPOSE_OPTIONS.map((opt) => (
+                                    <option key={opt.value} value={opt.value}>{opt.label}</option>
+                                  ))}
+                                </select>
+                                <input
+                                  type="text"
+                                  className="cw-input"
+                                  style={{ flex: 1, minWidth: 160, fontSize: 12, padding: '3px 8px' }}
+                                  placeholder="可选补充说明（如：参考单手托腮坐姿、只抄配色）"
+                                  value={item.note}
+                                  onChange={(e) => {
+                                    const val = e.target.value;
+                                    setExtraRefs((prev) => prev.map((x) => (x.uid === item.uid ? { ...x, note: val } : x)));
+                                  }}
+                                />
                                 <button
                                   type="button"
                                   className="cw-link-btn"
                                   title="移除此参考图"
-                                  onClick={() => setExtraRefGalleryIds((prev) => prev.filter((x) => x !== id))}
+                                  onClick={() => setExtraRefs((prev) => prev.filter((x) => x.uid !== item.uid))}
                                   style={{ display: 'inline-flex', alignItems: 'center' }}
                                 >
-                                  <X size={12} />
+                                  <X size={14} />
                                 </button>
                               </div>
                             );
                           })}
-                          {extraRefUploads.map((up) => (
-                            <div
-                              key={up.id}
-                              style={{
-                                display: 'inline-flex',
-                                alignItems: 'center',
-                                gap: 6,
-                                padding: '3px 8px 3px 4px',
-                                borderRadius: 999,
-                                border: '1px solid var(--cw-accent)',
-                                background: 'var(--cw-surface)',
-                                fontSize: 11.5,
-                              }}
-                            >
-                              <img
-                                src={up.dataUrl}
-                                alt={up.name}
-                                style={{ width: 22, height: 22, borderRadius: '50%', objectFit: 'cover' }}
-                              />
-                              <span>本地 · {up.name}</span>
-                              <button
-                                type="button"
-                                className="cw-link-btn"
-                                title="移除此本地参考图"
-                                onClick={() => setExtraRefUploads((prev) => prev.filter((x) => x.id !== up.id))}
-                                style={{ display: 'inline-flex', alignItems: 'center' }}
-                              >
-                                <X size={12} />
-                              </button>
-                            </div>
-                          ))}
                         </div>
                       )}
                     </>
@@ -1296,10 +1438,7 @@ export function ImggenView({ ctx, petDisplayName, initialSubTab }: ModuleRuntime
                         <button
                           type="button"
                           className="cw-btn is-ghost is-sm"
-                          onClick={() => {
-                            setExtraRefGalleryIds([]);
-                            setExtraRefUploads([]);
-                          }}
+                          onClick={() => setExtraRefs([])}
                         >
                           <X size={12} /> 清空参考图
                         </button>
@@ -1880,11 +2019,22 @@ export function ImggenView({ ctx, petDisplayName, initialSubTab }: ModuleRuntime
                             </button>
                             <button
                               type="button"
-                              className={`cw-btn is-sm${extraRefGalleryIds.includes(rec.id) ? ' is-primary' : ' is-ghost'}`}
+                              className={`cw-btn is-sm${selectedExtraGalleryIds.includes(rec.id) ? ' is-primary' : ' is-ghost'}`}
                               title="加入试画工坊的附加参考图列表（支持 Qwen 2.1 多图参考与云端融合）"
                               onClick={() => handleToggleExtraRef(rec)}
                             >
-                              <Plus size={11} /> {extraRefGalleryIds.includes(rec.id) ? '已作参考' : '作参考'}
+                              <Plus size={11} /> {selectedExtraGalleryIds.includes(rec.id) ? '已作参考' : '作参考'}
+                            </button>
+                            <button
+                              type="button"
+                              className="cw-btn is-ghost is-sm"
+                              title="存进自定义参考图库（专门存放姿势/服装/构图等参考，不进衣柜）"
+                              onClick={() => {
+                                void ensureGalleryImage(rec.id);
+                                setSaveAsRefTarget(rec);
+                              }}
+                            >
+                              <BookmarkPlus size={11} /> 存参考
                             </button>
                             <button
                               type="button"
@@ -1940,6 +2090,19 @@ export function ImggenView({ ctx, petDisplayName, initialSubTab }: ModuleRuntime
             />
           </div>
         )
+      )}
+
+      {/* 子页签 2.5：自定义参考图库 */}
+      {tab === 'refs' && data && (
+        <ImggenRefsTab
+          ctx={ctx}
+          items={data.customRefs ?? []}
+          refImages={refImages}
+          ensureRefImage={ensureRefImage}
+          onUpdated={(nextItems) => setData((prev) => (prev ? { ...prev, customRefs: nextItems } : prev))}
+          onUseInDraw={handleUseCustomRefInDraw}
+          showToast={showToast}
+        />
       )}
 
       {/* 子页签 3：模型档案（云端 + 本地 ComfyUI） */}
@@ -2255,16 +2418,78 @@ export function ImggenView({ ctx, petDisplayName, initialSubTab }: ModuleRuntime
       {refPickerOpen && data && (
         <GalleryPickerModal
           ctx={ctx}
-          title={`从相册挑选附加参考图（当前还可选 ${Math.max(0, 3 - extraRefUploads.length)} 张）`}
+          title={`从相册挑选附加参考图（当前还可选 ${Math.max(0, MAX_TRIAL_EXTRA_REFS - (extraRefs.length - selectedExtraGalleryIds.length))} 张）`}
           records={data.gallery}
           mode="multi"
-          maxSelect={Math.max(0, 3 - extraRefUploads.length)}
-          selectedIds={extraRefGalleryIds}
+          maxSelect={Math.max(0, MAX_TRIAL_EXTRA_REFS - (extraRefs.length - selectedExtraGalleryIds.length))}
+          selectedIds={selectedExtraGalleryIds}
           defaultCategory="photo"
           onCancel={() => setRefPickerOpen(false)}
           onConfirm={(ids) => {
-            setExtraRefGalleryIds(ids.slice(0, Math.max(0, 3 - extraRefUploads.length)));
+            const keepNonGallery = extraRefs.filter((r) => r.kind !== 'gallery');
+            const prevByGallery = new Map(extraRefs.filter((r) => r.kind === 'gallery' && r.galleryId).map((r) => [r.galleryId!, r]));
+            const budget = Math.max(0, MAX_TRIAL_EXTRA_REFS - keepNonGallery.length);
+            const nextGalleryItems: TrialExtraRef[] = ids.slice(0, budget).map((gid) => {
+              const existing = prevByGallery.get(gid);
+              if (existing) return existing;
+              const rec = data.gallery.find((g) => g.id === gid);
+              return {
+                uid: `gal-${gid}`,
+                kind: 'gallery',
+                galleryId: gid,
+                label: rec?.filename || gid,
+                purpose: 'general',
+                note: '',
+              };
+            });
+            setExtraRefs([...keepNonGallery, ...nextGalleryItems]);
             setRefPickerOpen(false);
+          }}
+        />
+      )}
+
+      {/* 试画工坊：从自定义参考图库选图弹窗 */}
+      {customRefPickerOpen && data && (
+        <CustomRefPickerModal
+          items={data.customRefs ?? []}
+          refImages={refImages}
+          ensureRefImage={ensureRefImage}
+          alreadySelectedIds={selectedExtraCustomRefIds}
+          maxAdd={Math.max(0, MAX_TRIAL_EXTRA_REFS - extraRefs.length)}
+          onCancel={() => setCustomRefPickerOpen(false)}
+          onConfirm={(picked) => {
+            setExtraRefs((prev) => {
+              const next = [...prev];
+              for (const item of picked) {
+                if (next.length >= MAX_TRIAL_EXTRA_REFS) break;
+                if (next.some((x) => x.kind === 'ref_library' && x.refId === item.id)) continue;
+                next.push({
+                  uid: `ref-${item.id}`,
+                  kind: 'ref_library',
+                  refId: item.id,
+                  label: item.title,
+                  purpose: item.purpose,
+                  note: item.desc || '',
+                });
+              }
+              return next;
+            });
+            setCustomRefPickerOpen(false);
+          }}
+        />
+      )}
+
+      {/* 历史相册：一键存为自定义参考图弹窗 */}
+      {saveAsRefTarget && (
+        <SaveGalleryAsRefModal
+          ctx={ctx}
+          record={saveAsRefTarget}
+          thumbUrl={galleryImages[saveAsRefTarget.id]}
+          onCancel={() => setSaveAsRefTarget(null)}
+          onSaved={(item, nextCustomRefs) => {
+            setData((prev) => (prev ? { ...prev, customRefs: nextCustomRefs } : prev));
+            setSaveAsRefTarget(null);
+            showToast(`已将照片存为自定义参考图「${item.title}」`);
           }}
         />
       )}

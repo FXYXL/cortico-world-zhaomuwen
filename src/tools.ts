@@ -486,18 +486,40 @@ export const TOOL_SPECS: ToolSpec[] = [
   {
     name: 'companion_draw',
     description:
-      '内置生图工坊（支持云端多协议与本地 ComfyUI）：action=draw（默认）按画面描述、关键词与共享素材库画图存入相册（可选发 QQ，本地模式默认后台入队画完通知）；'
-      + 'action=redraw 对相册已有图做本地 ComfyUI 图生图重绘；action=queue/cancel 查本地队列进度或中断任务；'
-      + 'action=loras 查看本机 ComfyUI 可叠加的画风/辅助 LoRA；action=keywords 查词表；action=list 看最近画过的图；'
-      + 'action=resend 把已有图再发一次 QQ 或本地聊天（to="local"）；action=profiles/use_profile 查看或切换模型档案。',
+      '内置生图工坊（支持云端多协议与本地 ComfyUI）：action=draw（默认）按画面描述、关键词、素材库与自定义参考图画图存入相册（可选发 QQ）；'
+      + 'action=redraw 在支持重绘的本地档案上做图生图重绘（底图支持相册文件名、聊天图片句柄 log:...、自定义参考图或本地/工作区路径）；'
+      + 'action=refs_list/refs_get/refs_add/refs_remove 查看、收录或删除自定义参考图库（独立于衣柜，专门存放姿势/服装/构图/画风/场景参考图，可直接收录主人聊天发来的 log:... 图片）；'
+      + 'action=queue/cancel 查本地队列进度或中断任务；action=loras 查看本机 ComfyUI 可叠加的画风/辅助 LoRA；'
+      + 'action=keywords 查词表；action=list 看最近画过的图；action=resend 再发一次 QQ 或本地聊天（to="local"）；action=profiles/use_profile 查看或切换模型档案。',
     parameters: obj(
       {
-        action: { type: 'string', enum: ['draw', 'redraw', 'queue', 'cancel', 'loras', 'keywords', 'list', 'resend', 'profiles', 'use_profile'] },
+        action: {
+          type: 'string',
+          enum: ['draw', 'redraw', 'refs_list', 'refs_get', 'refs_add', 'refs_remove', 'queue', 'cancel', 'loras', 'keywords', 'list', 'resend', 'profiles', 'use_profile'],
+        },
         prompt: { type: 'string', description: 'draw / redraw 时的画面描述（请遵循当前生图档案的写词风格指引：例如 SDXL/Anima 写英文 tag、Krea2/MOSS/Qwen 写完整自然语言；人物/服饰 LoRA 与激活词系统会自动注入，无需手写。在无参考图的本地直写档案如 Krea2/MOSS/Anima/SDXL 下：想画衣柜里的某套服装，可先调 companion_wardrobe(action="get") 查阅详细外观描述再融入 prompt；想画衣柜之外的临时服装直接自由描写即可）' },
         characters: { type: 'array', items: { type: 'string' }, description: '素材库人物正名或别名（本地模式下自动联动对应人物 LoRA）' },
         outfits: { type: 'array', items: { type: 'string' }, description: '服饰正名；省略不传时自动沿用衣柜此刻穿着或情境推荐；若要在 prompt 中自由描写衣柜以外的新服装（如临时睡裙/常服），请显式传空数组 [] 以避免自动套用衣柜服装（云端与 Qwen 会自动附带参考图/外观描述；本地直写档案仅自动联动服饰 LoRA，需还原衣柜服装细节可先查 companion_wardrobe(action="get")）' },
         scene: { type: 'string', description: '素材库场景正名' },
         props: { type: 'array', items: { type: 'string' }, description: '素材库道具正名' },
+        refs: {
+          type: 'array',
+          items: {
+            oneOf: [
+              { type: 'string' },
+              {
+                type: 'object',
+                properties: {
+                  source: { type: 'string', description: '自定义参考图标题/ID、聊天图片句柄 log:...、相册文件名或工作区/本地图片路径' },
+                  purpose: { type: 'string', enum: ['pose', 'outfit', 'composition', 'style', 'scene', 'general'], description: '参考用途（pose姿势 / outfit服装 / composition构图 / style画风 / scene场景 / general通用）' },
+                  note: { type: 'string', description: '可选本次额外补充说明；引用自定义参考图库条目时系统会自动带入库内已保存的详细描述（追加而非覆盖），无需重复手抄' },
+                },
+                required: ['source'],
+              },
+            ],
+          },
+          description: 'draw/redraw 时可选额外参考图列表（仅云端多图档案或 Qwen / 开启参考图的本地自定义工作流可用）：可直接传自定义参考图标题/ID（自动带入库内用途与详细描述，不必重复写 note），也可临时传聊天图片句柄 log:... 或工作区路径，并用 {source, purpose, note} 指定用途',
+        },
         situation: { type: 'string', description: '情境关键词（如 在家休息/外出游玩/睡前）' },
         expression: { type: 'string', description: '神态关键词（如 开心/害羞/得意）' },
         pose: { type: 'string', description: '动作关键词（如 托腮/回头看/比耶）' },
@@ -510,19 +532,28 @@ export const TOOL_SPECS: ToolSpec[] = [
         loras: { type: 'array', items: { type: 'string' }, description: '本地 ComfyUI 可选额外叠加 LoRA（如 ["style.safetensors:0.75"]）；人物与服饰 LoRA 已自动联动无需手填' },
         negative: { type: 'string', description: '本地 ComfyUI 可选追加负面提示词' },
         seed: { type: 'integer', description: '本地 ComfyUI 可选随机种子（留空自动随机）' },
-        source_file: { type: 'string', description: 'redraw 时的相册底图文件名（留空默认重绘最新一张）' },
+        source_file: { type: 'string', description: 'redraw 时的底图来源：支持相册文件名、聊天图片句柄 log:...、自定义参考图标题/ID 或本地/工作区图片路径（留空默认重绘最新一张相册图）' },
         denoise: { type: 'number', minimum: 0.05, maximum: 0.98, description: 'redraw 时的重绘幅度 0.05–0.98（默认 0.55，越小越像原图）' },
+        title: { type: 'string', description: 'refs_add 时的参考图标题（如「窗边抱膝坐姿」），或 refs_get/refs_remove 时指定标题' },
+        ref: { type: 'string', description: 'refs_get / refs_remove 时指定自定义参考图 ID 或标题' },
+        purpose: { type: 'string', enum: ['pose', 'outfit', 'composition', 'style', 'scene', 'general'], description: 'refs_add 时的默认用途，或 refs_list 时的用途筛选（pose姿势/outfit服装/composition构图/style画风/scene场景/general通用）' },
+        desc: { type: 'string', description: 'refs_add 时的参考图详细说明（如姿态要点、服装细节）' },
+        tags: { type: 'array', items: { type: 'string' }, description: 'refs_add 时的标签列表' },
+        tag: { type: 'string', description: 'refs_list 时按标签筛选' },
+        q: { type: 'string', description: 'refs_list 时按标题/标签/描述关键词筛选' },
+        with_desc: { type: 'boolean', description: 'refs_list 时是否附带描述预览（省略时跟随生图工坊配置）' },
+        with_image: { type: 'boolean', description: 'refs_get 时传 true 可一并取回该参考图查看（默认 false 省上下文）' },
         jobId: { type: 'string', description: 'cancel 时指定要取消的本地任务 ID（留空中断当前任务）' },
         send: { type: 'boolean', description: '是否发往 QQ（已配置 QQ 通道时生效；false=仅存相册）' },
         to: { type: 'string', description: 'resend 目标：local（取回给本地聊天）、private:<QQ号> 或 group:<群号>' },
         caption: { type: 'string', description: '发 QQ 时随图附带的一句话' },
-        file: { type: 'string', description: 'resend 时指定相册文件名，留空重发最新一张' },
-        limit: { type: 'integer', minimum: 1, maximum: 30, description: 'list 时最多列出几张' },
+        file: { type: 'string', description: 'resend 时指定相册文件名；或 refs_add 时传入聊天图片句柄 log:... / 本地或工作区图片路径 / 相册文件名' },
+        limit: { type: 'integer', minimum: 1, maximum: 50, description: 'list / refs_list 时最多列出几条' },
       },
       [],
     ),
     tags: ['read', 'write'],
-    usage: '对方要自拍/生活照或你在外出、吃饭、换新衣服想留一张照片时使用；连续出图前记得克制。',
+    usage: '对方要自拍/生活照、换姿势/参考图画图、收录对方发来的姿势/服装参考图、或在外出、吃饭、换新衣服想留一张照片时使用；连续出图前记得克制。',
   },
   {
     name: 'companion_room',
