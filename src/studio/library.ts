@@ -152,7 +152,7 @@ function cleanLoras(raw: unknown): Record<string, StudioLoraBinding> {
     if (!arch || !val || typeof val !== 'object') continue;
     const obj = val as Record<string, unknown>;
     const file = cleanStr(obj.file, 160);
-    const trigger = cleanStr(obj.trigger, 200);
+    const trigger = cleanStr(obj.trigger, 800);
     // 允许留空文件名、仅保存纯触发词（用于复用角色 LoRA 的特定服装/造型激活词）
     if (!file && !trigger) continue;
     const binding: StudioLoraBinding = { file };

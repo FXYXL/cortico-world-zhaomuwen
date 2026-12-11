@@ -112,6 +112,7 @@ export function ImggenView({ ctx, petDisplayName, initialSubTab }: ModuleRuntime
   const [prompt, setPrompt] = useState<string>('');
   const [selectedChars, setSelectedChars] = useState<string[]>([]);
   const [selectedOutfits, setSelectedOutfits] = useState<string[]>([]);
+  const [freeOutfitMode, setFreeOutfitMode] = useState<boolean>(false);
   const [selectedScene, setSelectedScene] = useState<string>('');
   const [selectedProps, setSelectedProps] = useState<string[]>([]);
   const [situation, setSituation] = useState<string>('');
@@ -498,7 +499,10 @@ export function ImggenView({ ctx, petDisplayName, initialSubTab }: ModuleRuntime
       setSize(`${rec.width}x${rec.height}`);
     }
     if (Array.isArray(rec.characters)) setSelectedChars(rec.characters);
-    if (Array.isArray(rec.outfits)) setSelectedOutfits(rec.outfits);
+    if (Array.isArray(rec.outfits)) {
+      setSelectedOutfits(rec.outfits);
+      setFreeOutfitMode(rec.outfits.length === 0);
+    }
     setSelectedScene(rec.scene || '');
     if (Array.isArray(rec.props)) setSelectedProps(rec.props);
     if (rec.stylePreset && data?.settings.stylePresets?.length) {
@@ -525,6 +529,7 @@ export function ImggenView({ ctx, petDisplayName, initialSubTab }: ModuleRuntime
       profileId: profileId || data?.settings.activeProfileId,
       characters: selectedChars,
       outfits: selectedOutfits,
+      ...(freeOutfitMode && selectedOutfits.length === 0 ? { autoWardrobe: false } : {}),
       scene: selectedScene,
       props: selectedProps,
       situation,
@@ -1021,7 +1026,7 @@ export function ImggenView({ ctx, petDisplayName, initialSubTab }: ModuleRuntime
             {/* 共享素材库联动选择 */}
             <div className="cw-stack-sm" style={{ gap: 8, padding: '10px 12px', borderRadius: 'var(--cw-radius-sm)', background: 'var(--cw-surface-muted)' }}>
               <div style={{ fontSize: 12, fontWeight: 600, color: 'var(--cw-ink-2)' }}>
-                参考素材（直连「衣柜与素材」库；● 表示已有参考图；服饰全不选时自动沿用此刻穿着）
+                参考素材（直连「衣柜与素材」库；● 表示已有参考图；想自由描写衣柜以外的衣服请点「自由穿搭」）
               </div>
 
               <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
@@ -1045,6 +1050,30 @@ export function ImggenView({ ctx, petDisplayName, initialSubTab }: ModuleRuntime
 
               <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
                 <span style={{ fontSize: 12, color: 'var(--cw-ink-3)', minWidth: 42 }}>服饰：</span>
+                <button
+                  type="button"
+                  className={`cw-chip${!freeOutfitMode && selectedOutfits.length === 0 ? ' is-active' : ''}`}
+                  style={{ padding: '2px 9px', fontSize: 11.5 }}
+                  title="未指定具体衣柜服饰时，自动沿用角色此刻穿着或默认穿搭"
+                  onClick={() => {
+                    setFreeOutfitMode(false);
+                    setSelectedOutfits([]);
+                  }}
+                >
+                  跟随此刻穿着
+                </button>
+                <button
+                  type="button"
+                  className={`cw-chip${freeOutfitMode && selectedOutfits.length === 0 ? ' is-active' : ''}`}
+                  style={{ padding: '2px 9px', fontSize: 11.5 }}
+                  title="完全不带衣柜服饰与官服触发词，由画面描述自由指定衣服"
+                  onClick={() => {
+                    setFreeOutfitMode(true);
+                    setSelectedOutfits([]);
+                  }}
+                >
+                  自由穿搭（不带衣柜）
+                </button>
                 {data.libraryOptions.outfits.length === 0 ? (
                   <span className="cw-time">暂无衣柜服饰</span>
                 ) : (
@@ -1054,14 +1083,20 @@ export function ImggenView({ ctx, petDisplayName, initialSubTab }: ModuleRuntime
                       type="button"
                       className={`cw-chip${selectedOutfits.includes(o.name) ? ' is-active' : ''}`}
                       style={{ padding: '2px 9px', fontSize: 11.5 }}
-                      onClick={() => toggleMulti(selectedOutfits, o.name, setSelectedOutfits)}
+                      onClick={() => {
+                        setFreeOutfitMode(false);
+                        toggleMulti(selectedOutfits, o.name, setSelectedOutfits);
+                      }}
                     >
                       {o.hasImage ? '● ' : '○ '}{o.name}
                     </button>
                   ))
                 )}
-                {selectedOutfits.length === 0 && data.currentOutfit && data.settings.autoWearFromWardrobe && (
+                {!freeOutfitMode && selectedOutfits.length === 0 && data.currentOutfit && data.settings.autoWearFromWardrobe && (
                   <span className="cw-time">（将自动沿用此刻穿着：{data.currentOutfit}）</span>
+                )}
+                {freeOutfitMode && selectedOutfits.length === 0 && (
+                  <span className="cw-time">（自由穿搭：不附带衣柜服饰与官服触发词）</span>
                 )}
               </div>
 

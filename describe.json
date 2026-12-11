@@ -1245,7 +1245,7 @@
             "items": {
               "type": "string"
             },
-            "description": "服饰正名；留空时自动沿用衣柜此刻穿着或情境推荐（云端与 Qwen 会自动附带参考图/外观描述；本地直写档案仅自动联动服饰 LoRA，需还原衣柜服装细节可先查 companion_wardrobe(action=\"get\")，非衣柜服装直接在 prompt 自由描写）"
+            "description": "服饰正名；省略不传时自动沿用衣柜此刻穿着或情境推荐；若要在 prompt 中自由描写衣柜以外的新服装（如临时睡裙/常服），请显式传空数组 [] 以避免自动套用衣柜服装（云端与 Qwen 会自动附带参考图/外观描述；本地直写档案仅自动联动服饰 LoRA，需还原衣柜服装细节可先查 companion_wardrobe(action=\"get\")）"
           },
           "scene": {
             "type": "string",

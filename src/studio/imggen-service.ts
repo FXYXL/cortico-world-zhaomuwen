@@ -160,7 +160,7 @@ export function parseExtraLoras(raw: unknown): ComfyLoraItem[] {
       const file = cleanStr(m?.[1], 200);
       if (!file) continue;
       const strength = m?.[2] ? Number(m[2]) : undefined;
-      const trigger = cleanStr(m?.[3], 200) || undefined;
+      const trigger = cleanStr(m?.[3], 800) || undefined;
       out.push({
         file,
         ...(strength !== undefined && Number.isFinite(strength) ? { strength } : {}),
@@ -171,7 +171,7 @@ export function parseExtraLoras(raw: unknown): ComfyLoraItem[] {
       const file = cleanStr(o.file ?? o.name, 200);
       if (!file) continue;
       const strength = typeof o.strength === 'number' && Number.isFinite(o.strength) ? o.strength : undefined;
-      const trigger = cleanStr(o.trigger, 200) || undefined;
+      const trigger = cleanStr(o.trigger, 800) || undefined;
       out.push({ file, ...(strength !== undefined ? { strength } : {}), ...(trigger ? { trigger } : {}) });
     }
     if (out.length >= 6) break;
@@ -212,6 +212,42 @@ function parseDataUrlBytes(dataUrl: string): { bytes: Buffer; filename: string }
   if (!m) return null;
   const ext = m[1].toLowerCase().includes('jpeg') ? 'jpg' : m[1].toLowerCase().replace(/[^a-z0-9]/g, '') || 'png';
   return { bytes: Buffer.from(m[2], 'base64'), filename: `upload-init.${ext}` };
+}
+
+/** 解析 PNG / JPEG 字节的原始宽高，用于重绘未指定尺寸时自动沿用底图比例。 */
+function sniffImageDims(buf: Buffer): { width: number; height: number } | null {
+  if (buf.length > 24 && buf[0] === 0x89 && buf[1] === 0x50) {
+    return { width: buf.readUInt32BE(16), height: buf.readUInt32BE(20) };
+  }
+  if (buf.length > 4 && buf[0] === 0xff && buf[1] === 0xd8) {
+    let i = 2;
+    while (i + 9 < buf.length) {
+      if (buf[i] !== 0xff) {
+        i += 1;
+        continue;
+      }
+      const marker = buf[i + 1];
+      const len = buf.readUInt16BE(i + 2);
+      if (marker >= 0xc0 && marker <= 0xcf && marker !== 0xc4 && marker !== 0xc8 && marker !== 0xcc) {
+        return { width: buf.readUInt16BE(i + 7), height: buf.readUInt16BE(i + 5) };
+      }
+      if (len < 2) break;
+      i += 2 + len;
+    }
+  }
+  return null;
+}
+
+/** 按原图宽高比等比适配到显存友好的重绘目标尺寸（面积 > 1.1MP 时等比缩放到 ~1MP，32 步长对齐）。 */
+function fitRedrawSizeFromDims(w: number, h: number): string {
+  const maxArea = 1_100_000;
+  const targetArea = 1_048_576;
+  const align = (v: number) => Math.max(512, Math.min(1536, Math.round(v / 32) * 32));
+  if (w * h <= maxArea) {
+    return `${align(w)}x${align(h)}`;
+  }
+  const scale = Math.sqrt(targetArea / (w * h));
+  return `${align(w * scale)}x${align(h * scale)}`;
 }
 
 /** 将前端直接传入的临时参考图 dataUrl 落盘到临时目录，供云端或本地 ComfyUI 统一作为 refPaths 使用，用完由调用方清理。 */
@@ -662,6 +698,7 @@ export async function executeStudioDraw(
 
     // 解析可选图生图底图（相册文件或直接上传的 dataUrl；若档案关闭了图生图重绘则自动跳过）
     let initImage: { bytes: Buffer; filename: string } | undefined;
+    let initImageDims: { width: number; height: number } | null = null;
     if (profile.comfyAllowRedraw !== false) {
       if (req.initImageDataUrl) {
         const parsed = parseDataUrlBytes(req.initImageDataUrl);
@@ -669,6 +706,7 @@ export async function executeStudioDraw(
           return { ok: false, message: '上传的重绘底图格式无效。', records: [], composedPrompt: composed.prompt, qqNote: '' };
         }
         initImage = parsed;
+        initImageDims = sniffImageDims(parsed.bytes);
       } else if (req.sourceFile?.trim()) {
         const hit = findGalleryRecord(dataDir, req.sourceFile.trim());
         if (!hit) {
@@ -678,7 +716,11 @@ export async function executeStudioDraw(
         if (!absPath) {
           return { ok: false, message: `相册图片文件 ${hit.filename} 已不在磁盘上。`, records: [], composedPrompt: composed.prompt, qqNote: '' };
         }
-        initImage = { bytes: readFileSync(absPath), filename: hit.filename };
+        const rawBytes = readFileSync(absPath);
+        initImage = { bytes: rawBytes, filename: hit.filename };
+        initImageDims = (hit.width && hit.height)
+          ? { width: hit.width, height: hit.height }
+          : sniffImageDims(rawBytes);
       }
     }
 
@@ -691,7 +733,11 @@ export async function executeStudioDraw(
     const localRefPaths = [...composed.refs.map((r) => r.path), ...extraGalleryRefs.map((g) => g.path)];
 
     const customWorkflowGraph = await resolveCustomWorkflowGraph(dataDir, profile);
-    const size = cleanStr(req.size, 32) || profile.size || '1024x1024';
+    const explicitSize = cleanStr(req.size, 32);
+    const size = explicitSize
+      || (initImage && initImageDims ? fitRedrawSizeFromDims(initImageDims.width, initImageDims.height) : '')
+      || profile.size
+      || '1024x1024';
 
     const runCore = async (ctx?: { signal?: AbortSignal; setProgress?: (text: string) => void }) => {
       const localMaxRefs = profile.maxRefs ?? 4;
@@ -1347,13 +1393,20 @@ export async function handleImggenTool(
     if (action === 'redraw' && !sourceFile) {
       return { text: '相册里还没有可供重绘的底图。', failed: true };
     }
+    const parsedOutfits = cleanStrArr(args.outfits);
+    // 区分「省略不传 outfits（自动沿用衣柜此刻穿着）」与「显式传 outfits: [] / "" 或 auto_wardrobe: false（本次自由穿搭，不套衣柜服装）」
+    const explicitFreeOutfit = args.auto_wardrobe === false
+      || args.autoWardrobe === false
+      || (Array.isArray(args.outfits) && parsedOutfits.length === 0)
+      || (typeof args.outfits === 'string' && args.outfits.trim() === '');
     const res = await executeStudioDraw(
       dataDir,
       {
         prompt: cleanStr(args.prompt, 1200),
         profileId: cleanStr(args.profile ?? args.profileId, 48) || undefined,
         characters: cleanStrArr(args.characters),
-        outfits: cleanStrArr(args.outfits),
+        outfits: parsedOutfits,
+        ...(explicitFreeOutfit ? { autoWardrobe: false } : {}),
         scene: cleanStr(args.scene, 48) || undefined,
         props: cleanStrArr(args.props),
         situation: cleanStr(args.situation, 32) || undefined,

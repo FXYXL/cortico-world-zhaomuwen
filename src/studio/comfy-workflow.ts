@@ -335,7 +335,7 @@ export function buildBuiltinComfyGraph(input: BuildBuiltinGraphInput): ComfyApiG
       g['20'] = { class_type: 'LoadImage', inputs: { image: input.uploadedInitName, upload: 'image' } };
       g['22'] = {
         class_type: 'ImageScale',
-        inputs: { image: ['20', 0], upscale_method: 'lanczos', width, height, crop: 'disabled' },
+        inputs: { image: ['20', 0], upscale_method: 'lanczos', width, height, crop: 'center' },
       };
       g['21'] = { class_type: 'VAEEncode', inputs: { pixels: ['22', 0], vae: vaeRef } };
       latentRef = ['21', 0];
@@ -434,7 +434,7 @@ export function buildBuiltinComfyGraph(input: BuildBuiltinGraphInput): ComfyApiG
       if (useInitLatent) {
         g['22'] = {
           class_type: 'ImageScale',
-          inputs: { image: ['60', 0], upscale_method: 'lanczos', width, height, crop: 'disabled' },
+          inputs: { image: ['60', 0], upscale_method: 'lanczos', width, height, crop: 'center' },
         };
         g['21'] = { class_type: 'VAEEncode', inputs: { pixels: ['22', 0], vae: ['3', 0] } };
         latentRef = ['21', 0];
@@ -466,7 +466,7 @@ export function buildBuiltinComfyGraph(input: BuildBuiltinGraphInput): ComfyApiG
       if (useInitLatent) {
         g['22'] = {
           class_type: 'ImageScale',
-          inputs: { image: ['60', 0], upscale_method: 'lanczos', width, height, crop: 'disabled' },
+          inputs: { image: ['60', 0], upscale_method: 'lanczos', width, height, crop: 'center' },
         };
         g['21'] = { class_type: 'VAEEncode', inputs: { pixels: ['22', 0], vae: ['3', 0] } };
         latentRef = ['21', 0];
@@ -543,7 +543,7 @@ export function buildBuiltinComfyGraph(input: BuildBuiltinGraphInput): ComfyApiG
     g['20'] = { class_type: 'LoadImage', inputs: { image: input.uploadedInitName, upload: 'image' } };
     g['22'] = {
       class_type: 'ImageScale',
-      inputs: { image: ['20', 0], upscale_method: 'lanczos', width, height, crop: 'disabled' },
+      inputs: { image: ['20', 0], upscale_method: 'lanczos', width, height, crop: 'center' },
     };
     g['21'] = { class_type: 'VAEEncode', inputs: { pixels: ['22', 0], vae: ['3', 0] } };
     latentRef = ['21', 0];

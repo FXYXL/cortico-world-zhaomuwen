@@ -17,6 +17,7 @@ import { probeComfyServer } from '../src/studio/comfy-provider.ts';
 import { StudioComfyQueue } from '../src/studio/comfy-queue.ts';
 import { composeLocalDrawPrompt } from '../src/studio/compose.ts';
 import {
+  defaultStudioImggenSettings,
   deleteSavedComfyWorkflow,
   listSavedComfyWorkflows,
   readGalleryRecords,
@@ -738,6 +739,7 @@ test('重绘工作流防爆显存：Qwen 2.1 多图封顶 768 + Turbo 走 SplitS
   assert.equal(qwenGraph['5'].class_type, 'TextEncodeQwenImage21');
   assert.equal(qwenGraph['5'].inputs.resolution, 768);
   assert.equal(qwenGraph['22'].class_type, 'ImageScale');
+  assert.equal(qwenGraph['22'].inputs.crop, 'center');
   assert.equal(qwenGraph['22'].inputs.width, 1088);
   assert.equal(qwenGraph['22'].inputs.height, 1920);
   assert.equal(qwenGraph['11'].class_type, 'ManualSigmas');
@@ -777,6 +779,7 @@ test('重绘工作流防爆显存：Qwen 2.1 多图封顶 768 + Turbo 走 SplitS
     denoise: 0.55,
   });
   assert.equal(kreaRedraw['22'].class_type, 'ImageScale');
+  assert.equal(kreaRedraw['22'].inputs.crop, 'center');
   assert.equal(kreaRedraw['22'].inputs.width, 768);
   assert.equal(kreaRedraw['22'].inputs.height, 1024);
   assert.deepEqual(kreaRedraw['21'].inputs.pixels, ['22', 0]);
@@ -796,6 +799,7 @@ test('重绘工作流防爆显存：Qwen 2.1 多图封顶 768 + Turbo 走 SplitS
     denoise: 0.5,
   });
   assert.equal(ilRedraw['22'].class_type, 'ImageScale');
+  assert.equal(ilRedraw['22'].inputs.crop, 'center');
   assert.equal(ilRedraw['22'].inputs.width, 832);
   assert.equal(ilRedraw['22'].inputs.height, 1216);
 });
@@ -893,4 +897,83 @@ test('画风快捷包：跨架构自动匹配画风 LoRA、微调角色权重，
   const kwText = await handleImggenTool(dir, { action: 'keywords' });
   assert.equal(typeof kwText, 'string');
   assert.match(String(kwText), /东方水墨/);
+});
+
+test('显式传 outfits: [] 时禁用自动衣柜兜底（不强套默认女仆装）且支持 800 字符长自然语言激活词', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'cw-free-outfit-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+
+  const longTrigger = 'deepseek_whale_girl, an anime whale girl with rich vibrant cornflower-cobalt-blue long wavy hair fading to sky-blue tips, single curved ahoge, pair of medium-short dark-navy starry whale fin ears with bright royal-blue satin ribbon bows at each base, clear gentle sapphire-blue eyes, naturally curvaceous figure, and a single sleek glossy dark-navy starry whale tail with a crisp white hollow heart on the fluke';
+  assert.ok(longTrigger.length > 300);
+
+  upsertStudioEntry(dir, {
+    category: 'characters',
+    name: '测试鲸鱼',
+    defaultOutfit: '经典女仆装',
+    loras: {
+      krea2: { file: 'krea2_lora_whale_v3.safetensors', strength: 0.82, trigger: longTrigger },
+    },
+  });
+  upsertStudioEntry(dir, {
+    category: 'outfits',
+    name: '经典女仆装',
+    loras: {
+      krea2: { file: '', trigger: 'whale_short_maid, classic navy maid dress' },
+    },
+  });
+
+  const base = defaultStudioImggenSettings();
+  const kreaProfile = {
+    id: 'local-krea2',
+    name: '本地 · Krea2',
+    backend: 'comfyui' as const,
+    endpoint: '',
+    model: '',
+    requestStyle: 'auto' as const,
+    refMode: 'none' as const,
+    size: '832x1216',
+    maxRefs: 0,
+    timeoutSec: 300,
+    extraBody: '',
+    extraHeaders: '',
+    watermark: false,
+    comfyUrl: 'http://127.0.0.1:8188',
+    comfyArch: 'krea2',
+    comfyDefaultModel: 'krea2_turbo.safetensors',
+    comfyClip: 'qwen3vl.safetensors',
+    comfyVae: 'qwen_vae.safetensors',
+    comfySteps: 8,
+    comfyCfg: 1,
+    comfyUseRefs: false,
+    comfyPromptMode: 'direct' as const,
+  };
+  writeImggenSettings(dir, {
+    ...base,
+    activeProfileId: 'local-krea2',
+    profiles: [kreaProfile],
+    autoWearFromWardrobe: true,
+  });
+
+  // 1. 省略 outfits（autoWardrobe 默认 true）：自动沿用角色默认服装，且长激活词完整不截断
+  const autoPreview = previewStudioDrawPrompt(dir, {
+    profileId: 'local-krea2',
+    prompt: 'sitting by the window',
+    characters: ['测试鲸鱼'],
+  });
+  assert.equal(autoPreview.backend, 'comfyui');
+  assert.ok(autoPreview.prompt.includes('hollow heart on the fluke'), '350+ 字符长自然语言激活词不得被截断');
+  assert.ok(autoPreview.prompt.includes('whale_short_maid'), '未指定服饰时应沿用默认服装');
+
+  // 2. 禁用自动衣柜（对应工具显式传 outfits: []）：不带女仆装触发词，仅保留角色本体特征 + 自由睡裙描写
+  const freePreview = previewStudioDrawPrompt(dir, {
+    profileId: 'local-krea2',
+    prompt: 'wearing a deep blue satin nightgown',
+    characters: ['测试鲸鱼'],
+    outfits: [],
+    autoWardrobe: false,
+  });
+  assert.equal(freePreview.backend, 'comfyui');
+  assert.ok(freePreview.prompt.includes('hollow heart on the fluke'));
+  assert.ok(!freePreview.prompt.includes('whale_short_maid'), '自由穿搭不得误拼默认女仆装');
+  assert.ok(freePreview.prompt.includes('deep blue satin nightgown'));
 });

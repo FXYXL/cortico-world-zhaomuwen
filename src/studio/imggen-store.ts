@@ -164,7 +164,7 @@ function normalizeDefaultLoras(raw: unknown): ComfyLoraItem[] | undefined {
     const strength = typeof o.strength === 'number' && Number.isFinite(o.strength)
       ? Math.max(-2, Math.min(3, Math.round(o.strength * 100) / 100))
       : undefined;
-    const trigger = cleanStr(o.trigger, 200) || undefined;
+    const trigger = cleanStr(o.trigger, 800) || undefined;
     out.push({ file, ...(strength !== undefined ? { strength } : {}), ...(trigger ? { trigger } : {}) });
     if (out.length >= 8) break;
   }

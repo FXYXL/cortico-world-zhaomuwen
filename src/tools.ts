@@ -495,7 +495,7 @@ export const TOOL_SPECS: ToolSpec[] = [
         action: { type: 'string', enum: ['draw', 'redraw', 'queue', 'cancel', 'loras', 'keywords', 'list', 'resend', 'profiles', 'use_profile'] },
         prompt: { type: 'string', description: 'draw / redraw 时的画面描述（请遵循当前生图档案的写词风格指引：例如 SDXL/Anima 写英文 tag、Krea2/MOSS/Qwen 写完整自然语言；人物/服饰 LoRA 与激活词系统会自动注入，无需手写。在无参考图的本地直写档案如 Krea2/MOSS/Anima/SDXL 下：想画衣柜里的某套服装，可先调 companion_wardrobe(action="get") 查阅详细外观描述再融入 prompt；想画衣柜之外的临时服装直接自由描写即可）' },
         characters: { type: 'array', items: { type: 'string' }, description: '素材库人物正名或别名（本地模式下自动联动对应人物 LoRA）' },
-        outfits: { type: 'array', items: { type: 'string' }, description: '服饰正名；留空时自动沿用衣柜此刻穿着或情境推荐（云端与 Qwen 会自动附带参考图/外观描述；本地直写档案仅自动联动服饰 LoRA，需还原衣柜服装细节可先查 companion_wardrobe(action="get")，非衣柜服装直接在 prompt 自由描写）' },
+        outfits: { type: 'array', items: { type: 'string' }, description: '服饰正名；省略不传时自动沿用衣柜此刻穿着或情境推荐；若要在 prompt 中自由描写衣柜以外的新服装（如临时睡裙/常服），请显式传空数组 [] 以避免自动套用衣柜服装（云端与 Qwen 会自动附带参考图/外观描述；本地直写档案仅自动联动服饰 LoRA，需还原衣柜服装细节可先查 companion_wardrobe(action="get")）' },
         scene: { type: 'string', description: '素材库场景正名' },
         props: { type: 'array', items: { type: 'string' }, description: '素材库道具正名' },
         situation: { type: 'string', description: '情境关键词（如 在家休息/外出游玩/睡前）' },

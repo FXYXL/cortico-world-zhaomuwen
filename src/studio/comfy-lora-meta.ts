@@ -37,7 +37,7 @@ export function readLoraCatalog(dataDir: string): StudioLoraCatalog {
       const name = cleanStr(k, 200);
       if (!name || !v || typeof v !== 'object') continue;
       const o = v as Record<string, unknown>;
-      const trigger = cleanStr(o.trigger, 240) || undefined;
+      const trigger = cleanStr(o.trigger, 800) || undefined;
       const note = cleanStr(o.note, 200) || undefined;
       const strength = typeof o.strength === 'number' && Number.isFinite(o.strength)
         ? Math.max(-2, Math.min(3, Math.round(o.strength * 100) / 100))
@@ -62,7 +62,7 @@ export function writeLoraCatalog(dataDir: string, raw: unknown): StudioLoraCatal
       const name = cleanStr(k, 200);
       if (!name || !v || typeof v !== 'object') continue;
       const o = v as Record<string, unknown>;
-      const trigger = cleanStr(o.trigger, 240) || undefined;
+      const trigger = cleanStr(o.trigger, 800) || undefined;
       const note = cleanStr(o.note, 200) || undefined;
       const strength = typeof o.strength === 'number' && Number.isFinite(o.strength)
         ? Math.max(-2, Math.min(3, Math.round(o.strength * 100) / 100))
