@@ -48,6 +48,8 @@ export interface ComfyGenerateInput {
   /** 跨架构切换时是否允许按 launchCommand 重启 ComfyUI。 */
   restartOnArchSwitch?: boolean;
   launchCommand?: string;
+  autoStart?: boolean;
+  loadWorkflow?: () => Promise<ComfyApiGraph | null>;
   signal?: AbortSignal;
   onProgress?: (text: string) => void;
 }
@@ -95,6 +97,8 @@ async function sleepAbortable(ms: number, signal?: AbortSignal): Promise<void> {
   });
 }
 
+class ComfyConnectionRefused extends Error {}
+
 async function comfyFetchJson(
   url: string,
   init: RequestInit,
@@ -105,7 +109,10 @@ async function comfyFetchJson(
   try {
     res = await fetch(url, { ...init, signal: combineSignal(timeoutMs, signal) });
   } catch (err) {
-    const e = err as Error;
+    const e = err as Error & { cause?: NodeJS.ErrnoException };
+    if (e?.cause?.code === 'ECONNREFUSED') {
+      throw new ComfyConnectionRefused(`连接被拒绝（${url}），请确认服务已启动且端口正确`);
+    }
     if (e?.name === 'AbortError') throw new Error('已取消本次本地生成');
     if (e?.name === 'TimeoutError') throw new Error(`请求 ComfyUI 超时（${Math.round(timeoutMs / 1000)} 秒）`);
     throw new Error(`连不上本地 ComfyUI（${url}）：${brief(e?.message ?? String(err), 160)}`);
@@ -331,7 +338,7 @@ function findComfyPidsByPort(port: number): number[] {
   return [...pids];
 }
 
-async function acquireComfyRestartLock(port: number, timeoutMs: number): Promise<(() => void) | null> {
+async function acquireComfyRestartLock(port: number, timeoutMs: number, signal?: AbortSignal): Promise<(() => void) | null> {
   const lockPath = join(tmpdir(), `studio-comfy-restart-${port}.lock`);
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
@@ -367,10 +374,81 @@ async function acquireComfyRestartLock(port: number, timeoutMs: number): Promise
       } catch {
         // 稍候重试
       }
-      await new Promise((r) => setTimeout(r, 1000));
+      await sleepAbortable(1000, signal);
     }
   }
   return null;
+}
+
+function launchComfy([cmd, ...args]: string[]) {
+  const child = spawn(cmd, args, {
+    cwd: args[0] && existsSync(args[0]) ? dirname(args[0]) : dirname(cmd),
+    detached: true,
+    windowsHide: true,
+    stdio: 'ignore',
+    env: { ...process.env, PYTHONUTF8: '1', PYTHONIOENCODING: 'utf-8', GIT_PYTHON_REFRESH: 'quiet' },
+  });
+  let failure: Error | undefined;
+  child.once('error', (err) => { failure = err; });
+  child.unref();
+  return {
+    check() {
+      if (failure) throw new Error(`无法启动 ComfyUI：${failure.message}`);
+      if (child.exitCode || child.signalCode) {
+        throw new Error(`ComfyUI 启动时退出（${child.signalCode || child.exitCode}），请检查启动命令和日志`);
+      }
+    },
+  };
+}
+
+/** 仅在本机明确拒绝连接时启动，绝不终止已有进程。 */
+export async function ensureComfyReady(base: string, command?: string, signal?: AbortSignal, progress?: (text: string) => void): Promise<boolean> {
+  const check = async () => {
+    try {
+      const stats = await comfyFetchJson(`${base}/system_stats`, { method: 'GET' }, 6000, signal) as { devices?: unknown[]; system?: unknown };
+      if (!stats?.system && !Array.isArray(stats?.devices)) throw new Error('服务未返回有效的 ComfyUI 系统信息，请检查地址');
+      return true;
+    } catch (err) {
+      if (!(err instanceof ComfyConnectionRefused) || command === undefined) throw err;
+      return false;
+    }
+  };
+  if (await check()) return false;
+  const url = new URL(base);
+  if (!['127.0.0.1', 'localhost', '[::1]'].includes(url.hostname) || url.protocol !== 'http:' || url.href !== `${url.origin}/`) {
+    throw new Error('只能唤醒本机 HTTP 服务，请检查 ComfyUI 地址');
+  }
+  const argv = splitLaunchCommand(command ?? '');
+  if (argv.some((arg, index) => arg === '--enable-cors-header' || arg.startsWith('--enable-cors-header=') ||
+    ((arg === '--listen' || arg.startsWith('--listen=')) &&
+      !['127.0.0.1', 'localhost', '::1'].includes(arg.split('=')[1] ?? argv[index + 1])))) {
+    throw new Error('请为本机启动命令指定回环地址，并移除跨域开放参数');
+  }
+  if (!argv[0] || !existsSync(argv[0])) throw new Error('请先在生图工坊设置中保存有效的 ComfyUI 启动命令');
+  const port = Number(url.port || 80);
+  const portArg = argv.findIndex((arg) => arg === '--port' || arg.startsWith('--port='));
+  const launchPort = portArg < 0 ? 8188 : Number(argv[portArg].split('=')[1] ?? argv[portArg + 1]);
+  if (launchPort !== port) throw new Error(`启动命令端口与档案端口 ${port} 不一致`);
+  progress?.('本地 ComfyUI 未启动，正在等待服务就绪…');
+  const release = await acquireComfyRestartLock(port, 90_000, signal);
+  if (!release) throw new Error('等待其他 ComfyUI 启动任务超时');
+  try {
+    if (await check()) return false;
+    signal?.throwIfAborted();
+    const child = launchComfy(argv);
+    const deadline = Date.now() + 90_000;
+    while (Date.now() < deadline) {
+      await sleepAbortable(1000, signal);
+      child.check();
+      if (await check()) {
+        lastArchByUrl.delete(base);
+        return true;
+      }
+    }
+    throw new Error('ComfyUI 启动超过 90 秒仍未就绪，请检查启动日志和端口');
+  } finally {
+    release();
+  }
 }
 
 /** 可选：按用户配置的启动命令安全重启 ComfyUI（带跨进程锁，仅在队列空闲且用户主动启用时执行）。 */
@@ -414,17 +492,10 @@ export async function restartComfyProcess(
       await new Promise((r) => setTimeout(r, 500));
     }
 
-    const [cmd, ...args] = argv;
-    const child = spawn(cmd, args, {
-      cwd: argv[1] && existsSync(argv[1]) ? dirname(argv[1]) : dirname(cmd),
-      detached: true,
-      windowsHide: true,
-      stdio: 'ignore',
-      env: { ...process.env, PYTHONUTF8: '1', PYTHONIOENCODING: 'utf-8', GIT_PYTHON_REFRESH: 'quiet' },
-    });
-    child.unref();
+    const child = launchComfy(argv);
 
     while (Date.now() - t0 < timeoutMs) {
+      child.check();
       try {
         const res = await fetch(`${url}/system_stats`, { signal: AbortSignal.timeout(3000) });
         if (res.ok) {
@@ -485,14 +556,12 @@ export async function generateComfyImages(input: ComfyGenerateInput): Promise<Co
   const notes: string[] = [];
 
   onProgress?.('正在检查本地 ComfyUI 服务…');
-  try {
-    await comfyFetchJson(`${base}/system_stats`, { method: 'GET' }, 6000, signal);
-  } catch (err) {
-    throw new Error(`连不上本地 ComfyUI（${base}），请确认 ComfyUI 已启动。${err instanceof Error ? err.message : ''}`);
-  }
+  const started = await ensureComfyReady(base, input.autoStart ? input.launchCommand ?? '' : undefined, signal, onProgress);
+  if (started) notes.push('已自动启动本地 ComfyUI');
+  const workflow = input.customWorkflowGraph ?? await input.loadWorkflow?.();
 
   // 1. 跨架构切换显存保护（默认温和 POST /free；可选重启）
-  const prevArch = lastArchByUrl.get(base) || (await detectResidentComfyArch(base));
+  const prevArch = started ? '' : lastArchByUrl.get(base) || (await detectResidentComfyArch(base));
   if (prevArch && arch !== 'custom' && prevArch !== arch) {
     if (input.restartOnArchSwitch && input.launchCommand?.trim()) {
       onProgress?.(`架构从 ${prevArch} 切换到 ${arch}，正在重启 ComfyUI 清理显存…`);
@@ -538,10 +607,10 @@ export async function generateComfyImages(input: ComfyGenerateInput): Promise<Co
   const denoise = uploadedInitName ? Math.min(0.98, Math.max(0.05, Number(input.denoise ?? 0.55) || 0.55)) : 1.0;
 
   let graph: ComfyApiGraph;
-  if (input.customWorkflowGraph) {
+  if (workflow) {
     const allUploaded = uploadedInitName ? [uploadedInitName, ...uploadedRefNames] : uploadedRefNames;
     graph = renderCustomComfyWorkflow({
-      template: input.customWorkflowGraph,
+      template: workflow,
       prompt,
       negative,
       width,

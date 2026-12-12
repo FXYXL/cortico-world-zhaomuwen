@@ -984,6 +984,7 @@ export interface StudioImggenSettings {
   cloudAsyncTool: boolean;
   comfyFreeBeforeArchSwitch: boolean;
   comfyRestartOnArchSwitch: boolean;
+  comfyAutoStart: boolean;
   comfyLaunchCommand: string;
   stylePresets?: StudioStylePreset[];
   refListLimit?: number;

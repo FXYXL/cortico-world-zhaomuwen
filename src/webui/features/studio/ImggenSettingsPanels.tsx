@@ -361,7 +361,7 @@ export function ImggenProfilesTab({
   onSaveSettings: (next: StudioImggenSettings) => Promise<void>;
   onSaveKey: (profileId: string, apiKey: string) => Promise<void>;
   onTestProfile: (profileId: string) => Promise<{ ok: boolean; detail: string }>;
-  onProbeComfy: (url: string) => Promise<ComfyProbeResult | null>;
+  onProbeComfy: (url: string, start?: boolean) => Promise<ComfyProbeResult | null>;
   onFreeComfy: (url: string) => Promise<{ ok: boolean; note: string }>;
   onImportWorkflow: (input: { name?: string; jsonText?: string; filePath?: string; comfyUrl?: string }) => Promise<{ workflow: StudioComfyWorkflowMeta; convertedFromUi: boolean }>;
   onDeleteWorkflow: (id: string) => Promise<void>;
@@ -1184,6 +1184,17 @@ export function ImggenDeliveryTab({
         <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 12.5, cursor: 'pointer' }}>
           <input
             type="checkbox"
+            checked={draft.comfyAutoStart === true}
+            onChange={(e) => {
+              setDraft((prev) => ({ ...prev, comfyAutoStart: e.target.checked }));
+              setDirty(true);
+            }}
+          />
+          <span>本地生图时自动启动 ComfyUI（{petName}画图和工坊试画都生效，仅在本机拒绝连接时启动）</span>
+        </label>
+        <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 12.5, cursor: 'pointer' }}>
+          <input
+            type="checkbox"
             checked={draft.comfyRestartOnArchSwitch === true}
             onChange={(e) => {
               setDraft((prev) => ({ ...prev, comfyRestartOnArchSwitch: e.target.checked }));
@@ -1192,8 +1203,7 @@ export function ImggenDeliveryTab({
           />
           <span>高级：跨架构切换时按下方启动命令自动重启 ComfyUI（彻底清理 12GB/16GB 显存碎片；默认关闭，留空命令不生效）</span>
         </label>
-        {draft.comfyRestartOnArchSwitch && (
-          <label className="cw-stack-sm" style={{ gap: 4 }}>
+        <label className="cw-stack-sm" style={{ gap: 4 }}>
             <span style={{ fontSize: 12, fontWeight: 600 }}>ComfyUI 启动命令（含 python.exe 与 main.py 完整路径）</span>
             <input
               type="text"
@@ -1205,8 +1215,8 @@ export function ImggenDeliveryTab({
                 setDirty(true);
               }}
             />
-          </label>
-        )}
+            <span className="cw-time">只填写你信任的本机命令。保存后也可在模型档案中手动启动，无需开启跨架构重启。</span>
+        </label>
       </section>
 
       {/* 可选 QQ 发送通道 */}

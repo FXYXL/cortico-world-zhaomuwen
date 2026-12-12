@@ -406,10 +406,10 @@ export function ImggenView({ ctx, petDisplayName, initialSubTab }: ModuleRuntime
   }, [data?.settings.profiles, profileSupportsRefs]);
 
   const handleProbeComfy = useCallback(
-    async (url?: string): Promise<ComfyProbeResult | null> => {
+    async (url?: string, start = false): Promise<ComfyProbeResult | null> => {
       setComfyProbing(true);
       try {
-        const res = await ctx.invoke<ComfyProbeResult>('studio_comfy_probe', url ? [url] : []);
+        const res = await ctx.invoke<ComfyProbeResult>(start ? 'studio_comfy_start' : 'studio_comfy_probe', url ? [url] : []);
         if (!ctx.signal.aborted) setComfyProbe(res);
         return res;
       } catch (err) {
@@ -2145,6 +2145,7 @@ export function ImggenView({ ctx, petDisplayName, initialSubTab }: ModuleRuntime
             + String(data.settings.comfyAsyncTool)
             + String(data.settings.cloudAsyncTool)
             + String(data.settings.comfyFreeBeforeArchSwitch)
+            + String(data.settings.comfyAutoStart)
             + String(data.settings.comfyRestartOnArchSwitch)
             + (data.settings.comfyLaunchCommand || '')
           }

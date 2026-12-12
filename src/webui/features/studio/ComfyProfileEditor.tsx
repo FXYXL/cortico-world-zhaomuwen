@@ -311,7 +311,7 @@ export function ComfyProfileEditor({
   probing: boolean;
   workflows: StudioComfyWorkflowMeta[];
   onPatch: (patch: Partial<StudioProfile>) => void;
-  onProbe: (url: string) => Promise<ComfyProbeResult | null>;
+  onProbe: (url: string, start?: boolean) => Promise<ComfyProbeResult | null>;
   onFreeVram: (url: string) => Promise<{ ok: boolean; note: string }>;
   onImportWorkflow: (input: { name?: string; jsonText?: string; filePath?: string; comfyUrl?: string }) => Promise<{ workflow: StudioComfyWorkflowMeta; convertedFromUi: boolean }>;
   onDeleteWorkflow: (id: string) => Promise<void>;
@@ -425,6 +425,16 @@ export function ComfyProfileEditor({
           >
             <RefreshCw size={12} /> {probing ? '探测中…' : '探测本机模型'}
           </button>
+          {probe && !probe.online && /^(?:http:\/\/)?(?:localhost|127\.0\.0\.1|\[::1\])(?::\d+)?\/?$/i.test(comfyUrl.trim()) && (
+            <button
+              type="button"
+              className="cw-btn is-sm"
+              disabled={probing}
+              onClick={() => void onProbe(comfyUrl, true)}
+            >
+              启动本地 ComfyUI
+            </button>
+          )}
           <button
             type="button"
             className="cw-btn is-ghost is-sm"

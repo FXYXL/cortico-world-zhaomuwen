@@ -193,7 +193,9 @@ export interface StudioImggenSettings {
   comfyFreeBeforeArchSwitch: boolean;
   /** 跨架构切换时是否使用配置的启动命令重启 ComfyUI（默认关闭；留空启动命令时不生效）。 */
   comfyRestartOnArchSwitch: boolean;
-  /** 可选：ComfyUI 启动命令（仅开启跨架构重启时使用，例如 "D:\\ComfyUI\\venv\\Scripts\\python.exe" "D:\\ComfyUI\\main.py" --port 8188）。 */
+  /** 本机拒绝连接时，是否按已保存的命令自动启动服务。 */
+  comfyAutoStart: boolean;
+  /** 可选：ComfyUI 启动命令（手动启动、自动启动和跨架构重启共用，例如 "D:\\ComfyUI\\venv\\Scripts\\python.exe" "D:\\ComfyUI\\main.py" --port 8188）。 */
   comfyLaunchCommand: string;
   /** 可选：用户自定义的画风快捷包列表（一键叠加对应架构画风 LoRA + 推荐角色权重）。 */
   stylePresets: StudioStylePreset[];

@@ -87,6 +87,8 @@ import {
   fetchComfyObjectInfo,
   freeComfyMemory,
   interruptComfy,
+  ensureComfyReady,
+  normalizeComfyUrl,
   probeComfyServer,
 } from './studio/comfy-provider.ts';
 import {
@@ -851,11 +853,18 @@ export class CompanionWorld implements World {
         comfyQueue: this.comfyQueue.snapshot(),
       };
     }
-    if (method === 'studio_comfy_probe') {
+    if (method === 'studio_comfy_probe' || method === 'studio_comfy_start') {
       const settings = readImggenSettings(this.dataDir);
       const url = typeof args[0] === 'string' && args[0].trim()
         ? args[0].trim()
         : (settings.profiles.find((p) => p.backend === 'comfyui')?.comfyUrl || 'http://127.0.0.1:8188');
+      if (method === 'studio_comfy_start') {
+        const base = normalizeComfyUrl(url);
+        if (!settings.profiles.some((p) => p.backend === 'comfyui' && normalizeComfyUrl(p.comfyUrl) === base)) {
+          throw new Error('请先保存本地档案地址');
+        }
+        await ensureComfyReady(base, settings.comfyLaunchCommand);
+      }
       const probe = await probeComfyServer(url);
       const loraMeta = probe.online
         ? resolveLoraTriggersBatch(this.dataDir, probe.loras, settings.comfyLaunchCommand)

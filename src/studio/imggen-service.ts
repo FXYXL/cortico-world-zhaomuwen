@@ -1051,13 +1051,6 @@ export async function executeStudioDraw(
 
     const effectiveLocalRefPaths = composed.refs.map((r) => r.path).filter(Boolean);
 
-    let customWorkflowGraph: ComfyApiGraph | null = null;
-    try {
-      customWorkflowGraph = await resolveCustomWorkflowGraph(dataDir, profile);
-    } catch (err) {
-      resolvedExtra.cleanup();
-      throw err;
-    }
     const explicitSize = cleanStr(req.size, 32);
     const size = explicitSize
       || (initImage && initImageDims ? fitRedrawSizeFromDims(initImageDims.width, initImageDims.height) : '')
@@ -1077,7 +1070,8 @@ export async function executeStudioDraw(
           steps: req.steps,
           cfg: req.cfg,
           loras: composed.loras.map((l) => ({ file: l.file, strength: l.strength })),
-          customWorkflowGraph,
+          loadWorkflow: () => resolveCustomWorkflowGraph(dataDir, profile),
+          autoStart: settings.comfyAutoStart,
           refPaths: effectiveLocalRefPaths,
           initImage,
           denoise: req.denoise,
