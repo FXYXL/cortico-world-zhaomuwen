@@ -247,7 +247,7 @@ test('规矩、心底默契与最近记忆条数配置项均可精确控制进�
   await world.stop();
 
   assert.equal(messages.length, 1);
-  assert.doesNotMatch(messages[0], /规则（必须遵守）/);
+  assert.doesNotMatch(messages[0], /规则：/);
   assert.doesNotMatch(messages[0], /心底默契：/);
-  assert.doesNotMatch(messages[0], /最近（按时间，可能跨天）：/);
+  assert.doesNotMatch(messages[0], /最近：/);
 });

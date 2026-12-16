@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.3.6 — 2026-12-16
+
+- **大幅精简常驻上下文与工具 Schema（全开三内置实测每轮直降 ~53.7% tokens）**：
+  - 合并零碎工具：`companion_memory_read` 与 `companion_memory_timeline` 合并进 `companion_recall`（新增 `action: search | read | timeline`，兼容旧调用），移除旧版冗余 `companion_agenda`（20 → 17 个声明工具）。
+  - `companion_life_plan` 消除 `segments` 12 字段整套重复定义（`split` 直接复用 `items`，后端继续兼容 `segments`）；全面压缩全部工具与参数描述，去除与常驻环境提示词的重复说明。
+  - 精简 `ENV_PROMPT.md`（清理不存在的 `companion_web` 幽灵联网段与冗余规则，2,532 → 832 字）以及衣柜/生图/房间/日程动态环境行。
+- **工具按需动态暴露与维护开关**：
+  - 新增设置项「暴露维护与调试工具（`exposeMaintenanceTools`，默认关闭）」，日常隐藏 `companion_memory`、`companion_proactive` 与手动 `companion_consolidate`。
+  - `companion_idle_decide` 仅在挂有有效空闲邀请时暴露；`companion_consolidate` 在夜间自动整理投递时临时开放 30 分钟窗口并在提交后自动收起；关闭记忆或生活引擎时同步隐藏对应模块工具。
+- **陪伴上下文文案精简与规则长度护栏**：
+  - 去掉 `【陪伴上下文】` 中重复的括号教学说明；新增「上下文规则总字数上限（`contextRulesMaxChars`，默认 360，0 为不限）」，防止规则过长撑大每轮上下文。
+
 ## 0.3.5 — 2026-12-12
 
 - **本地生图可按需启动 ComfyUI**。升级后默认关闭。在生图工坊「出图与 QQ」中保存可信的本机启动命令并开启自动启动后，伴侣画图和工坊试画都会在本机拒绝连接时启动服务，等待就绪后继续原任务。无需开启跨架构重启。

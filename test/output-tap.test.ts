@@ -10,7 +10,7 @@ test('proactive 回执：有可见正文才算 spoken', async () => {
   const dataDir = mkdtempSync(join(tmpdir(), 'companion-tap-'));
   const w = create({
     id: 'chaomuwen-xishuwen',
-    cfg: { ...defaults(), enabled: true, proactiveEnabled: false, memoryCapture: false },
+    cfg: { ...defaults(), enabled: true, proactiveEnabled: false, memoryCapture: false, exposeMaintenanceTools: true },
     timezone: 'Asia/Shanghai',
     botName: 'coo',
     botDir: dataDir,
@@ -62,7 +62,7 @@ test('proactive 回执：没有可见正文只记 silent，不写 sentTexts', as
   const dataDir = mkdtempSync(join(tmpdir(), 'companion-tap-silent-'));
   const w = create({
     id: 'chaomuwen-xishuwen',
-    cfg: { ...defaults(), enabled: true, proactiveEnabled: false, memoryCapture: false },
+    cfg: { ...defaults(), enabled: true, proactiveEnabled: false, memoryCapture: false, exposeMaintenanceTools: true },
     timezone: 'Asia/Shanghai',
     botName: 'coo',
     botDir: dataDir,
@@ -113,7 +113,7 @@ test('pet_say 工具调用也算 spoken', async () => {
   const dataDir = mkdtempSync(join(tmpdir(), 'companion-tap-say-'));
   const w = create({
     id: 'chaomuwen-xishuwen',
-    cfg: { ...defaults(), enabled: true, proactiveEnabled: false, memoryCapture: false },
+    cfg: { ...defaults(), enabled: true, proactiveEnabled: false, memoryCapture: false, exposeMaintenanceTools: true },
     timezone: 'Asia/Shanghai',
     botName: 'coo',
     botDir: dataDir,

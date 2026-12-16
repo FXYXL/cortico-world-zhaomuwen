@@ -115,6 +115,10 @@ export interface CompanionConfig {
   memoryAutoRecallEnabled: boolean;
   /** 上下文中单条记忆摘要保留的最大字符数（60–400）。 */
   memorySnippetChars: number;
+  /** 上下文中「规则」整段保留的最大字符数（0=不限，建议 200–600）。 */
+  contextRulesMaxChars: number;
+  /** 是否向模型常驻暴露维护与调试工具（companion_memory / companion_proactive / 手动 companion_consolidate），默认关闭以省上下文。 */
+  exposeMaintenanceTools: boolean;
   /** 合并式遗忘模式：model=夜间由模型提炼人话摘要；rule=离线规则拼接。 */
   mergeMode: 'model' | 'rule';
   /** 合并的相似度阈值（0.3-0.9，越高越保守）。 */
@@ -205,6 +209,8 @@ export const COMPANION_DEFAULTS: CompanionConfig = {
   mergeEnabled: true,
   memoryAutoRecallEnabled: true,
   memorySnippetChars: 160,
+  contextRulesMaxChars: 360,
+  exposeMaintenanceTools: false,
   mergeMode: 'model',
   mergeSimilarity: 0.5,
   weatherEnabled: false,
@@ -606,6 +612,21 @@ export const COMPANION_CONFIG_GROUP: CompanionConfigGroup = {
         step: 20,
         'x-hot': true,
       },
+      'worlds.chaomuwen-xishuwen.contextRulesMaxChars': {
+        type: 'integer',
+        title: '上下文规则总字数上限',
+        description: '注入陪伴上下文时，「规则」整段的最大字符数（0 表示不限制，默认 360），防止规则过多撑爆上下文。',
+        minimum: 0,
+        maximum: 2000,
+        step: 40,
+        'x-hot': true,
+      },
+      'worlds.chaomuwen-xishuwen.exposeMaintenanceTools': {
+        type: 'boolean',
+        title: '暴露维护与调试工具',
+        description: '默认关闭以节省每轮工具上下文；开启后向角色暴露记忆导入/导出/清理（companion_memory）、主动消息调试（companion_proactive）与手动夜间整理（companion_consolidate）。夜间自动整理不受此开关影响。',
+        'x-hot': true,
+      },
       'worlds.chaomuwen-xishuwen.mergeEnabled': {
         type: 'boolean',
         title: '合并式遗忘',
@@ -761,7 +782,7 @@ const MEMORY_KEYS = [
   'agendaEnabled', 'energyDecayPerHour', 'journalInPrompt',
   'memoryEnabled', 'memoryCapture', 'memoryRetentionDays', 'memoryNotesInPrompt',
   'selfBeliefsInPrompt', 'recentMemoryInPrompt',
-  'memoryAutoRecallEnabled', 'memorySnippetChars',
+  'memoryAutoRecallEnabled', 'memorySnippetChars', 'contextRulesMaxChars', 'exposeMaintenanceTools',
   'userModelInPrompt', 'workingMemoryInPrompt', 'emotionEchoEnabled',
   'musingEnabled', 'musingIdleHours', 'musingDailyCap',
   'mergeEnabled', 'mergeMode', 'mergeSimilarity', 'mindLogLevel',

@@ -705,7 +705,10 @@ export function buildRoomEnvLine(dataDir: string): string {
   const roomsPart = spaces.length > 1 ? `；家里房间：${spaces.map((s) => s.name).join('、')}` : '';
   const customSpotNames = mainSpots.filter((s) => !s.builtin).map((s) => s.label);
   const customPart = customSpotNames.length > 0 ? `；主房自定义角落：${customSpotNames.join('、')}` : '';
-  return `内置 2D 小房间已启用（companion_room 可查房间/换房间角落与姿态、开关暖灯、留纸条或换墙上挂画${spotPart}${roomsPart}${customPart}${notePart}）。`;
+  const detail = [spotPart.replace(/^，/, ''), roomsPart.replace(/^；/, ''), customPart.replace(/^；/, ''), notePart.replace(/^；/, '')]
+    .filter(Boolean)
+    .join('；');
+  return `2D 小房间（companion_room）${detail ? `：${detail}` : ''}。`;
 }
 
 function findRoomSpaceByQuery(spaces: RoomSpace[], raw: string): RoomSpace | undefined {

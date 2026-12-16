@@ -679,18 +679,18 @@ export function buildImggenEnvLine(dataDir: string): string {
   const qqText = settings.qq.mode === 'off' ? '仅存相册' : settings.qq.mode === 'mirror' ? '可同步QQ图库' : '可直发QQ';
   const styleNames = (settings.stylePresets ?? []).map((s) => s.name).filter(Boolean);
   const styleTip = styleNames.length > 0
-    ? ` 可用画风包：${styleNames.slice(0, 6).join('、')}${styleNames.length > 6 ? '等' : ''}（传 style="画风名" 生效）。`
+    ? ` 可用画风包：${styleNames.slice(0, 6).join('、')}${styleNames.length > 6 ? '等' : ''}。`
     : '';
   const customRefCount = readCustomRefs(dataDir).length;
-  const refLibTip = customRefCount > 0
-    ? ` 自定义参考图库共 ${customRefCount} 张（查/存用 companion_draw 的 refs_list/refs_add，云端或 Qwen 支持在 draw 时用 refs 引用姿势/服装/构图图，也可临时直传聊天图 log:... 或工作区路径）。`
-    : ' 支持在 companion_draw 中用 refs_add 把主人发的姿势/服装参考图收进自定义参考图库，或用 refs 临时传图参考（云端/Qwen 档案有效）。';
+  const refLibTip = customRefCount > 0 ? ` 参考图库 ${customRefCount} 张。` : '';
   if (active.backend === 'comfyui') {
     const guide = resolveLocalPromptGuide(active);
-    const outfitTip = resolveLocalPromptMode(active) === 'direct' ? ` ${DIRECT_OUTFIT_GUIDE}` : '';
-    return `内置生图工坊已启用：当前档案「${active.name}」（本地 ComfyUI · ${comfyArchLabel(active.comfyArch)}，${qqText}）。写词要求：${guide} 人物/服饰 LoRA 与激活词由系统按衣柜自动拼接，无需手写。${outfitTip}${styleTip}${refLibTip}`;
+    const outfitTip = resolveLocalPromptMode(active) === 'direct'
+      ? ' 画衣柜服装可先查 companion_wardrobe(action="get")，非衣柜服装直接自由描写。'
+      : '';
+    return `生图工坊：「${active.name}」（本地·${comfyArchLabel(active.comfyArch)}，${qqText}）。写词：${guide} 激活词由系统按衣柜自动拼接。${outfitTip}${styleTip}${refLibTip}`;
   }
-  return `内置生图工坊已启用：当前档案「${active.name}」（云端 · ${active.model || '未填模型'}，默认尺寸 ${active.size || '1024x1024'}，${qqText}）。拍照/画图用 companion_draw（云端同样支持传 size 参数如 16:9/3:4/横版/竖版 覆盖画幅），查关键词词表用 companion_draw(action="keywords")。${styleTip}${refLibTip}`;
+  return `生图工坊：「${active.name}」（云端·${active.model || '未填模型'}，${active.size || '1024x1024'}，${qqText}）。${styleTip}${refLibTip}`.replace(/\s+/g, ' ').trim();
 }
 
 /** 免费预览拼词（供试画工坊使用，云端与本地自动分流）。 */

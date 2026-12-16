@@ -223,8 +223,8 @@ export function buildWardrobeEnvLine(dataDir: string): string {
   if (state.currentOutfit) {
     parts.push(`此刻穿着「${state.currentOutfit}」${state.situation ? `（${state.situation}）` : ''}`);
   }
-  parts.push(`衣柜共 ${outfitCount} 套服装、人物卡 ${charCount} 张`);
-  return `内置衣柜与素材库：${parts.join('；')}。查列表、看某套详情或换装用 companion_wardrobe。`;
+  parts.push(`共 ${outfitCount} 套服装、${charCount} 张人物卡`);
+  return `衣柜：${parts.join('；')}（查/换装用 companion_wardrobe）。`;
 }
 
 export interface WardrobeListOptions {

@@ -1134,11 +1134,13 @@ export class LifeService {
       }
 
       const categories = readCapabilities(this.host.dataDir).categories;
-      const rawSegments = Array.isArray(args.segments) ? args.segments : null;
-      const isSplit = action === 'split' || (rawSegments !== null && rawSegments.length > 0);
+      const rawSegments = Array.isArray(args.segments)
+        ? args.segments
+        : (action === 'split' && Array.isArray(args.items) ? args.items : null);
+      const isSplit = action === 'split' || (Array.isArray(args.segments) && args.segments.length > 0);
       if (isSplit) {
         if (!rawSegments || rawSegments.length === 0) {
-          throw new Error('拆细时段（split）需要提供 segments 数组');
+          throw new Error('拆细时段（split）需要提供 items 或 segments 数组');
         }
         const nextItems = applyPlanSplit(
           plan.items,

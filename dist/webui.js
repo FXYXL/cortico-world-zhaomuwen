@@ -13674,6 +13674,8 @@ const vc = [
       "selfBeliefsInPrompt",
       "recentMemoryInPrompt",
       "memorySnippetChars",
+      "contextRulesMaxChars",
+      "exposeMaintenanceTools",
       "userModelInPrompt",
       "workingMemoryInPrompt",
       "emotionEchoEnabled",

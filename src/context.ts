@@ -35,6 +35,31 @@ export interface ContextInput {
   };
 }
 
+/** 按总字数上限拼装规则文本，避免常驻规则无限拉长陪伴上下文。 */
+function formatContextRules(rules: string[], maxCharsRaw: unknown): string {
+  const cleaned = rules.map((r) => String(r ?? '').trim()).filter(Boolean);
+  if (!cleaned.length) return '';
+  const num = Number(maxCharsRaw);
+  const maxChars = Number.isFinite(num) ? Math.max(0, Math.min(2000, Math.round(num))) : 360;
+  const full = cleaned.join('；');
+  if (maxChars === 0 || full.length <= maxChars) return full;
+  const kept: string[] = [];
+  let used = 0;
+  for (const rule of cleaned) {
+    const sep = kept.length ? 1 : 0;
+    if (used + sep + rule.length <= maxChars - 1) {
+      kept.push(rule);
+      used += sep + rule.length;
+    } else {
+      const remain = maxChars - 1 - used - sep;
+      if (remain >= 16) kept.push(rule.slice(0, remain));
+      break;
+    }
+  }
+  const joined = kept.length ? kept.join('；') : full.slice(0, Math.max(1, maxChars - 1));
+  return `${joined}…`;
+}
+
 export function buildContextText(input: ContextInput): string {
   const { state, profile, tz, now } = input;
   const p = localParts(now, tz);
@@ -48,7 +73,8 @@ export function buildContextText(input: ContextInput): string {
   if (rel) lines.push(`关系：${rel}`);
   if (input.memory) {
     const snippetMax = Math.max(60, Math.min(400, Math.round(Number(input.cfg.memorySnippetChars) || 160)));
-    if (input.memory.rules.length) lines.push(`规则（必须遵守）：${input.memory.rules.join('；')}`);
+    const rulesText = formatContextRules(input.memory.rules, input.cfg.contextRulesMaxChars);
+    if (rulesText) lines.push(`规则：${rulesText}`);
     if (input.memory.model) lines.push(input.memory.model);
     else if (input.memory.person) lines.push(input.memory.person);
     if (input.memory.selfBeliefs?.length) {
@@ -56,13 +82,13 @@ export function buildContextText(input: ContextInput): string {
     }
     const today = input.memory.working || input.memory.conversationStats;
     if (today) lines.push(`今天：${today}`);
-    if (input.memory.echo) lines.push(`情绪回声（只是提示，不一定说）：${input.memory.echo}`);
+    if (input.memory.echo) lines.push(`情绪回声：${input.memory.echo}`);
     if (input.memory.recalled?.length) {
-      lines.push(`相关旧事（随当前话题浮现，自然衔接即可，不必硬提）：${input.memory.recalled.map((n) => (n.length > snippetMax ? `${n.slice(0, snippetMax)}…` : n)).join('；')}`);
+      lines.push(`相关旧事：${input.memory.recalled.map((n) => (n.length > snippetMax ? `${n.slice(0, snippetMax)}…` : n)).join('；')}`);
     }
-    if (input.memory.followup) lines.push(`待复核话头（判断完成/取消/更新，不要重复追问）：${input.memory.followup}`);
+    if (input.memory.followup) lines.push(`待复核话头：${input.memory.followup}`);
     if (input.memory.recent.length) {
-      lines.push(`最近（按时间，可能跨天）：${input.memory.recent.map((n) => (n.length > snippetMax ? `${n.slice(0, snippetMax)}…` : n)).join('；')}`);
+      lines.push(`最近：${input.memory.recent.map((n) => (n.length > snippetMax ? `${n.slice(0, snippetMax)}…` : n)).join('；')}`);
     }
   }
   if (input.journal.length) {
@@ -90,7 +116,7 @@ export function contextSignature(input: ContextInput): string {
       const maxPreview = Math.max(40, Math.min(800, Math.round(Number(input.cfg.lifeJournalContextChars) || 160)));
       return [entry.ts, entry.kind, entry.text.slice(0, maxPreview)];
     }),
-    memory?.rules.slice().sort(),
+    memory?.rules ? formatContextRules(memory.rules.slice().sort(), input.cfg.contextRulesMaxChars) : undefined,
     // 滚动摘要、派生近况、心底默契、话题联想与渠道切换只影响下一份正文，不单独投递。
     memory?.stableModel || memory?.person,
   ]);

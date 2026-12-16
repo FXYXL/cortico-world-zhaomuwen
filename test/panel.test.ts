@@ -188,8 +188,13 @@ test('WebUI 与工具只暴露本 fork 保留的生活和记忆功能', () => {
   assert.deepEqual((w.webUi() as { config?: unknown[] }).config, []);
   const names = w.tools().map((tool) => tool.name);
   assert.ok(names.includes('companion_state'));
-  assert.ok(names.includes('companion_memory'));
   assert.ok(names.includes('companion_remember'));
+  assert.ok(names.includes('companion_recall'));
+  assert.ok(!names.includes('companion_memory'));
+  assert.ok(!names.includes('companion_proactive'));
+  const maintNames = world({ exposeMaintenanceTools: true }).tools().map((tool) => tool.name);
+  assert.ok(maintNames.includes('companion_memory'));
+  assert.ok(maintNames.includes('companion_proactive'));
 });
 
 test('decideProactive 返回效用 terms 和 threshold', () => {

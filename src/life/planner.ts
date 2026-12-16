@@ -594,7 +594,6 @@ export function buildLifeEnvSummary(
       .map((it) => it.activity)
       .join(' → ');
     lines.push(`今日节律（${todayPlan.dayType.name}${todayPlan.title ? ` · ${todayPlan.title}` : ''}）：${awake || '自由安排'}。`);
-    lines.push('（这是你自己的打算，随时可以用 `companion_life_plan` adjust 改主意；真正做过的事用 `companion_life_log` 记实录，计划不等于完成。）');
   }
   if (tomorrowPlan && tomorrowPlan.items.length > 0) {
     const preview = tomorrowPlan.items
@@ -608,7 +607,7 @@ export function buildLifeEnvSummary(
     .map((s) => resolveSlotForRuntime(s, builtinFlags))
     .filter((s): s is CapabilitySlotConfig => Boolean(s && slotSupportsStage(s, 'env') && s.promptNote?.trim()));
   if (activeSlots.length > 0) {
-    lines.push(`已启用能力约定：${activeSlots.map((s) => `【${s.label}】${s.promptNote}`).join(' ')}`);
+    lines.push(`能力约定：${activeSlots.map((s) => `【${s.label}】${s.promptNote}`).join(' ')}`);
   }
   return lines.join('\n').replace(/\{\{/g, '{').replace(/\}\}/g, '}');
 }

@@ -69,7 +69,7 @@ const SECTIONS: SectionDef[] = [
     icon: Brain,
     keys: ['memoryEnabled', 'memoryCapture', 'memoryAutoRecallEnabled', 'memoryNotesInPrompt', 'journalInPrompt'],
     more: [
-      'selfBeliefsInPrompt', 'recentMemoryInPrompt', 'memorySnippetChars',
+      'selfBeliefsInPrompt', 'recentMemoryInPrompt', 'memorySnippetChars', 'contextRulesMaxChars', 'exposeMaintenanceTools',
       'userModelInPrompt', 'workingMemoryInPrompt', 'emotionEchoEnabled', 'memoryRetentionDays',
       'musingEnabled', 'musingIdleHours', 'musingDailyCap',
       'mergeEnabled', 'mergeMode', 'mergeSimilarity', 'mindLogLevel',
