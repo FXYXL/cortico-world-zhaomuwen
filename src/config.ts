@@ -117,7 +117,7 @@ export interface CompanionConfig {
   memorySnippetChars: number;
   /** 上下文中「规则」整段保留的最大字符数（0=不限，建议 200–600）。 */
   contextRulesMaxChars: number;
-  /** 是否向模型常驻暴露维护与调试工具（companion_memory / companion_proactive / 手动 companion_consolidate），默认关闭以省上下文。 */
+  /** 是否向模型常驻暴露维护与调试工具（companion_memory / companion_proactive），默认关闭以省上下文。 */
   exposeMaintenanceTools: boolean;
   /** 合并式遗忘模式：model=夜间由模型提炼人话摘要；rule=离线规则拼接。 */
   mergeMode: 'model' | 'rule';
@@ -624,7 +624,7 @@ export const COMPANION_CONFIG_GROUP: CompanionConfigGroup = {
       'worlds.chaomuwen-xishuwen.exposeMaintenanceTools': {
         type: 'boolean',
         title: '暴露维护与调试工具',
-        description: '默认关闭以节省每轮工具上下文；开启后向角色暴露记忆导入/导出/清理（companion_memory）、主动消息调试（companion_proactive）与手动夜间整理（companion_consolidate）。夜间自动整理不受此开关影响。',
+        description: '默认关闭以节省每轮工具上下文；开启后向角色暴露记忆导入/导出/清理（companion_memory）与主动消息调试（companion_proactive）。修改后重载前缀生效。',
         'x-hot': true,
       },
       'worlds.chaomuwen-xishuwen.mergeEnabled': {

@@ -27,33 +27,35 @@ function makeWorld(extraCfg: Record<string, unknown> = {}) {
   } as never) as unknown as {
     tools: () => Array<{ name: string; handler: (args: Record<string, unknown>) => Promise<unknown> }>;
     memoryStore: { add: (input: Record<string, unknown>) => { id: string } };
-    consolidateWindowUntil: number;
   };
   return { dir, w };
 }
 
-test('工具按需动态暴露：默认隐藏维护与触发类工具，按开关和窗口放行', (t) => {
+test('工具按静态配置开关暴露：维护工具默认隐藏，整理与空闲随对应模块开关稳定注册', (t) => {
   const { dir, w } = makeWorld();
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const names = w.tools().map((x) => x.name);
   assert.ok(!names.includes('companion_memory'));
   assert.ok(!names.includes('companion_proactive'));
-  assert.ok(!names.includes('companion_consolidate'));
-  assert.ok(!names.includes('companion_idle_decide'));
   assert.ok(!names.includes('companion_agenda'));
   assert.ok(!names.includes('companion_memory_read'));
   assert.ok(!names.includes('companion_memory_timeline'));
+  assert.ok(names.includes('companion_consolidate'));
+  assert.ok(names.includes('companion_idle_decide'));
   assert.ok(names.includes('companion_recall'));
   assert.ok(names.includes('companion_life_plan'));
 
-  w.consolidateWindowUntil = Date.now() + 60_000;
-  assert.ok(w.tools().some((x) => x.name === 'companion_consolidate'));
-
-  const { dir: dirOff, w: wOff } = makeWorld({ memoryEnabled: false, lifeEngineEnabled: false });
+  const { dir: dirOff, w: wOff } = makeWorld({
+    memoryEnabled: false,
+    lifeEngineEnabled: false,
+    idleActivitiesEnabled: false,
+  });
   t.after(() => rmSync(dirOff, { recursive: true, force: true }));
   const offNames = wOff.tools().map((x) => x.name);
   assert.ok(!offNames.includes('companion_recall'));
   assert.ok(!offNames.includes('companion_remember'));
+  assert.ok(!offNames.includes('companion_consolidate'));
+  assert.ok(!offNames.includes('companion_idle_decide'));
   assert.ok(!offNames.includes('companion_life_plan'));
   assert.ok(!offNames.includes('companion_todo'));
 });

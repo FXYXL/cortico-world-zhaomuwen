@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.3.7 — 2026-12-17
+
+- **热修 `companion_consolidate` 与 `companion_idle_decide` 暴露机制（适配 Cortico 静态工具表）**：
+  - 修复 `v0.3.6` 中夜间整理与空闲活动工具按运行中临时状态开关，导致宿主未重建工具表、角色凌晨无法调用 `companion_consolidate` 而被迫逐条调用 `companion_remember` 的问题。
+  - `companion_consolidate` 改回随静态配置 `memoryEnabled` 暴露，`companion_idle_decide` 改为随静态配置 `idleActivitiesEnabled` 暴露；彻底避免运行途中工具列表漂移。
+  - `companion_memory` 与 `companion_proactive` 继续由静态开关 `exposeMaintenanceTools` 控制（默认关闭）。
+
 ## 0.3.6 — 2026-12-16
 
 - **大幅精简常驻上下文与工具 Schema（全开三内置实测每轮直降 ~53.7% tokens）**：

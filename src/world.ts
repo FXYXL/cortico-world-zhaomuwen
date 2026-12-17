@@ -208,8 +208,6 @@ export class CompanionWorld implements World {
   private weatherInFlight = false;
   private idleOpportunity: IdleOpportunity | null = null;
   private preparingIdle = false;
-  /** 夜间整理投递后的临时工具开放截止时间戳，超时或提交完成后自动收起。 */
-  private consolidateWindowUntil = 0;
   /** 最近一次 proactive push 的回执跟踪：区分“唤醒”与“真的产出可见正文”。 */
   private wakeTracking: { at: string; lastAt: string; reason: string } | null = null;
   private wakeText = '';
@@ -312,19 +310,16 @@ export class CompanionWorld implements World {
 
   tools(): ToolDef[] {
     const cfg = this.cfg();
-    const nowMs = Date.now();
-    const hasIdleOffer = Boolean(this.idleOpportunity && nowMs - this.idleOpportunity.at < IDLE_DECISION_TTL);
-    const consolidateOpen = this.consolidateWindowUntil > nowMs;
     const specs = TOOL_SPECS.filter((spec) => {
       if (spec.name === 'companion_screen' && !cfg.screenEnabled) return false;
       if (spec.name === 'companion_web' && !cfg.webSearchEnabled) return false;
       if (spec.name === 'companion_wardrobe' && !cfg.builtinWardrobeEnabled) return false;
       if (spec.name === 'companion_draw' && !cfg.builtinImggenEnabled) return false;
       if (spec.name === 'companion_room' && !cfg.builtinRoomEnabled) return false;
-      if (spec.name === 'companion_idle_decide' && !hasIdleOffer) return false;
+      if (spec.name === 'companion_idle_decide' && !cfg.idleActivitiesEnabled) return false;
       if (spec.name === 'companion_proactive' && !cfg.exposeMaintenanceTools) return false;
       if (spec.name === 'companion_memory' && (!cfg.memoryEnabled || !cfg.exposeMaintenanceTools)) return false;
-      if (spec.name === 'companion_consolidate' && (!cfg.memoryEnabled || (!cfg.exposeMaintenanceTools && !consolidateOpen))) return false;
+      if (spec.name === 'companion_consolidate' && !cfg.memoryEnabled) return false;
       if ((spec.name === 'companion_recall' || spec.name === 'companion_remember' || spec.name === 'companion_thread') && !cfg.memoryEnabled) {
         return false;
       }
@@ -2968,10 +2963,8 @@ export class CompanionWorld implements World {
     }
     const plan = this.consolidatePlanText();
     const reviewIds = this.pendingReviewIds;
-    this.consolidateWindowUntil = Date.now() + 30 * 60_000;
     const pushed = await this.push('companion.consolidate', plan, 'flush');
     if (!pushed?.delivered) {
-      this.consolidateWindowUntil = 0;
       this.host?.log.warn('[companion] 夜间整理未投递，30 分钟后重试', { day: p.date });
       this.mind('nightly', '夜间整理未投递，稍后重试', { day: p.date });
       return;
@@ -3137,10 +3130,7 @@ export class CompanionWorld implements World {
     if (action !== 'apply') return this.fail('action 只有 plan / apply。');
     const raw = Array.isArray(args.records) ? args.records : [];
     const rawMerges = Array.isArray(args.merges) ? args.merges : [];
-    if (!raw.length && !rawMerges.length) {
-      this.consolidateWindowUntil = 0;
-      return '没有提交记录；这次整理不写入。';
-    }
+    if (!raw.length && !rawMerges.length) return '没有提交记录；这次整理不写入。';
     if (raw.length > 6) return this.fail('一次最多提交 6 条。');
     const now = new Date();
     const prepared: Array<{
@@ -3217,7 +3207,6 @@ export class CompanionWorld implements World {
         `夜间整理写入 ${added} 条${mergedClusters ? `，智能合并 ${mergedClusters} 簇` : ''}`,
       );
     }
-    this.consolidateWindowUntil = 0;
     return `整理完成：提交 ${prepared.length} 条，新增 ${added} 条${mergedClusters ? `，智能合并 ${mergedClusters} 簇` : ''}。`;
   }
 
