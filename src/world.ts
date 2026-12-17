@@ -10,6 +10,7 @@ import { randomUUID } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { join, resolve } from 'node:path';
+import { inflateSync } from 'node:zlib';
 import type {
   BlobInput, OutputTap, ToolDef, ToolOutcome, World, WorldHost, WorldWebUiDecl,
 } from 'cortico/core/types.ts';
@@ -41,7 +42,7 @@ import {
   MAIN_KEY, appendJournal, ensureDir, journalPath, readJournal, readJson, writeJsonAtomic,
   type JournalEntry, type Profile, type ProfileMap,
 } from './store.ts';
-import { formatLocal, hmToMinutes, humanSpan, inWindow, localParts, startOfLocalDayMs } from './time.ts';
+import { formatLocal, hmToMinutes, humanSpan, inWindow, localParts, startOfLocalDayMs, type LocalParts } from './time.ts';
 import { buildLocalHolidaysForYear } from './life/chinese-calendar.ts';
 import { LifeService } from './life/bridge.ts';
 import {
@@ -151,6 +152,106 @@ const NL = String.fromCharCode(10);
 const SAVE_EVERY_MS = 20_000;
 const STATE_FILE = 'state.json';
 const PROFILES_FILE = 'profiles.json';
+const PNG_SIGNATURE = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+
+function paethPredictor(a: number, b: number, c: number): number {
+  const p = a + b - c;
+  const pa = Math.abs(p - a);
+  const pb = Math.abs(p - b);
+  const pc = Math.abs(p - c);
+  if (pa <= pb && pa <= pc) return a;
+  return pb <= pc ? b : c;
+}
+
+/** 屏幕探测用的黑帧/纯色帧检测（零外部依赖）：解析 PNG 并按 8×8 网格抽样检查亮度均值与方差。 */
+export function imageHasContent(path: string): boolean {
+  try {
+    if (!path || !existsSync(path)) return false;
+    const buf = readFileSync(path);
+    if (buf.length < 33 || !buf.subarray(0, 8).equals(PNG_SIGNATURE)) return false;
+    let width = 0;
+    let height = 0;
+    let bitDepth = 0;
+    let colorType = 0;
+    let interlace = 0;
+    const idats: Buffer[] = [];
+    let offset = 8;
+    while (offset + 12 <= buf.length) {
+      const len = buf.readUInt32BE(offset);
+      const type = buf.toString('ascii', offset + 4, offset + 8);
+      const dataStart = offset + 8;
+      const dataEnd = dataStart + len;
+      if (dataEnd + 4 > buf.length) break;
+      if (type === 'IHDR' && len >= 13) {
+        width = buf.readUInt32BE(dataStart);
+        height = buf.readUInt32BE(dataStart + 4);
+        bitDepth = buf[dataStart + 8];
+        colorType = buf[dataStart + 9];
+        interlace = buf[dataStart + 12];
+      } else if (type === 'IDAT') {
+        idats.push(buf.subarray(dataStart, dataEnd));
+      } else if (type === 'IEND') {
+        break;
+      }
+      offset = dataEnd + 4;
+    }
+    if (width <= 0 || height <= 0 || idats.length === 0) return false;
+    const channels = colorType === 0 ? 1 : colorType === 2 ? 3 : colorType === 4 ? 2 : colorType === 6 ? 4 : 0;
+    if (bitDepth !== 8 || interlace !== 0 || channels === 0) {
+      return buf.length > 4096;
+    }
+    const raw = inflateSync(Buffer.concat(idats));
+    const bpp = channels;
+    const stride = width * bpp;
+    if (raw.length < height * (stride + 1)) return false;
+
+    const sampleCols = Math.min(8, width);
+    const sampleRows = Math.min(8, height);
+    const colXs = Array.from({ length: sampleCols }, (_, i) => Math.floor(((i + 0.5) * width) / sampleCols));
+    const rowYs = new Set(Array.from({ length: sampleRows }, (_, i) => Math.floor(((i + 0.5) * height) / sampleRows)));
+    const maxSampleY = Math.max(...rowYs);
+
+    let prev = new Uint8Array(stride);
+    let curr = new Uint8Array(stride);
+    const lumas: number[] = [];
+    for (let y = 0; y <= maxSampleY; y += 1) {
+      const rowOffset = y * (stride + 1);
+      const filter = raw[rowOffset];
+      const srcBase = rowOffset + 1;
+      for (let i = 0; i < stride; i += 1) {
+        const xVal = raw[srcBase + i];
+        const a = i >= bpp ? curr[i - bpp] : 0;
+        const b = prev[i];
+        const c = i >= bpp ? prev[i - bpp] : 0;
+        if (filter === 0) curr[i] = xVal;
+        else if (filter === 1) curr[i] = (xVal + a) & 0xff;
+        else if (filter === 2) curr[i] = (xVal + b) & 0xff;
+        else if (filter === 3) curr[i] = (xVal + ((a + b) >> 1)) & 0xff;
+        else if (filter === 4) curr[i] = (xVal + paethPredictor(a, b, c)) & 0xff;
+        else return buf.length > 4096;
+      }
+      if (rowYs.has(y)) {
+        for (const x of colXs) {
+          const base = x * bpp;
+          const luma = channels >= 3
+            ? 0.299 * curr[base] + 0.587 * curr[base + 1] + 0.114 * curr[base + 2]
+            : curr[base];
+          lumas.push(luma);
+        }
+      }
+      const swap = prev;
+      prev = curr;
+      curr = swap;
+    }
+    if (lumas.length === 0) return false;
+    const mean = lumas.reduce((acc, v) => acc + v, 0) / lumas.length;
+    const variance = lumas.reduce((acc, v) => acc + (v - mean) ** 2, 0) / lumas.length;
+    if (variance < 4) return false;
+    return mean >= 8 || variance >= 16;
+  } catch {
+    return false;
+  }
+}
 
 interface IdleHistory {
   day?: string;

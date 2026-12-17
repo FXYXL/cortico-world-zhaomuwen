@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.3.8 — 2026-12-17
+
+- **修复屏幕探测 `tick 失败 ReferenceError: imageHasContent is not defined`**：
+  - 补齐零外部依赖的 PNG 黑屏/纯色帧检测函数 `imageHasContent`（按 8×8 网格抽样计算亮度均值与方差，避免锁屏/黑屏触发误唤醒，同时不再跳过当拍 `tick` 的日程与精力推进）。
+  - 顺手补齐 `src/world.ts` 缺失的 `LocalParts` 类型导入，并新增屏幕探测单元测试。
+
 ## 0.3.7 — 2026-12-17
 
 - **热修 `companion_consolidate` 与 `companion_idle_decide` 暴露机制（适配 Cortico 静态工具表）**：
