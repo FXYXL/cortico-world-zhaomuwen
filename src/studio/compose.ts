@@ -9,7 +9,9 @@ import { COMFY_ARCH_PRESETS, mergeComfyLoras, mergeTriggerWords, normalizeComfyA
 import type {
   ComfyArchKind,
   ComfyLoraItem,
+  ComfyLoraLayer,
   ComfyPromptMode,
+  ComfyPromptOrder,
   StudioPresets,
   StudioProfile,
   StudioRefPurpose,
@@ -524,6 +526,25 @@ export interface ComposeLocalDrawResult extends ComposeDrawResult {
   loraNotes: string[];
 }
 
+/** 本地 LoRA 默认四层挂载顺序：档案常驻打底 -> 画风快捷包 -> 素材库（人物/服饰/场景/道具） -> 单次额外叠加。 */
+export const DEFAULT_COMFY_LORA_ORDER: readonly ComfyLoraLayer[] = ['profile', 'style', 'library', 'extra'];
+
+/** 规范化 LoRA 分层顺序：去重并补齐缺失层级，缺省返回默认顺序。 */
+export function normalizeComfyLoraOrder(raw?: ReadonlyArray<ComfyLoraLayer>): ComfyLoraLayer[] {
+  const out: ComfyLoraLayer[] = [];
+  if (Array.isArray(raw)) {
+    for (const item of raw) {
+      if (DEFAULT_COMFY_LORA_ORDER.includes(item) && !out.includes(item)) {
+        out.push(item);
+      }
+    }
+  }
+  for (const layer of DEFAULT_COMFY_LORA_ORDER) {
+    if (!out.includes(layer)) out.push(layer);
+  }
+  return out;
+}
+
 /** 按目标架构（含 all 通配）从架构映射中收集所有匹配的 LoRA 与纯触发词条目。 */
 function pickLoraBindingsForArch(
   lorasMap: Record<string, ComfyLoraItem> | undefined,
@@ -626,15 +647,16 @@ export function composeLocalDrawPrompt(input: ComposeLocalDrawInput): ComposeLoc
     ...propEntries,
   ].sort((a, b) => REF_PRIORITY[a.category] - REF_PRIORITY[b.category]);
 
-  // 1. 收集四层 LoRA（素材库自动绑定 + 档案常驻默认 + 画风快捷包 + 单次自由叠加）与纯激活词（如原装服装触发词）
+  // 1. 按档案配置的四层顺序收集 LoRA 与触发词（默认：档案常驻 -> 画风快捷包 -> 素材库 -> 单次额外）
   const entryLoras: ComfyLoraItem[] = [];
-  const standaloneTriggers: string[] = [];
+  const entryStandaloneTriggers: string[] = [];
   const stylePreset = input.stylePreset ?? null;
   const styleBindings = stylePreset ? pickLoraBindingsForArch(stylePreset.loras, arch) : [];
   const styleLoras: ComfyLoraItem[] = [];
+  const styleStandaloneTriggers: string[] = [];
   for (const hit of styleBindings) {
     if (hit.file) styleLoras.push(hit);
-    else if (hit.trigger) standaloneTriggers.push(hit.trigger);
+    else if (hit.trigger) styleStandaloneTriggers.push(hit.trigger);
   }
   const loraNotes: string[] = [];
   const charOverride = stylePreset?.charLoraStrengthOverride;
@@ -651,7 +673,7 @@ export function composeLocalDrawPrompt(input: ComposeLocalDrawInput): ComposeLoc
           entryLoras.push(hit);
         }
       } else if (hit.trigger) {
-        standaloneTriggers.push(hit.trigger);
+        entryStandaloneTriggers.push(hit.trigger);
       }
     }
   }
@@ -664,12 +686,38 @@ export function composeLocalDrawPrompt(input: ComposeLocalDrawInput): ComposeLoc
       loraNotes.push(`画风「${stylePreset.name}」未绑定 ${arch} 架构 LoRA，已跳过`);
     }
   }
+  const loraOrder = normalizeComfyLoraOrder(profile.comfyLoraOrder);
+  const layerLoras: Record<ComfyLoraLayer, ComfyLoraItem[]> = {
+    profile: profile.comfyDefaultLoras ?? [],
+    style: styleLoras,
+    library: entryLoras,
+    extra: input.extraLoras ?? [],
+  };
+  const layerStandaloneTriggers: Record<ComfyLoraLayer, string[]> = {
+    profile: [],
+    style: styleStandaloneTriggers,
+    library: entryStandaloneTriggers,
+    extra: [],
+  };
   const loras = mergeComfyLoras(
-    [entryLoras, profile.comfyDefaultLoras ?? [], styleLoras, input.extraLoras ?? []],
+    loraOrder.map((layer) => layerLoras[layer]),
     arch,
     loraNotes,
   );
-  const triggers = mergeTriggerWords(...loras.map((l) => l.trigger), ...standaloneTriggers);
+  const activeLoraFiles = new Set(loras.map((l) => l.file));
+  const orderedTriggerGroups: Array<string | undefined> = [];
+  for (const layer of loraOrder) {
+    for (const item of layerLoras[layer]) {
+      const file = String(item?.file ?? '').trim();
+      if (file && activeLoraFiles.has(file) && item.trigger) {
+        orderedTriggerGroups.push(item.trigger);
+      }
+    }
+    for (const trig of layerStandaloneTriggers[layer]) {
+      orderedTriggerGroups.push(trig);
+    }
+  }
+  const triggers = mergeTriggerWords(...orderedTriggerGroups);
   const promptMode: ComfyPromptMode = profile.comfyPromptMode ?? archPreset.defaultPromptMode;
   const promptGuide = (profile.comfyPromptGuide || '').trim() || archPreset.defaultPromptGuide;
 
@@ -711,12 +759,18 @@ export function composeLocalDrawPrompt(input: ComposeLocalDrawInput): ComposeLoc
     }
   }
 
-  // 3. 拼装本地正向提示词（触发词 + 档案前缀 + 核心画面 + 可选词表 + append_desc 模式下才附带素材描述）
+  // 3. 拼装本地正向提示词（默认：档案前缀 + 触发词 + 核心画面 + 词表 + 档案后缀 + 可选素材描述 + 参考图映射）
   const parts: string[] = [];
-  if (triggers.length > 0) parts.push(triggers.join(', '));
-
+  const promptOrder: ComfyPromptOrder = profile.comfyPromptOrder === 'trigger_first' ? 'trigger_first' : 'prefix_first';
   const prefix = String(profile.comfyPositivePrefix ?? '').trim();
-  if (prefix) parts.push(prefix);
+  const triggerText = triggers.length > 0 ? triggers.join(', ') : '';
+  if (promptOrder === 'trigger_first') {
+    if (triggerText) parts.push(triggerText);
+    if (prefix) parts.push(prefix);
+  } else {
+    if (prefix) parts.push(prefix);
+    if (triggerText) parts.push(triggerText);
+  }
 
   const corePrompt = input.prompt.trim();
   parts.push(corePrompt);
@@ -758,6 +812,9 @@ export function composeLocalDrawPrompt(input: ComposeLocalDrawInput): ComposeLoc
   if (stylePreset && styleBindings.length === 0 && stylePreset.promptHint?.trim()) {
     pushKeyword('style', stylePreset.name, stylePreset.promptHint.trim());
   }
+
+  const suffix = String(profile.comfyPositiveSuffix ?? '').trim();
+  if (suffix) parts.push(suffix);
 
   if (promptMode === 'append_desc') {
     const descParts = allEntries.map((e) => e.desc.trim()).filter(Boolean);

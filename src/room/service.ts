@@ -12,6 +12,7 @@ import {
   readGalleryImageDataUrl,
   readGalleryRecords,
 } from '../studio/imggen-store.ts';
+import { readGalleryThumbSyncIfCached } from '../studio/thumbs.ts';
 import type { StudioGalleryRecord } from '../studio/imggen-types.ts';
 import {
   readStudioChibiDataUrl,
@@ -543,8 +544,13 @@ export function buildRoomSnapshot(input: RoomContextInput): RoomSnapshot {
   );
   let frameDataUrl: string | undefined;
   if (frameRec) {
-    const img = readGalleryImageDataUrl(input.dataDir, frameRec.id);
-    if (img.ok) frameDataUrl = img.dataUrl;
+    const thumb = readGalleryThumbSyncIfCached(input.dataDir, frameRec, 420);
+    if (thumb) {
+      frameDataUrl = thumb;
+    } else {
+      const img = readGalleryImageDataUrl(input.dataDir, frameRec.id);
+      if (img.ok) frameDataUrl = img.dataUrl;
+    }
   }
 
   // 预加载当前查看房间的自定义物件贴纸 dataUrl
@@ -555,8 +561,14 @@ export function buildRoomSnapshot(input: RoomContextInput): RoomSnapshot {
       const url = readRoomAssetDataUrl(input.dataDir, obj.image.ref);
       if (url) customAssetDataUrls[obj.image.ref] = url;
     } else if (obj.image.kind === 'gallery' && !customAssetDataUrls[`gal:${obj.image.ref}`]) {
-      const img = readGalleryImageDataUrl(input.dataDir, obj.image.ref);
-      if (img.ok) customAssetDataUrls[`gal:${obj.image.ref}`] = img.dataUrl;
+      const gRec = findGalleryRecord(input.dataDir, obj.image.ref);
+      const thumb = gRec ? readGalleryThumbSyncIfCached(input.dataDir, gRec, 420) : null;
+      if (thumb) {
+        customAssetDataUrls[`gal:${obj.image.ref}`] = thumb;
+      } else {
+        const img = readGalleryImageDataUrl(input.dataDir, obj.image.ref);
+        if (img.ok) customAssetDataUrls[`gal:${obj.image.ref}`] = img.dataUrl;
+      }
     }
   }
 

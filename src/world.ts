@@ -7,7 +7,7 @@
  */
 import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
-import { spawnSync } from 'node:child_process';
+import { execFile } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { join, resolve } from 'node:path';
 import { inflateSync } from 'node:zlib';
@@ -117,6 +117,7 @@ import {
   listSavedComfyWorkflows,
   readGalleryImageDataUrl,
   readGalleryRecords,
+  reconcileGalleryRecords,
   readImggenSecrets,
   readImggenSettings,
   resolveGalleryImagePath,
@@ -139,6 +140,8 @@ import {
   updateCustomRef,
 } from './studio/ref-library.ts';
 import { inspectSessionBlobs, stripSessionBlobs } from './studio/session-blobs.ts';
+import { readGalleryImageAsync } from './studio/thumbs.ts';
+import type { StudioGalleryRecord } from './studio/imggen-types.ts';
 
 const ENV_PROMPT_FILE = fileURLToPath(new URL('../ENV_PROMPT.md', import.meta.url));
 const TICK_MS = 60_000;
@@ -660,6 +663,11 @@ export class CompanionWorld implements World {
   }
 
   /** 工坊（内置衣柜、共享素材库与内置生图工坊）面板 RPC 处理。 */
+  /** 精简相册列表负载：去掉列表卡片不展示的超长 composedPrompt，点开单张大图时再按需返回完整记录。 */
+  private compactGalleryForList(records: StudioGalleryRecord[]): StudioGalleryRecord[] {
+    return records.map((r) => (r.composedPrompt ? { ...r, composedPrompt: '' } : r));
+  }
+
   private async handleStudioPanelMethod(method: string, args: unknown[]): Promise<unknown | undefined> {
     if (method === 'studio_library_overview') {
       const library = scanStudioLibrary(this.dataDir);
@@ -787,11 +795,12 @@ export class CompanionWorld implements World {
       return { wardrobe };
     }
     if (method === 'studio_imggen_overview') {
+      const opts = args[0] && typeof args[0] === 'object' ? (args[0] as { includeGallery?: boolean }) : {};
       const settings = readImggenSettings(this.dataDir);
       const secrets = readImggenSecrets(this.dataDir);
       const masks = getSecretMasks(secrets);
       const presets = readStudioPresets(this.dataDir);
-      const gallery = readGalleryRecords(this.dataDir);
+      const gallery = opts.includeGallery === false ? [] : this.compactGalleryForList(readGalleryRecords(this.dataDir));
       const lib = scanStudioLibrary(this.dataDir);
       const wardrobe = readWardrobeState(this.dataDir);
       return {
@@ -961,7 +970,7 @@ export class CompanionWorld implements World {
         composedPrompt: res.composedPrompt,
         qqNote: res.qqNote,
         previews,
-        gallery: readGalleryRecords(this.dataDir),
+        gallery: this.compactGalleryForList(readGalleryRecords(this.dataDir)),
         comfyQueue: this.comfyQueue.snapshot(),
       };
     }
@@ -1060,7 +1069,9 @@ export class CompanionWorld implements World {
       return { ok, note: ok ? '已通知 ComfyUI 卸载旧模型并释放显存' : '释放显存失败，请确认 ComfyUI 在线' };
     }
     if (method === 'studio_gallery_image') {
-      return readGalleryImageDataUrl(this.dataDir, String(args[0] ?? ''));
+      const mode = args[1] === 'thumb' ? 'thumb' : 'full';
+      const maxWidth = typeof args[2] === 'number' && Number.isFinite(args[2]) ? args[2] : 420;
+      return readGalleryImageAsync(this.dataDir, String(args[0] ?? ''), mode, maxWidth);
     }
     if (method === 'studio_gallery_resend_qq') {
       const res = await resendGalleryImageToQq(this.dataDir, {
@@ -1068,11 +1079,16 @@ export class CompanionWorld implements World {
         to: typeof args[1] === 'string' ? args[1] : undefined,
         caption: typeof args[2] === 'string' ? args[2] : undefined,
       });
-      return { ...res, gallery: readGalleryRecords(this.dataDir) };
+      return { ...res, gallery: this.compactGalleryForList(readGalleryRecords(this.dataDir)) };
     }
     if (method === 'studio_gallery_delete') {
       const removed = deleteGalleryRecord(this.dataDir, String(args[0] ?? ''));
-      return { removed, gallery: readGalleryRecords(this.dataDir) };
+      return { removed, gallery: this.compactGalleryForList(readGalleryRecords(this.dataDir)) };
+    }
+    if (method === 'studio_gallery_reconcile') {
+      const settings = readImggenSettings(this.dataDir);
+      const res = reconcileGalleryRecords(this.dataDir, settings.galleryDir);
+      return { ...res, gallery: this.compactGalleryForList(res.gallery) };
     }
     if (method === 'studio_gallery_collect_to_library') {
       const payload = (args[0] && typeof args[0] === 'object' ? args[0] : {}) as Record<string, unknown>;
@@ -3380,9 +3396,9 @@ export class CompanionWorld implements World {
     try { accepts = this.host?.modelFacts.accepts('image/png') === true; } catch { accepts = false; }
     if (!accepts) return false;
     const idleLimit = Math.max(30, Number(cfg.screenProbeIdleLimitSeconds) || 120);
-    const idleSeconds = this.screenIdleSeconds();
+    const idleSeconds = await this.screenIdleSeconds();
     if (idleSeconds !== null && idleSeconds > idleLimit) return false;
-    const path = this.captureScreenFile();
+    const path = await this.captureScreenFile();
     if (!path || !imageHasContent(path)) return false;
     let bytes: Uint8Array;
     try { bytes = readFileSync(path); } catch { return false; }
@@ -3682,7 +3698,21 @@ export class CompanionWorld implements World {
     }
   }
 
-  private screenIdleSeconds(): number | null {
+  /** 异步执行 PowerShell 脚本，绝不阻塞主线程事件循环。 */
+  private execPowerShellAsync(script: string, timeoutMs: number): Promise<{ ok: boolean; stdout: string }> {
+    return new Promise((resolveDone) => {
+      execFile(
+        'powershell.exe',
+        ['-NoProfile', '-NonInteractive', '-Command', script],
+        { timeout: timeoutMs, windowsHide: true, encoding: 'utf8' },
+        (err, stdout) => {
+          resolveDone({ ok: !err, stdout: String(stdout ?? '') });
+        },
+      );
+    });
+  }
+
+  private async screenIdleSeconds(): Promise<number | null> {
     const script = `Add-Type @"
 using System;
 using System.Runtime.InteropServices;
@@ -3693,13 +3723,13 @@ public static class IdleCheck {
 }
 "@
 [IdleCheck]::Seconds()`;
-    const result = spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script], { timeout: 10_000, windowsHide: true });
-    if (result.status !== 0) return null;
-    const value = Number(String(result.stdout ?? '').trim());
+    const result = await this.execPowerShellAsync(script, 10_000);
+    if (!result.ok) return null;
+    const value = Number(result.stdout.trim());
     return Number.isFinite(value) ? value : null;
   }
 
-  private captureScreenFile(): string | null {
+  private async captureScreenFile(): Promise<string | null> {
     const dir = join(this.dataDir, 'screen');
     mkdirSync(dir, { recursive: true });
     const path = join(dir, `screen-${Date.now()}.png`);
@@ -3713,13 +3743,13 @@ public static class IdleCheck {
       `$bmp.Save('${escaped}',[System.Drawing.Imaging.ImageFormat]::Png)`,
       '$g.Dispose(); $bmp.Dispose()',
     ].join('; ');
-    const result = spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script], { timeout: 20_000, windowsHide: true });
-    return result.status === 0 && existsSync(path) ? path : null;
+    const result = await this.execPowerShellAsync(script, 20_000);
+    return result.ok && existsSync(path) ? path : null;
   }
 
   private async toolCompanionScreen(): Promise<string | ToolOutcome> {
     if (!this.cfg().screenEnabled) return '看屏幕没有开启（worlds.chaomuwen-xishuwen.screenEnabled=false）。';
-    const path = this.captureScreenFile();
+    const path = await this.captureScreenFile();
     if (!path) return '截屏失败（PowerShell 不可用或桌面会话受限）。';
     const bytes = readFileSync(path);
     let accepts = false;

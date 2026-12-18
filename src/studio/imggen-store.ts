@@ -5,15 +5,18 @@
  * - gallery/YYYY-MM-DD/img-*.ext 与 gallery/index.json：本地相册图片与元数据索引。
  */
 import { createHash, randomUUID } from 'node:crypto';
-import { existsSync, mkdirSync, readdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { basename, join, resolve, sep } from 'node:path';
 import { ensureDir, writeJsonAtomic } from '../store.ts';
 import { sniffStudioImage, studioRootDir } from './library.ts';
+import { removeGalleryThumbs } from './thumbs.ts';
 import type {
   CloudRefMode,
   CloudRequestStyle,
   ComfyArchKind,
   ComfyLoraItem,
+  ComfyLoraLayer,
+  ComfyPromptOrder,
   QqSendMode,
   StudioBackendKind,
   StudioComfyWorkflowItem,
@@ -30,7 +33,6 @@ const SECRETS_FILE = 'imggen-secrets.json';
 const GALLERY_DIR = 'gallery';
 const GALLERY_INDEX_FILE = 'index.json';
 const WORKFLOWS_DIR = 'workflows';
-const MAX_GALLERY_RECORDS = 240;
 
 const VALID_BACKENDS: StudioBackendKind[] = ['cloud', 'comfyui'];
 const VALID_STYLES: CloudRequestStyle[] = ['auto', 'openai', 'chat', 'gemini', 'siliconflow', 'task', 'template'];
@@ -157,6 +159,23 @@ export function defaultStudioImggenSettings(): StudioImggenSettings {
   };
 }
 
+const VALID_LORA_LAYERS: ComfyLoraLayer[] = ['profile', 'style', 'library', 'extra'];
+
+function normalizeLoraOrder(raw: unknown): ComfyLoraLayer[] | undefined {
+  if (!Array.isArray(raw) || raw.length === 0) return undefined;
+  const out: ComfyLoraLayer[] = [];
+  for (const item of raw) {
+    if (typeof item === 'string' && VALID_LORA_LAYERS.includes(item as ComfyLoraLayer) && !out.includes(item as ComfyLoraLayer)) {
+      out.push(item as ComfyLoraLayer);
+    }
+  }
+  if (out.length === 0) return undefined;
+  for (const layer of VALID_LORA_LAYERS) {
+    if (!out.includes(layer)) out.push(layer);
+  }
+  return out;
+}
+
 function normalizeDefaultLoras(raw: unknown): ComfyLoraItem[] | undefined {
   if (!Array.isArray(raw)) return undefined;
   const out: ComfyLoraItem[] = [];
@@ -221,6 +240,11 @@ function normalizeProfile(raw: unknown, idx: number): StudioProfile | null {
     ...(cleanStr(o.comfyScheduler, 48) ? { comfyScheduler: cleanStr(o.comfyScheduler, 48) } : {}),
     ...(typeof o.comfyShift === 'number' && Number.isFinite(o.comfyShift) ? { comfyShift: Math.max(0, Math.min(30, Math.round(o.comfyShift * 100) / 100)) } : {}),
     ...(cleanMultiline(o.comfyPositivePrefix, 600) ? { comfyPositivePrefix: cleanMultiline(o.comfyPositivePrefix, 600) } : {}),
+    ...(cleanMultiline(o.comfyPositiveSuffix, 600) ? { comfyPositiveSuffix: cleanMultiline(o.comfyPositiveSuffix, 600) } : {}),
+    ...(o.comfyPromptOrder === 'prefix_first' || o.comfyPromptOrder === 'trigger_first'
+      ? { comfyPromptOrder: o.comfyPromptOrder as ComfyPromptOrder }
+      : {}),
+    ...(normalizeLoraOrder(o.comfyLoraOrder) ? { comfyLoraOrder: normalizeLoraOrder(o.comfyLoraOrder) } : {}),
     ...(cleanMultiline(o.comfyNegative, 800) ? { comfyNegative: cleanMultiline(o.comfyNegative, 800) } : {}),
     ...(typeof o.comfyUseRefs === 'boolean' ? { comfyUseRefs: o.comfyUseRefs } : {}),
     ...(typeof o.comfyAllowRedraw === 'boolean' ? { comfyAllowRedraw: o.comfyAllowRedraw } : {}),
@@ -490,13 +514,25 @@ function probeImageDimensions(buf: Buffer): { width: number; height: number } | 
   return null;
 }
 
+const galleryIndexCache = new Map<string, { mtimeMs: number; size: number; records: StudioGalleryRecord[] }>();
+
 export function readGalleryRecords(dataDir: string): StudioGalleryRecord[] {
   const indexPath = studioGalleryIndexPath(dataDir);
-  if (!existsSync(indexPath)) return [];
+  if (!existsSync(indexPath)) {
+    galleryIndexCache.delete(indexPath);
+    return [];
+  }
   try {
+    const st = statSync(indexPath);
+    const cached = galleryIndexCache.get(indexPath);
+    if (cached && cached.mtimeMs === st.mtimeMs && cached.size === st.size) {
+      return [...cached.records];
+    }
     const raw = JSON.parse(readFileSync(indexPath, 'utf8'));
     if (!Array.isArray(raw)) return [];
-    return raw.filter((r): r is StudioGalleryRecord => Boolean(r && typeof r === 'object' && typeof r.id === 'string'));
+    const records = raw.filter((r): r is StudioGalleryRecord => Boolean(r && typeof r === 'object' && typeof r.id === 'string'));
+    galleryIndexCache.set(indexPath, { mtimeMs: st.mtimeMs, size: st.size, records });
+    return [...records];
   } catch {
     return [];
   }
@@ -504,7 +540,115 @@ export function readGalleryRecords(dataDir: string): StudioGalleryRecord[] {
 
 function writeGalleryRecords(dataDir: string, records: StudioGalleryRecord[]): void {
   ensureDir(studioGalleryDir(dataDir));
-  writeJsonAtomic(studioGalleryIndexPath(dataDir), records.slice(0, MAX_GALLERY_RECORDS));
+  const indexPath = studioGalleryIndexPath(dataDir);
+  writeJsonAtomic(indexPath, records);
+  try {
+    const st = statSync(indexPath);
+    galleryIndexCache.set(indexPath, { mtimeMs: st.mtimeMs, size: st.size, records: [...records] });
+  } catch {
+    galleryIndexCache.delete(indexPath);
+  }
+}
+
+/** 扫描相册目录（默认目录及可选自定义目录），把磁盘上存在但已被旧上限挤出索引的历史图片补回 index.json。 */
+export function reconcileGalleryRecords(
+  dataDir: string,
+  customGalleryDir?: string,
+): { added: number; total: number; gallery: StudioGalleryRecord[] } {
+  const existing = readGalleryRecords(dataDir);
+  const knownAbs = new Set<string>();
+  for (const rec of existing) {
+    const abs = resolveGalleryImagePath(dataDir, rec);
+    if (abs) knownAbs.add(abs.toLowerCase());
+  }
+
+  const defaultRoot = resolve(studioGalleryDir(dataDir));
+  const customClean = cleanStr(customGalleryDir, 300);
+  const roots: Array<{ dir: string; isCustom: boolean }> = [{ dir: defaultRoot, isCustom: false }];
+  if (customClean) {
+    const customRoot = resolve(customClean);
+    if (customRoot.toLowerCase() !== defaultRoot.toLowerCase()) {
+      roots.push({ dir: customRoot, isCustom: true });
+    }
+  }
+
+  const recovered: StudioGalleryRecord[] = [];
+  for (const { dir: root, isCustom } of roots) {
+    if (!existsSync(root)) continue;
+    let dayEntries: Array<{ name: string; isDirectory: () => boolean }> = [];
+    try {
+      dayEntries = readdirSync(root, { withFileTypes: true });
+    } catch {
+      continue;
+    }
+    for (const dayEntry of dayEntries) {
+      if (!dayEntry.isDirectory() || !/^\d{4}-\d{2}-\d{2}$/.test(dayEntry.name)) continue;
+      const date = dayEntry.name;
+      const dayPath = join(root, date);
+      let files: Array<{ name: string; isFile: () => boolean }> = [];
+      try {
+        files = readdirSync(dayPath, { withFileTypes: true });
+      } catch {
+        continue;
+      }
+      for (const fileEntry of files) {
+        if (!fileEntry.isFile()) continue;
+        const filename = fileEntry.name;
+        const extMatch = filename.match(/\.(png|jpe?g|webp)$/i);
+        if (!extMatch) continue;
+        const absPath = resolve(join(dayPath, filename));
+        if (knownAbs.has(absPath.toLowerCase())) continue;
+        knownAbs.add(absPath.toLowerCase());
+        try {
+          const st = statSync(absPath);
+          const bytes = readFileSync(absPath);
+          const sniffed = sniffStudioImage(bytes);
+          if (!sniffed) continue;
+          const dims = probeImageDimensions(bytes);
+          const hmMatch = filename.match(/^img-(\d{2})(\d{2})(\d{2})-/);
+          const parsedTs = hmMatch
+            ? Date.parse(`${date}T${hmMatch[1]}:${hmMatch[2]}:${hmMatch[3]}`)
+            : Number.NaN;
+          const createdAt = Number.isFinite(parsedTs) ? parsedTs : Math.round(st.mtimeMs || Date.now());
+          const ext = extMatch[1].toLowerCase() === 'jpeg' ? 'jpg' : extMatch[1].toLowerCase();
+          recovered.push({
+            id: `gal-rec-${createHash('sha256').update(`${date}/${filename}`).digest('hex').slice(0, 10)}`,
+            createdAt,
+            date,
+            filename,
+            relPath: `${date}/${filename}`,
+            ...(isCustom ? { dir: root } : {}),
+            bytes: bytes.length,
+            ext,
+            ...(dims ? { width: dims.width, height: dims.height } : {}),
+            profileId: 'legacy-recovered',
+            profileName: '历史补回',
+            backend: 'comfyui',
+            model: '',
+            prompt: '（历史图片补回，无原记录提示词）',
+            composedPrompt: '',
+            characters: [],
+            outfits: [],
+            scene: '',
+            props: [],
+            keywords: {},
+            refCount: 0,
+            source: 'panel',
+            category: 'photo',
+          });
+        } catch {
+          // 跳过不可读文件
+        }
+      }
+    }
+  }
+
+  if (recovered.length === 0) {
+    return { added: 0, total: existing.length, gallery: existing };
+  }
+  const merged = [...existing, ...recovered].sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
+  writeGalleryRecords(dataDir, merged);
+  return { added: recovered.length, total: merged.length, gallery: merged };
 }
 
 function pad2(n: number): string {
@@ -606,6 +750,7 @@ export function deleteGalleryRecord(dataDir: string, recordId: string): boolean 
       // 忽略删除文件异常
     }
   }
+  removeGalleryThumbs(dataDir, recordId);
   writeGalleryRecords(
     dataDir,
     records.filter((r) => r.id !== recordId),

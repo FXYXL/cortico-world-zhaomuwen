@@ -50,6 +50,15 @@ import type {
   StudioStylePreset,
 } from '../../api/types';
 import {
+  fetchFullGalleryImage,
+  getFullImageCache,
+  getThumbCache,
+  getViewCache,
+  runWithConcurrency,
+  setThumbCache,
+  setViewCache,
+} from '../../utils/viewCache';
+import {
   GALLERY_CATEGORY_LABELS,
   GALLERY_CATEGORY_TABS,
   GalleryPickerModal,
@@ -101,8 +110,9 @@ function formatTime(ts: number): string {
 }
 
 export function ImggenView({ ctx, petDisplayName, initialSubTab }: ModuleRuntimeProps) {
-  const [data, setData] = useState<StudioImggenOverviewPayload | null>(null);
-  const [loading, setLoading] = useState<boolean>(true);
+  const cachedOverview = getViewCache<StudioImggenOverviewPayload>('imggen_overview');
+  const [data, setData] = useState<StudioImggenOverviewPayload | null>(cachedOverview);
+  const [loading, setLoading] = useState<boolean>(!cachedOverview);
   const [saving, setSaving] = useState<boolean>(false);
   const [error, setError] = useState<string>('');
   const [notice, setNotice] = useState<string>('');
@@ -170,11 +180,13 @@ export function ImggenView({ ctx, petDisplayName, initialSubTab }: ModuleRuntime
   const [refImages, setRefImages] = useState<Record<string, string>>({});
   const inflightRefImgRef = useRef<Set<string>>(new Set());
 
-  /** 历史相册：按用途分类筛选、搜索与分页状态 */
+  /** 历史相册：按用途分类、档案筛选、搜索与分页状态 */
   const [galleryCategoryFilter, setGalleryCategoryFilter] = useState<GalleryCategoryFilter>('photo');
+  const [galleryProfileFilter, setGalleryProfileFilter] = useState<string>('all');
   const [gallerySearch, setGallerySearch] = useState<string>('');
   const [galleryPage, setGalleryPage] = useState<number>(1);
   const [galleryPageSize, setGalleryPageSize] = useState<number>(24);
+  const [reconcilingGallery, setReconcilingGallery] = useState<boolean>(false);
 
   /** 相册照片一键收录进衣柜 / 素材库弹窗状态 */
   const [collectTarget, setCollectTarget] = useState<StudioGalleryRecord | null>(null);
@@ -217,7 +229,7 @@ export function ImggenView({ ctx, petDisplayName, initialSubTab }: ModuleRuntime
 
   const [galleryImages, setGalleryImages] = useState<Record<string, string>>({});
   const inflightGalleryRef = useRef<Set<string>>(new Set());
-  const [lightbox, setLightbox] = useState<{ url: string; record?: StudioGalleryRecord } | null>(null);
+  const [lightbox, setLightbox] = useState<{ url: string; record?: StudioGalleryRecord; loadingFull?: boolean } | null>(null);
   const [sendingQqId, setSendingQqId] = useState<string>('');
 
   const showToast = (msg: string) => {
@@ -228,11 +240,12 @@ export function ImggenView({ ctx, petDisplayName, initialSubTab }: ModuleRuntime
   };
 
   const load = useCallback(async () => {
-    setLoading(true);
+    if (!getViewCache<StudioImggenOverviewPayload>('imggen_overview')) setLoading(true);
     setError('');
     try {
       const res = await ctx.invoke<StudioImggenOverviewPayload>('studio_imggen_overview');
       if (ctx.signal.aborted) return;
+      setViewCache('imggen_overview', res);
       setData(res);
       if (res.comfyQueue) setComfyQueue(res.comfyQueue);
       setProfileId((cur) => cur || res.settings.activeProfileId || res.settings.profiles[0]?.id || '');
@@ -258,12 +271,18 @@ export function ImggenView({ ctx, petDisplayName, initialSubTab }: ModuleRuntime
   const ensureGalleryImage = useCallback(
     async (recordId: string) => {
       if (!recordId || galleryImages[recordId] || inflightGalleryRef.current.has(recordId)) return;
+      const cached = getThumbCache(recordId);
+      if (cached) {
+        setGalleryImages((prev) => (prev[recordId] ? prev : { ...prev, [recordId]: cached }));
+        return;
+      }
       inflightGalleryRef.current.add(recordId);
       try {
-        const res = await ctx.invoke<{ ok: boolean; dataUrl?: string }>('studio_gallery_image', [recordId]);
+        const res = await ctx.invoke<{ ok: boolean; dataUrl?: string }>('studio_gallery_image', [recordId, 'thumb']);
         if (ctx.signal.aborted) return;
         if (res?.ok && res.dataUrl) {
-          setGalleryImages((prev) => ({ ...prev, [recordId]: res.dataUrl! }));
+          setThumbCache(recordId, res.dataUrl);
+          setGalleryImages((prev) => (prev[recordId] ? prev : { ...prev, [recordId]: res.dataUrl! }));
         }
       } catch {
         // 单张图失败静默跳过
@@ -272,6 +291,45 @@ export function ImggenView({ ctx, petDisplayName, initialSubTab }: ModuleRuntime
       }
     },
     [ctx, galleryImages],
+  );
+
+  const openLightboxForRecord = useCallback(
+    (rec: StudioGalleryRecord) => {
+      const cachedFull = getFullImageCache(rec.id);
+      if (cachedFull) {
+        setLightbox({ url: cachedFull.dataUrl, record: cachedFull.record ?? rec, loadingFull: false });
+        return;
+      }
+      const thumbUrl = galleryImages[rec.id] || getThumbCache(rec.id) || '';
+      setLightbox({ url: thumbUrl, record: rec, loadingFull: true });
+      void fetchFullGalleryImage(ctx, rec.id).then((hit) => {
+        if (ctx.signal.aborted) return;
+        if (hit?.dataUrl) {
+          setLightbox((cur) => (cur?.record?.id === rec.id
+            ? { url: hit.dataUrl, record: hit.record ?? cur.record, loadingFull: false }
+            : cur));
+        } else {
+          setLightbox((cur) => (cur?.record?.id === rec.id ? { ...cur, loadingFull: false } : cur));
+        }
+      });
+    },
+    [ctx, galleryImages],
+  );
+
+  const handleDownloadFullImage = useCallback(
+    async (rec: StudioGalleryRecord) => {
+      try {
+        const hit = getFullImageCache(rec.id) ?? await fetchFullGalleryImage(ctx, rec.id);
+        if (!hit?.dataUrl) return;
+        const a = document.createElement('a');
+        a.href = hit.dataUrl;
+        a.download = rec.filename;
+        a.click();
+      } catch {
+        // 忽略下载异常
+      }
+    },
+    [ctx],
   );
 
   const galleryCounts = useMemo(() => {
@@ -288,15 +346,40 @@ export function ImggenView({ ctx, petDisplayName, initialSubTab }: ModuleRuntime
     return map;
   }, [data]);
 
+  const galleryProfileKey = (r: StudioGalleryRecord): string => (r.profileId || r.profileName || 'unknown').trim() || 'unknown';
+
+  const galleryProfileOptions = useMemo(() => {
+    const activeNames = new Map((data?.settings.profiles ?? []).map((p) => [p.id, p.name]));
+    const buckets = new Map<string, { id: string; label: string; count: number }>();
+    for (const r of data?.gallery ?? []) {
+      if (galleryCategoryFilter !== 'all' && normalizeGalleryCategory(r) !== galleryCategoryFilter) continue;
+      const key = galleryProfileKey(r);
+      const cur = buckets.get(key);
+      if (cur) {
+        cur.count += 1;
+      } else {
+        const label = activeNames.get(r.profileId) || r.profileName || r.profileId || '未知档案';
+        buckets.set(key, { id: key, label, count: 1 });
+      }
+    }
+    return [...buckets.values()].sort((a, b) => b.count - a.count || a.label.localeCompare(b.label, 'zh-CN'));
+  }, [data, galleryCategoryFilter]);
+
+  const effectiveGalleryProfileFilter = useMemo(
+    () => (galleryProfileFilter === 'all' || galleryProfileOptions.some((o) => o.id === galleryProfileFilter) ? galleryProfileFilter : 'all'),
+    [galleryProfileFilter, galleryProfileOptions],
+  );
+
   const filteredGallery = useMemo(() => {
     const q = gallerySearch.trim().toLowerCase();
     return (data?.gallery ?? []).filter((r) => {
       if (galleryCategoryFilter !== 'all' && normalizeGalleryCategory(r) !== galleryCategoryFilter) return false;
+      if (effectiveGalleryProfileFilter !== 'all' && galleryProfileKey(r) !== effectiveGalleryProfileFilter) return false;
       if (!q) return true;
-      const hay = `${r.filename} ${r.date} ${r.prompt} ${r.characters.join(' ')} ${r.outfits.join(' ')} ${r.scene}`.toLowerCase();
+      const hay = `${r.filename} ${r.date} ${r.profileName} ${r.model} ${r.prompt} ${r.characters.join(' ')} ${r.outfits.join(' ')} ${r.scene}`.toLowerCase();
       return hay.includes(q);
     });
-  }, [data, galleryCategoryFilter, gallerySearch]);
+  }, [data, galleryCategoryFilter, effectiveGalleryProfileFilter, gallerySearch]);
 
   const galleryTotalPages = Math.max(1, Math.ceil(filteredGallery.length / galleryPageSize));
   const safeGalleryPage = Math.min(galleryPage, galleryTotalPages);
@@ -324,19 +407,35 @@ export function ImggenView({ ctx, petDisplayName, initialSubTab }: ModuleRuntime
     [ctx, refImages],
   );
 
-  // 历史相册与试画已选参考图懒加载缩略图
+  // 历史相册与试画已选参考图懒加载缩略图（最多 3 并发，翻页/切页立即中止防堵连接）
   useEffect(() => {
     if (!data) return;
+    let cancelled = false;
     if (tab === 'gallery') {
-      for (const rec of pagedGallery) {
-        void ensureGalleryImage(rec.id);
-      }
+      void runWithConcurrency(
+        pagedGallery,
+        3,
+        () => cancelled || ctx.signal.aborted,
+        async (rec) => {
+          await ensureGalleryImage(rec.id);
+        },
+      );
     }
-    for (const item of extraRefs) {
-      if (item.kind === 'gallery' && item.galleryId) void ensureGalleryImage(item.galleryId);
-      if (item.kind === 'ref_library' && item.refId) void ensureRefImage(item.refId);
+    if (extraRefs.length > 0) {
+      void runWithConcurrency(
+        extraRefs,
+        3,
+        () => cancelled || ctx.signal.aborted,
+        async (item) => {
+          if (item.kind === 'gallery' && item.galleryId) await ensureGalleryImage(item.galleryId);
+          if (item.kind === 'ref_library' && item.refId) await ensureRefImage(item.refId);
+        },
+      );
     }
-  }, [tab, pagedGallery, extraRefs, data, ensureGalleryImage, ensureRefImage]);
+    return () => {
+      cancelled = true;
+    };
+  }, [tab, pagedGallery, extraRefs, data, ensureGalleryImage, ensureRefImage, ctx.signal]);
 
   const activeProfile = useMemo(() => {
     if (!data) return null;
@@ -726,6 +825,22 @@ export function ImggenView({ ctx, petDisplayName, initialSubTab }: ModuleRuntime
       showToast('已删除相册图片');
     } catch (err) {
       setError(toErrorMessage(err));
+    }
+  };
+
+  const handleReconcileGallery = async () => {
+    if (reconcilingGallery) return;
+    setReconcilingGallery(true);
+    try {
+      const res = await ctx.invoke<{ added: number; total: number; gallery: StudioGalleryRecord[] }>('studio_gallery_reconcile');
+      if (Array.isArray(res?.gallery)) {
+        setData((prev) => (prev ? { ...prev, gallery: res.gallery } : prev));
+      }
+      showToast(res.added > 0 ? `已补回 ${res.added} 张历史图片（共 ${res.total} 张）` : '相册已完整，磁盘上没有漏掉的历史图片');
+    } catch (err) {
+      setError(toErrorMessage(err));
+    } finally {
+      setReconcilingGallery(false);
     }
   };
 
@@ -1577,7 +1692,7 @@ export function ImggenView({ ctx, petDisplayName, initialSubTab }: ModuleRuntime
                 {/* 临时叠加画风 LoRA 独立一行，下拉框固定宽度避免被超长文件名撑爆 */}
                 <label className="cw-stack-sm" style={{ gap: 3 }}>
                   <span style={{ fontSize: 11.5, color: 'var(--cw-ink-3)' }}>
-                    临时叠加画风 LoRA（文件名:权重 或 文件名:权重:激活词，已识别的激活词会自动带入）
+                    临时叠加画风 LoRA（文件名:权重 或 文件名:权重:激活词，按输入先后挂载，已识别的激活词自动带入）
                   </span>
                   <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
                     <input
@@ -1810,9 +1925,9 @@ export function ImggenView({ ctx, petDisplayName, initialSubTab }: ModuleRuntime
               )}
               {previewPrompt.loras && previewPrompt.loras.length > 0 && (
                 <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center' }}>
-                  <span style={{ fontSize: 12, color: 'var(--cw-ink-3)' }}>将自动挂载 LoRA：</span>
-                  {previewPrompt.loras.map((l) => (
-                    <span key={l.file} className="cw-tag">{l.file}（权重 {l.strength}）</span>
+                  <span style={{ fontSize: 12, color: 'var(--cw-ink-3)' }}>LoRA 挂载链（从先到后）：</span>
+                  {previewPrompt.loras.map((l, idx) => (
+                    <span key={l.file} className="cw-tag">#{idx + 1} {l.file}（权重 {l.strength}）</span>
                   ))}
                 </div>
               )}
@@ -1847,7 +1962,7 @@ export function ImggenView({ ctx, petDisplayName, initialSubTab }: ModuleRuntime
                   const url = galleryImages[rec.id] || '';
                   return (
                     <article key={rec.id} className="cw-studio-card">
-                      <div className="cw-studio-thumb" onClick={() => url && setLightbox({ url, record: rec })}>
+                      <div className="cw-studio-thumb" onClick={() => openLightboxForRecord(rec)}>
                         {url ? <img src={url} alt={rec.prompt} /> : <ImageIcon size={28} />}
                       </div>
                       <div className="cw-studio-card-body">
@@ -1921,18 +2036,46 @@ export function ImggenView({ ctx, petDisplayName, initialSubTab }: ModuleRuntime
                   </button>
                 ))}
               </div>
-              <div className="cw-search-box" style={{ minWidth: 180, maxWidth: 260 }}>
-                <Search size={13} className="cw-search-icon" />
-                <input
-                  type="text"
-                  className="cw-input has-icon"
-                  placeholder="搜提示词 / 日期 / 服饰…"
-                  value={gallerySearch}
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                <select
+                  className="cw-input"
+                  style={{ width: 'auto', minWidth: 150, maxWidth: 220, height: 32, padding: '0 8px', fontSize: 12.5 }}
+                  aria-label="按生图档案筛选"
+                  value={effectiveGalleryProfileFilter}
                   onChange={(e) => {
-                    setGallerySearch(e.target.value);
+                    setGalleryProfileFilter(e.target.value);
                     setGalleryPage(1);
                   }}
-                />
+                >
+                  <option value="all">全部档案（{galleryCounts[galleryCategoryFilter]}）</option>
+                  {galleryProfileOptions.map((opt) => (
+                    <option key={opt.id} value={opt.id}>
+                      {opt.label}（{opt.count}）
+                    </option>
+                  ))}
+                </select>
+                <div className="cw-search-box" style={{ minWidth: 170, maxWidth: 240 }}>
+                  <Search size={13} className="cw-search-icon" />
+                  <input
+                    type="text"
+                    className="cw-input has-icon"
+                    placeholder="搜提示词 / 档案 / 日期 / 服饰…"
+                    value={gallerySearch}
+                    onChange={(e) => {
+                      setGallerySearch(e.target.value);
+                      setGalleryPage(1);
+                    }}
+                  />
+                </div>
+                <button
+                  type="button"
+                  className="cw-btn is-ghost is-sm"
+                  disabled={reconcilingGallery}
+                  title="扫描相册文件夹，补回之前因 240 张上限未显示的早期历史图片"
+                  onClick={() => void handleReconcileGallery()}
+                >
+                  <RefreshCw size={12} /> {reconcilingGallery ? '扫描中…' : '补回旧图'}
+                </button>
               </div>
             </div>
 
@@ -1949,10 +2092,7 @@ export function ImggenView({ ctx, petDisplayName, initialSubTab }: ModuleRuntime
                     <article key={rec.id} className="cw-studio-card">
                       <div
                         className="cw-studio-thumb"
-                        onClick={() => {
-                          if (url) setLightbox({ url, record: rec });
-                          else void ensureGalleryImage(rec.id);
-                        }}
+                        onClick={() => openLightboxForRecord(rec)}
                       >
                         {url ? <img src={url} alt={rec.prompt} /> : <ImageIcon size={28} />}
                         {cat !== 'photo' && (
@@ -2054,11 +2194,14 @@ export function ImggenView({ ctx, petDisplayName, initialSubTab }: ModuleRuntime
                                 <Send size={11} /> 发QQ
                               </button>
                             )}
-                            {url && (
-                              <a className="cw-btn is-ghost is-sm" href={url} download={rec.filename}>
-                                <Download size={11} />
-                              </a>
-                            )}
+                            <button
+                              type="button"
+                              className="cw-btn is-ghost is-sm"
+                              title="下载无损原图"
+                              onClick={() => void handleDownloadFullImage(rec)}
+                            >
+                              <Download size={11} />
+                            </button>
                           </div>
                           <button
                             type="button"
@@ -2202,6 +2345,9 @@ export function ImggenView({ ctx, petDisplayName, initialSubTab }: ModuleRuntime
             onClick={(e) => e.stopPropagation()}
           >
             <img src={lightbox.url} alt={lightbox.record?.prompt || '生图预览'} style={{ maxHeight: '72vh' }} />
+            {lightbox.loadingFull && (
+              <div style={{ fontSize: 11.5, color: 'rgba(255,255,255,0.85)' }}>正在载入无损原图…</div>
+            )}
             {lightbox.record && (
               <div
                 style={{
@@ -2244,7 +2390,7 @@ export function ImggenView({ ctx, petDisplayName, initialSubTab }: ModuleRuntime
                     </button>
                   </div>
                 </div>
-                <div style={{ whiteSpace: 'pre-wrap', color: 'var(--cw-ink-2)' }}>{lightbox.record.composedPrompt}</div>
+                <div style={{ whiteSpace: 'pre-wrap', color: 'var(--cw-ink-2)' }}>{lightbox.record.composedPrompt || lightbox.record.prompt}</div>
               </div>
             )}
           </div>

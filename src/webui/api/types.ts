@@ -799,6 +799,8 @@ export type CloudRefMode = 'auto' | 'edits' | 'json' | 'none';
 export type QqSendMode = 'off' | 'mirror' | 'onebot';
 export type ComfyArchKind = 'illustrious' | 'anima' | 'krea2' | 'moss' | 'qwen' | 'custom';
 export type ComfyPromptMode = 'direct' | 'append_desc';
+export type ComfyPromptOrder = 'prefix_first' | 'trigger_first';
+export type ComfyLoraLayer = 'profile' | 'style' | 'library' | 'extra';
 
 export interface ComfyLoraItem {
   file: string;
@@ -913,6 +915,9 @@ export interface StudioProfile {
   comfyScheduler?: string;
   comfyShift?: number;
   comfyPositivePrefix?: string;
+  comfyPositiveSuffix?: string;
+  comfyPromptOrder?: ComfyPromptOrder;
+  comfyLoraOrder?: ComfyLoraLayer[];
   comfyNegative?: string;
   comfyUseRefs?: boolean;
   comfyAllowRedraw?: boolean;

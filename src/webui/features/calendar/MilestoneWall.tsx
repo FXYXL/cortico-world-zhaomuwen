@@ -27,6 +27,7 @@ import type {
 } from '../../api/types';
 import { GalleryPickerModal } from '../../components/GalleryPickerModal';
 import { PaginationBar } from '../../components/PaginationBar';
+import { getThumbCache, runWithConcurrency, setThumbCache } from '../../utils/viewCache';
 import { collectMilestoneNotes, MilestoneDetailModal } from './MilestoneDetailModal';
 
 const KIND_LABELS: Record<MilestoneKind, string> = {
@@ -116,9 +117,15 @@ export function MilestoneWall({
 
   const ensureGalleryThumb = useCallback(async (id: string) => {
     if (!id) return '';
+    const cached = getThumbCache(id);
+    if (cached) {
+      setGalleryThumbs((prev) => (prev[id] ? prev : { ...prev, [id]: cached }));
+      return cached;
+    }
     try {
-      const res = await ctx.invoke<{ ok: boolean; dataUrl?: string }>('studio_gallery_image', [id]);
+      const res = await ctx.invoke<{ ok: boolean; dataUrl?: string }>('studio_gallery_image', [id, 'thumb']);
       if (!ctx.signal.aborted && res?.ok && res.dataUrl) {
+        setThumbCache(id, res.dataUrl);
         setGalleryThumbs((prev) => (prev[id] ? prev : { ...prev, [id]: res.dataUrl! }));
         return res.dataUrl;
       }
@@ -141,25 +148,45 @@ export function MilestoneWall({
 
   useEffect(() => {
     if (!data?.items) return;
-    for (const card of data.items) {
-      if (card.coverGalleryId && !galleryThumbs[card.coverGalleryId]) {
-        void ensureGalleryThumb(card.coverGalleryId);
-      }
-    }
-  }, [data, galleryThumbs, ensureGalleryThumb]);
+    let cancelled = false;
+    const ids = data.items
+      .map((card) => card.coverGalleryId)
+      .filter((id): id is string => Boolean(id && !galleryThumbs[id]));
+    if (ids.length === 0) return;
+    void runWithConcurrency(
+      ids,
+      3,
+      () => cancelled || ctx.signal.aborted,
+      async (id) => {
+        await ensureGalleryThumb(id);
+      },
+    );
+    return () => {
+      cancelled = true;
+    };
+  }, [data, galleryThumbs, ensureGalleryThumb, ctx.signal]);
 
   useEffect(() => {
     if (!coverPickerOpen) return;
+    let cancelled = false;
     const prioritized = [
       ...galleryList.filter((g) => g.date === dateInput),
       ...galleryList.filter((g) => g.date !== dateInput),
     ].slice(0, 16);
-    for (const g of prioritized) {
-      if (!galleryThumbs[g.id]) {
-        void ensureGalleryThumb(g.id);
-      }
-    }
-  }, [coverPickerOpen, galleryList, dateInput, galleryThumbs, ensureGalleryThumb]);
+    void runWithConcurrency(
+      prioritized,
+      3,
+      () => cancelled || ctx.signal.aborted,
+      async (g) => {
+        if (!galleryThumbs[g.id]) {
+          await ensureGalleryThumb(g.id);
+        }
+      },
+    );
+    return () => {
+      cancelled = true;
+    };
+  }, [coverPickerOpen, galleryList, dateInput, galleryThumbs, ensureGalleryThumb, ctx.signal]);
 
   const openCreate = (seedDate?: string) => {
     setEditingId('');
@@ -811,6 +838,7 @@ export function MilestoneWall({
           <MilestoneDetailModal
             card={activeCard}
             coverUrl={activeCard.coverGalleryId ? galleryThumbs[activeCard.coverGalleryId] : undefined}
+            ctx={ctx}
             petName={petName}
             busy={saving}
             onClose={() => setDetailCardId(null)}

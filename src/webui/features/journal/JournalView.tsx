@@ -4,6 +4,7 @@
  * 阅读流支持按天折叠、日期真分页、主题筛选与关键词搜索。
  */
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
+import { fetchFullGalleryImage, getFullImageCache, getThumbCache, setThumbCache } from '../../utils/viewCache';
 import { Bell, BookOpen, Camera, Image as ImageIcon, Save, Search, Send, Sliders } from 'lucide-react';
 import {
   formatFriendlyDay,
@@ -106,11 +107,17 @@ export function JournalView({ ctx, dashboard, loadingDashboard, refreshDashboard
   }, [ctx]);
 
   const ensureGalleryThumb = useCallback(async (id: string) => {
+    const cached = getThumbCache(id);
+    if (cached) {
+      setGalleryThumbs((prev) => (prev[id] ? prev : { ...prev, [id]: cached }));
+      return cached;
+    }
     if (loadingThumbIdsRef.current.has(id)) return '';
     loadingThumbIdsRef.current.add(id);
     try {
-      const res = await ctx.invoke<{ ok: boolean; dataUrl?: string }>('studio_gallery_image', [id]);
+      const res = await ctx.invoke<{ ok: boolean; dataUrl?: string }>('studio_gallery_image', [id, 'thumb']);
       if (!ctx.signal.aborted && res?.ok && res.dataUrl) {
+        setThumbCache(id, res.dataUrl);
         setGalleryThumbs((prev) => (prev[id] ? prev : { ...prev, [id]: res.dataUrl! }));
         return res.dataUrl;
       }
@@ -470,8 +477,15 @@ export function JournalView({ ctx, dashboard, loadingDashboard, refreshDashboard
                             key={photo.id}
                             type="button"
                             onClick={async () => {
-                              const resolved = thumb || await ensureGalleryThumb(photo.id);
-                              if (resolved) setLightbox({ url: resolved, record: photo });
+                              const cachedFull = getFullImageCache(photo.id)?.dataUrl;
+                              const initialUrl = cachedFull || thumb || await ensureGalleryThumb(photo.id);
+                              if (initialUrl) setLightbox({ url: initialUrl, record: photo });
+                              if (!cachedFull) {
+                                const full = await fetchFullGalleryImage(ctx, photo.id);
+                                if (!ctx.signal.aborted && full?.dataUrl) {
+                                  setLightbox((cur) => (cur?.record?.id === photo.id ? { url: full.dataUrl, record: full.record ?? cur.record } : cur));
+                                }
+                              }
                             }}
                             title={photo.prompt}
                             style={{

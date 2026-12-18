@@ -3,6 +3,7 @@
  * 集成「今日与明日日程 / 日型与动态权重 / 能力与工具口子 / 节奏预设」四个子页签。
  */
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
+import { getViewCache, setViewCache } from '../../utils/viewCache';
 import {
   Blocks,
   CalendarClock,
@@ -114,8 +115,9 @@ export function ScheduleView({ ctx, initialSubTab, refreshDashboard, petDisplayN
     return 'day';
   });
 
-  const [data, setData] = useState<LifeOverviewPayload | null>(null);
-  const [loading, setLoading] = useState<boolean>(true);
+  const cachedLife = getViewCache<LifeOverviewPayload>('life_overview');
+  const [data, setData] = useState<LifeOverviewPayload | null>(cachedLife);
+  const [loading, setLoading] = useState<boolean>(!cachedLife);
   const [error, setError] = useState<string>('');
   const [notice, setNotice] = useState<string>('');
   const [saving, setSaving] = useState<boolean>(false);
@@ -153,11 +155,12 @@ export function ScheduleView({ ctx, initialSubTab, refreshDashboard, petDisplayN
   const [segmentNotifyModeInput, setSegmentNotifyModeInput] = useState<'flush' | 'debounce' | 'off'>('flush');
 
   const load = useCallback(async () => {
-    setLoading(true);
+    if (!getViewCache<LifeOverviewPayload>('life_overview')) setLoading(true);
     setError('');
     try {
       const res = await ctx.invoke<LifeOverviewPayload>('life_overview');
       if (ctx.signal.aborted) return;
+      setViewCache('life_overview', res);
       setData(res);
       setPlanTimeInput(res.rhythmConfig.lifePlanTime || '21:30');
       setFreeSlotsInput(res.rhythmConfig.lifeFreeSlots || '');

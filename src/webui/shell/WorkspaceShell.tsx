@@ -3,6 +3,7 @@
  * 统一承载微模块导航、顶部实时状态、浅/深色切换与局部错误边界。
  */
 import { useCallback, useEffect, useMemo, useState, type KeyboardEvent } from 'react';
+import { getViewCache, setViewCache } from '../utils/viewCache';
 import {
   Monitor,
   Moon,
@@ -35,8 +36,9 @@ interface WorkspaceShellProps {
 export function WorkspaceShell({ ctx }: WorkspaceShellProps) {
   const { mode, resolved, cycleMode } = useTheme(ctx.memo);
 
-  const [dashboard, setDashboard] = useState<DashboardData | null>(null);
-  const [loadingDashboard, setLoadingDashboard] = useState<boolean>(true);
+  const cachedDash = getViewCache<DashboardData>('dashboard');
+  const [dashboard, setDashboard] = useState<DashboardData | null>(cachedDash);
+  const [loadingDashboard, setLoadingDashboard] = useState<boolean>(!cachedDash);
   const [dashboardError, setDashboardError] = useState<string>('');
   const [petDisplayName, setPetDisplayName] = useState<string>('猫猫');
   const [avatarFailed, setAvatarFailed] = useState<boolean>(false);
@@ -114,11 +116,12 @@ export function WorkspaceShell({ ctx }: WorkspaceShellProps) {
   }, [effectiveName, editingName]);
 
   const loadDashboard = useCallback(async () => {
-    setLoadingDashboard(true);
+    if (!getViewCache<DashboardData>('dashboard')) setLoadingDashboard(true);
     setDashboardError('');
     try {
       const data = await ctx.invoke<DashboardData>('dashboard');
       if (ctx.signal.aborted) return;
+      setViewCache('dashboard', data);
       setDashboard(data);
     } catch (err) {
       if (!ctx.signal.aborted) {

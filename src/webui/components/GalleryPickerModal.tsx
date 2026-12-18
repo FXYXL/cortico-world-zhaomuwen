@@ -6,6 +6,7 @@
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Check, ChevronLeft, ChevronRight, Image as ImageIcon, Search, X } from 'lucide-react';
+import { getThumbCache, runWithConcurrency, setThumbCache } from '../utils/viewCache';
 import type {
   StudioGalleryCategory,
   StudioGalleryRecord,
@@ -72,6 +73,7 @@ export function GalleryPickerModal({
   const [loadedRecords, setLoadedRecords] = useState<StudioGalleryRecord[]>(records ?? []);
   const [loadingList, setLoadingList] = useState<boolean>(!records);
   const [category, setCategory] = useState<GalleryCategoryFilter>(defaultCategory);
+  const [profileFilter, setProfileFilter] = useState<string>('all');
   const [query, setQuery] = useState<string>('');
   const [page, setPage] = useState<number>(1);
   const [picked, setPicked] = useState<string[]>(selectedIds);
@@ -118,15 +120,38 @@ export function GalleryPickerModal({
     return map;
   }, [loadedRecords]);
 
+  const profileKeyOf = (r: StudioGalleryRecord): string => (r.profileId || r.profileName || 'unknown').trim() || 'unknown';
+
+  const profileOptions = useMemo(() => {
+    const buckets = new Map<string, { id: string; label: string; count: number }>();
+    for (const r of loadedRecords) {
+      if (category !== 'all' && normalizeGalleryCategory(r) !== category) continue;
+      const key = profileKeyOf(r);
+      const cur = buckets.get(key);
+      if (cur) {
+        cur.count += 1;
+      } else {
+        buckets.set(key, { id: key, label: r.profileName || r.profileId || '未知档案', count: 1 });
+      }
+    }
+    return [...buckets.values()].sort((a, b) => b.count - a.count || a.label.localeCompare(b.label, 'zh-CN'));
+  }, [loadedRecords, category]);
+
+  const effectiveProfileFilter = useMemo(
+    () => (profileFilter === 'all' || profileOptions.some((o) => o.id === profileFilter) ? profileFilter : 'all'),
+    [profileFilter, profileOptions],
+  );
+
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
     return loadedRecords.filter((r) => {
       if (category !== 'all' && normalizeGalleryCategory(r) !== category) return false;
+      if (effectiveProfileFilter !== 'all' && profileKeyOf(r) !== effectiveProfileFilter) return false;
       if (!q) return true;
-      const hay = `${r.filename} ${r.date} ${r.prompt} ${r.characters.join(' ')} ${r.outfits.join(' ')} ${r.scene}`.toLowerCase();
+      const hay = `${r.filename} ${r.date} ${r.profileName} ${r.model} ${r.prompt} ${r.characters.join(' ')} ${r.outfits.join(' ')} ${r.scene}`.toLowerCase();
       return hay.includes(q);
     });
-  }, [loadedRecords, category, query]);
+  }, [loadedRecords, category, effectiveProfileFilter, query]);
 
   const totalPages = Math.max(1, Math.ceil(filtered.length / PAGE_SIZE));
   const safePage = Math.min(page, totalPages);
@@ -137,10 +162,16 @@ export function GalleryPickerModal({
 
   const ensureThumb = useCallback(async (id: string) => {
     if (inflightRef.current.has(id)) return;
+    const cached = getThumbCache(id);
+    if (cached) {
+      setThumbs((prev) => (prev[id] ? prev : { ...prev, [id]: cached }));
+      return;
+    }
     inflightRef.current.add(id);
     try {
-      const res = await ctx.invoke<{ ok: boolean; dataUrl?: string }>('studio_gallery_image', [id]);
+      const res = await ctx.invoke<{ ok: boolean; dataUrl?: string }>('studio_gallery_image', [id, 'thumb']);
       if (!ctx.signal.aborted && res?.ok && res.dataUrl) {
+        setThumbCache(id, res.dataUrl);
         setThumbs((prev) => (prev[id] ? prev : { ...prev, [id]: res.dataUrl! }));
       }
     } catch {
@@ -151,12 +182,21 @@ export function GalleryPickerModal({
   }, [ctx]);
 
   useEffect(() => {
-    for (const rec of pageItems) {
-      if (!thumbs[rec.id]) {
-        void ensureThumb(rec.id);
-      }
-    }
-  }, [pageItems, thumbs, ensureThumb]);
+    let cancelled = false;
+    void runWithConcurrency(
+      pageItems,
+      3,
+      () => cancelled || ctx.signal.aborted,
+      async (rec) => {
+        if (!thumbs[rec.id]) {
+          await ensureThumb(rec.id);
+        }
+      },
+    );
+    return () => {
+      cancelled = true;
+    };
+  }, [pageItems, thumbs, ensureThumb, ctx.signal]);
 
   const togglePick = (id: string) => {
     if (mode === 'single') {
@@ -222,18 +262,37 @@ export function GalleryPickerModal({
               </button>
             ))}
           </div>
-          <div className="cw-search-box" style={{ minWidth: 180, maxWidth: 240 }}>
-            <Search size={13} className="cw-search-icon" />
-            <input
-              type="text"
-              className="cw-input has-icon"
-              placeholder="搜提示词 / 日期 / 角色…"
-              value={query}
+          <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
+            <select
+              className="cw-input"
+              style={{ width: 'auto', minWidth: 140, maxWidth: 200, height: 30, padding: '0 8px', fontSize: 12 }}
+              aria-label="按生图档案筛选"
+              value={effectiveProfileFilter}
               onChange={(e) => {
-                setQuery(e.target.value);
+                setProfileFilter(e.target.value);
                 setPage(1);
               }}
-            />
+            >
+              <option value="all">全部档案（{counts[category]}）</option>
+              {profileOptions.map((opt) => (
+                <option key={opt.id} value={opt.id}>
+                  {opt.label}（{opt.count}）
+                </option>
+              ))}
+            </select>
+            <div className="cw-search-box" style={{ minWidth: 160, maxWidth: 220 }}>
+              <Search size={13} className="cw-search-icon" />
+              <input
+                type="text"
+                className="cw-input has-icon"
+                placeholder="搜提示词 / 档案 / 日期…"
+                value={query}
+                onChange={(e) => {
+                  setQuery(e.target.value);
+                  setPage(1);
+                }}
+              />
+            </div>
           </div>
         </div>
 

@@ -3,6 +3,7 @@
  * 集成「全部记忆 / 观察视角 / 时间轴 / 2D 记忆脉络 / 搜索与归并」五个子视图。
  */
 import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react';
+import { getViewCache, setViewCache } from '../../utils/viewCache';
 import {
   CalendarDays,
   Clock,
@@ -90,7 +91,9 @@ export function MemoryView({ ctx, initialSubTab }: ModuleRuntimeProps) {
     }
   }, [initialSubTab]);
 
-  const [overview, setOverview] = useState<MemoryOverview | null>(null);
+  const cachedMemOverview = getViewCache<MemoryOverview>('memory_overview');
+  const cachedMemPage1 = getViewCache<{ records: MemoryRecordItem[]; total: number }>('memory_records_p1');
+  const [overview, setOverview] = useState<MemoryOverview | null>(cachedMemOverview);
 
   /** 全部卡片分页与按天折叠状态 */
   const [filter, setFilter] = useState<string>('all');
@@ -99,8 +102,8 @@ export function MemoryView({ ctx, initialSubTab }: ModuleRuntimeProps) {
   const [pageSize, setPageSize] = useState<number>(30);
   const [groupByDay, setGroupByDay] = useState<boolean>(true);
   const [expandedCardDays, setExpandedCardDays] = useState<Record<string, boolean>>({});
-  const [records, setRecords] = useState<MemoryRecordItem[]>([]);
-  const [total, setTotal] = useState<number>(0);
+  const [records, setRecords] = useState<MemoryRecordItem[]>(cachedMemPage1?.records ?? []);
+  const [total, setTotal] = useState<number>(cachedMemPage1?.total ?? 0);
   const [loadingRecords, setLoadingRecords] = useState<boolean>(false);
   const [recordsError, setRecordsError] = useState<string>('');
   const [manageNotice, setManageNotice] = useState<string>('');
@@ -142,7 +145,10 @@ export function MemoryView({ ctx, initialSubTab }: ModuleRuntimeProps) {
   const loadOverview = useCallback(async () => {
     try {
       const ov = await ctx.invoke<MemoryOverview>('overview');
-      if (!ctx.signal.aborted) setOverview(ov);
+      if (!ctx.signal.aborted) {
+        setViewCache('memory_overview', ov);
+        setOverview(ov);
+      }
     } catch {
       // 总览加载失败不影响主列表
     }
@@ -150,7 +156,10 @@ export function MemoryView({ ctx, initialSubTab }: ModuleRuntimeProps) {
 
   const loadRecords = useCallback(
     async (targetPage: number, size: number) => {
-      setLoadingRecords(true);
+      const isDefaultFirstPage = targetPage === 1 && filter === 'all' && !includeArchived;
+      if (!(isDefaultFirstPage && getViewCache('memory_records_p1'))) {
+        setLoadingRecords(true);
+      }
       setRecordsError('');
       try {
         const offset = Math.max(0, (targetPage - 1) * size);
@@ -162,8 +171,12 @@ export function MemoryView({ ctx, initialSubTab }: ModuleRuntimeProps) {
         ]);
         if (ctx.signal.aborted) return;
         const incoming = Array.isArray(res?.records) ? res.records : [];
+        const nextTotal = res?.total ?? incoming.length;
+        if (isDefaultFirstPage) {
+          setViewCache('memory_records_p1', { records: incoming, total: nextTotal });
+        }
         setRecords(incoming);
-        setTotal(res?.total ?? incoming.length);
+        setTotal(nextTotal);
       } catch (err) {
         if (!ctx.signal.aborted) setRecordsError(toErrorMessage(err));
       } finally {

@@ -1,4 +1,4 @@
-import { useState, type FormEvent } from 'react';
+import { useEffect, useState, type FormEvent } from 'react';
 import {
   ArrowDownUp,
   BookOpen,
@@ -14,7 +14,8 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
-import type { MilestoneCard, MilestoneKind } from '../../api/types';
+import type { MilestoneCard, MilestoneKind, WebUiPanelContext } from '../../api/types';
+import { fetchFullGalleryImage, getFullImageCache } from '../../utils/viewCache';
 
 export type MilestoneNoteSortOrder = 'asc' | 'desc';
 
@@ -139,6 +140,7 @@ export function collectMilestoneNotes(
 interface MilestoneDetailModalProps {
   card: MilestoneCard;
   coverUrl?: string;
+  ctx?: WebUiPanelContext;
   petName: string;
   busy?: boolean;
   onClose: () => void;
@@ -157,6 +159,7 @@ interface MilestoneDetailModalProps {
 export function MilestoneDetailModal({
   card,
   coverUrl,
+  ctx,
   petName,
   busy = false,
   onClose,
@@ -166,12 +169,40 @@ export function MilestoneDetailModal({
   onDeleteEntry,
 }: MilestoneDetailModalProps) {
   const [pureImage, setPureImage] = useState(false);
+  const [fullCoverUrl, setFullCoverUrl] = useState<string>(() => (
+    card.coverGalleryId ? (getFullImageCache(card.coverGalleryId)?.dataUrl ?? '') : ''
+  ));
   const [sortOrder, setSortOrder] = useState<MilestoneNoteSortOrder>(() => readStoredSortOrder());
   const [composerOpen, setComposerOpen] = useState(false);
   const [draftText, setDraftText] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [editingEntryId, setEditingEntryId] = useState<string | null>(null);
   const [editingText, setEditingText] = useState('');
+
+  useEffect(() => {
+    const gid = card.coverGalleryId;
+    if (!gid || !ctx) {
+      setFullCoverUrl('');
+      return;
+    }
+    const cached = getFullImageCache(gid)?.dataUrl;
+    if (cached) {
+      setFullCoverUrl(cached);
+      return;
+    }
+    setFullCoverUrl('');
+    let alive = true;
+    void fetchFullGalleryImage(ctx, gid).then((hit) => {
+      if (alive && !ctx.signal.aborted && hit?.dataUrl) {
+        setFullCoverUrl(hit.dataUrl);
+      }
+    });
+    return () => {
+      alive = false;
+    };
+  }, [card.coverGalleryId, ctx]);
+
+  const displayCoverUrl = fullCoverUrl || coverUrl;
 
   const notes = collectMilestoneNotes(card, sortOrder);
   const hasCompanionNote = notes.some((n) => n.author === 'companion');
@@ -222,14 +253,14 @@ export function MilestoneDetailModal({
   return (
     <div className="cw-studio-lightbox" onClick={onClose}>
       <div
-        className={`cw-milestone-book${coverUrl ? ' has-cover' : ' is-text-only'}${pureImage && coverUrl ? ' is-pure-image' : ''} tone-${card.theme}`}
+        className={`cw-milestone-book${displayCoverUrl ? ' has-cover' : ' is-text-only'}${pureImage && displayCoverUrl ? ' is-pure-image' : ''} tone-${card.theme}`}
         onClick={(e) => e.stopPropagation()}
       >
         {/* 左侧：高清封面图（点图或按钮可一键切纯享看大图） */}
-        {coverUrl && (
+        {displayCoverUrl && (
           <div className="cw-milestone-book-media">
             <img
-              src={coverUrl}
+              src={displayCoverUrl}
               alt={card.title}
               className="cw-milestone-book-img"
               onClick={() => setPureImage((v) => !v)}

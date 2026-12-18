@@ -42,6 +42,7 @@ import type {
 import { CollapsibleSection } from '../../components/CollapsibleSection';
 import { MemoryCard } from '../../components/MemoryCard';
 import type { ModuleRuntimeProps } from '../../shell/types';
+import { fetchFullGalleryImage, getFullImageCache, getThumbCache, setThumbCache } from '../../utils/viewCache';
 import { MilestoneWall } from './MilestoneWall';
 import { collectMilestoneNotes, MilestoneDetailModal } from './MilestoneDetailModal';
 
@@ -132,6 +133,7 @@ export function CalendarView({
   /** 当日相册与纪念卡封面懒加载缓存 */
   const [galleryThumbs, setGalleryThumbs] = useState<Record<string, string>>({});
   const [lightbox, setLightbox] = useState<{
+    galleryId?: string;
     url: string;
     title: string;
     subtitle?: string;
@@ -321,9 +323,15 @@ export function CalendarView({
 
   const ensureGalleryThumb = useCallback(async (id: string) => {
     if (!id) return '';
+    const cached = getThumbCache(id);
+    if (cached) {
+      setGalleryThumbs((prev) => (prev[id] ? prev : { ...prev, [id]: cached }));
+      return cached;
+    }
     try {
-      const res = await ctx.invoke<{ ok: boolean; dataUrl?: string }>('studio_gallery_image', [id]);
+      const res = await ctx.invoke<{ ok: boolean; dataUrl?: string }>('studio_gallery_image', [id, 'thumb']);
       if (!ctx.signal.aborted && res?.ok && res.dataUrl) {
+        setThumbCache(id, res.dataUrl);
         setGalleryThumbs((prev) => (prev[id] ? prev : { ...prev, [id]: res.dataUrl! }));
         return res.dataUrl;
       }
@@ -942,13 +950,21 @@ export function CalendarView({
                               key={item.id}
                               type="button"
                               onClick={async () => {
-                                const resolved = url || await ensureGalleryThumb(item.id);
-                                if (resolved) {
+                                const cachedFull = getFullImageCache(item.id)?.dataUrl;
+                                const initialUrl = cachedFull || url || await ensureGalleryThumb(item.id);
+                                if (initialUrl) {
                                   setLightbox({
-                                    url: resolved,
+                                    galleryId: item.id,
+                                    url: initialUrl,
                                     title: `${item.filename} · ${item.profileName}`,
                                     subtitle: item.prompt,
                                   });
+                                }
+                                if (!cachedFull) {
+                                  const full = await fetchFullGalleryImage(ctx, item.id);
+                                  if (!ctx.signal.aborted && full?.dataUrl) {
+                                    setLightbox((cur) => (cur?.galleryId === item.id ? { ...cur, url: full.dataUrl } : cur));
+                                  }
                                 }
                               }}
                               title={item.prompt}
@@ -1378,6 +1394,7 @@ export function CalendarView({
           <MilestoneDetailModal
             card={activeCard}
             coverUrl={activeCard.coverGalleryId ? galleryThumbs[activeCard.coverGalleryId] : undefined}
+            ctx={ctx}
             petName={petName}
             busy={busyAction}
             onClose={() => setDetailCardId(null)}

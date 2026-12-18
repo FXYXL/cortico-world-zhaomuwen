@@ -15,6 +15,12 @@ export type ComfyArchKind = 'illustrious' | 'anima' | 'krea2' | 'moss' | 'qwen' 
 
 export type ComfyPromptMode = 'direct' | 'append_desc';
 
+/** 本地正向提示词起手顺序：prefix_first=档案前缀优先（默认）；trigger_first=激活词优先。 */
+export type ComfyPromptOrder = 'prefix_first' | 'trigger_first';
+
+/** 本地 LoRA 分层挂载来源：profile=档案常驻默认；style=画风快捷包；library=素材库（人物/服饰/场景/道具）；extra=单次额外叠加。 */
+export type ComfyLoraLayer = 'profile' | 'style' | 'library' | 'extra';
+
 export interface ComfyLoraItem {
   file: string;
   strength?: number;
@@ -141,6 +147,12 @@ export interface StudioProfile {
   comfyShift?: number;
   /** 可选：档案默认正面质量/画风词前缀。 */
   comfyPositivePrefix?: string;
+  /** 可选：档案默认正面收尾质量/风格后缀。 */
+  comfyPositiveSuffix?: string;
+  /** 可选：正向拼词起手顺序（默认 prefix_first：档案前缀在激活词前）。 */
+  comfyPromptOrder?: ComfyPromptOrder;
+  /** 可选：LoRA 四层挂载先后顺序（默认 profile -> style -> library -> extra）。 */
+  comfyLoraOrder?: ComfyLoraLayer[];
   /** 可选：档案默认负面提示词。 */
   comfyNegative?: string;
   /** 是否允许向本地工作流传入素材库/附加参考图（Qwen-Image 2.1 或带 LoadImage 槽位的自定义工作流有效）。 */

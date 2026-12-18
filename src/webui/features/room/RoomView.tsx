@@ -5,6 +5,15 @@
  */
 import { useCallback, useEffect, useRef, useState, type FormEvent, type PointerEvent as ReactPointerEvent, type WheelEvent as ReactWheelEvent } from 'react';
 import {
+  fetchFullGalleryImage,
+  getFullImageCache,
+  getThumbCache,
+  getViewCache,
+  runWithConcurrency,
+  setThumbCache,
+  setViewCache,
+} from '../../utils/viewCache';
+import {
   Camera,
   Check,
   Cloud,
@@ -104,8 +113,9 @@ export function RoomView({
   petDisplayName,
 }: ModuleRuntimeProps) {
   const petName = petDisplayName || '她';
-  const [snap, setSnap] = useState<RoomSnapshot | null>(null);
-  const [loading, setLoading] = useState<boolean>(true);
+  const cachedSnap = getViewCache<RoomSnapshot>('room_snapshot');
+  const [snap, setSnap] = useState<RoomSnapshot | null>(cachedSnap);
+  const [loading, setLoading] = useState<boolean>(!cachedSnap);
   const [saving, setSaving] = useState<boolean>(false);
   const [error, setError] = useState<string>('');
   const [notice, setNotice] = useState<string>('');
@@ -115,7 +125,7 @@ export function RoomView({
   const [drawerTab, setDrawerTab] = useState<'none' | 'style' | 'objects' | 'frame' | 'props' | 'spots'>('none');
   const [noteInput, setNoteInput] = useState<string>('');
   const [addingNote, setAddingNote] = useState<boolean>(false);
-  const [lightbox, setLightbox] = useState<{ url: string; title: string; subtitle?: string } | null>(null);
+  const [lightbox, setLightbox] = useState<{ galleryId?: string; url: string; title: string; subtitle?: string } | null>(null);
 
   /** 可视化「装修布局」拖拽模式与实时拖拽临时坐标 */
   const canvasRef = useRef<HTMLElement | null>(null);
@@ -167,7 +177,7 @@ export function RoomView({
   };
 
   const load = useCallback(async (roomIdOverride?: string, shuffleSeed?: string) => {
-    setLoading(true);
+    if (!getViewCache<RoomSnapshot>('room_snapshot')) setLoading(true);
     setError('');
     try {
       const targetRoomId = roomIdOverride !== undefined ? roomIdOverride : viewingRoomIdRef.current;
@@ -177,6 +187,7 @@ export function RoomView({
       ]);
       if (!ctx.signal.aborted) {
         viewingRoomIdRef.current = res.viewingRoomId;
+        setViewCache('room_snapshot', res);
         setSnap(res);
       }
     } catch (err) {
@@ -208,18 +219,28 @@ export function RoomView({
       const ov = await ctx.invoke<StudioImggenOverviewPayload>('studio_imggen_overview');
       if (!ctx.signal.aborted && Array.isArray(ov?.gallery)) {
         setGalleryList(ov.gallery);
-        for (const g of ov.gallery.slice(0, 16)) {
-          if (!galleryThumbs[g.id]) {
-            void ctx
-              .invoke<{ ok: boolean; dataUrl?: string }>('studio_gallery_image', [g.id])
-              .then((img) => {
-                if (!ctx.signal.aborted && img?.ok && img.dataUrl) {
-                  setGalleryThumbs((prev) => ({ ...prev, [g.id]: img.dataUrl! }));
-                }
-              })
-              .catch(() => {});
-          }
-        }
+        void runWithConcurrency(
+          ov.gallery.slice(0, 16),
+          3,
+          () => ctx.signal.aborted,
+          async (g) => {
+            if (galleryThumbs[g.id]) return;
+            const cached = getThumbCache(g.id);
+            if (cached) {
+              setGalleryThumbs((prev) => (prev[g.id] ? prev : { ...prev, [g.id]: cached }));
+              return;
+            }
+            try {
+              const img = await ctx.invoke<{ ok: boolean; dataUrl?: string }>('studio_gallery_image', [g.id, 'thumb']);
+              if (!ctx.signal.aborted && img?.ok && img.dataUrl) {
+                setThumbCache(g.id, img.dataUrl);
+                setGalleryThumbs((prev) => (prev[g.id] ? prev : { ...prev, [g.id]: img.dataUrl! }));
+              }
+            } catch {
+              // 忽略单张加载失败
+            }
+          },
+        );
       }
     } catch {
       // 未启用生图工坊时静默忽略
@@ -643,17 +664,30 @@ export function RoomView({
           showToast('相框里还没有挂照片，先挑一张挂上吧');
           return;
         }
-        if (gid === snap.frame.galleryId && snap.frame.dataUrl) {
+        const isWallFrame = gid === snap.frame.galleryId;
+        const title = isWallFrame ? (snap.frame.filename || '墙上挂画') : obj.label;
+        const subtitle = isWallFrame ? snap.frame.prompt : undefined;
+        const cachedFull = getFullImageCache(gid)?.dataUrl;
+        const thumbFallback = (isWallFrame ? snap.frame.dataUrl : undefined) || galleryThumbs[gid] || getThumbCache(gid);
+        if (cachedFull || thumbFallback) {
           setLightbox({
-            url: snap.frame.dataUrl,
-            title: snap.frame.filename || '墙上挂画',
-            subtitle: snap.frame.prompt,
+            galleryId: gid,
+            url: cachedFull || thumbFallback!,
+            title,
+            subtitle,
           });
+          if (!cachedFull) {
+            void fetchFullGalleryImage(ctx, gid).then((full) => {
+              if (!ctx.signal.aborted && full?.dataUrl) {
+                setLightbox((cur) => (cur?.galleryId === gid ? { ...cur, url: full.dataUrl } : cur));
+              }
+            });
+          }
           return;
         }
-        const img = await ctx.invoke<{ ok: boolean; dataUrl?: string }>('studio_gallery_image', [gid]);
-        if (img?.ok && img.dataUrl) {
-          setLightbox({ url: img.dataUrl, title: obj.label });
+        const full = await fetchFullGalleryImage(ctx, gid);
+        if (full?.dataUrl) {
+          setLightbox({ galleryId: gid, url: full.dataUrl, title, subtitle });
         } else {
           showToast('未读取到关联相册图片');
         }

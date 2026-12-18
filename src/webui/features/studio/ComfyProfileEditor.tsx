@@ -4,6 +4,10 @@
  */
 import { useState } from 'react';
 import {
+  ArrowDown,
+  ArrowLeft,
+  ArrowRight,
+  ArrowUp,
   Cpu,
   FileJson,
   FolderOpen,
@@ -16,12 +20,36 @@ import {
 import type {
   ComfyArchKind,
   ComfyLoraItem,
+  ComfyLoraLayer,
   ComfyProbeResult,
   ComfyPromptMode,
+  ComfyPromptOrder,
   StudioComfyWorkflowMeta,
   StudioProfile,
 } from '../../api/types';
 import { SizePickerInput } from './ImggenSettingsPanels';
+
+const DEFAULT_LORA_ORDER: ComfyLoraLayer[] = ['profile', 'style', 'library', 'extra'];
+
+const LORA_LAYER_LABELS: Record<ComfyLoraLayer, string> = {
+  profile: '档案默认',
+  style: '画风包',
+  library: '素材库(人物/服饰)',
+  extra: '单次额外',
+};
+
+function resolveLoraOrder(raw?: ComfyLoraLayer[]): ComfyLoraLayer[] {
+  const out: ComfyLoraLayer[] = [];
+  if (Array.isArray(raw)) {
+    for (const item of raw) {
+      if (DEFAULT_LORA_ORDER.includes(item) && !out.includes(item)) out.push(item);
+    }
+  }
+  for (const item of DEFAULT_LORA_ORDER) {
+    if (!out.includes(item)) out.push(item);
+  }
+  return out;
+}
 
 export interface ComfyTemplateDef {
   key: string;
@@ -388,9 +416,29 @@ export function ComfyProfileEditor({
     }
   };
 
+  const loraOrder = resolveLoraOrder(profile.comfyLoraOrder);
+
   const updateLoraRow = (idx: number, patch: Partial<ComfyLoraItem>) => {
     const next = defaultLoras.map((row, i) => (i === idx ? { ...row, ...patch } : row));
     onPatch({ comfyDefaultLoras: next });
+  };
+
+  const moveLoraRow = (idx: number, delta: -1 | 1) => {
+    const target = idx + delta;
+    if (target < 0 || target >= defaultLoras.length) return;
+    const next = [...defaultLoras];
+    const [picked] = next.splice(idx, 1);
+    next.splice(target, 0, picked);
+    onPatch({ comfyDefaultLoras: next });
+  };
+
+  const moveLoraLayer = (idx: number, delta: -1 | 1) => {
+    const target = idx + delta;
+    if (target < 0 || target >= loraOrder.length) return;
+    const next = [...loraOrder];
+    const [picked] = next.splice(idx, 1);
+    next.splice(target, 0, picked);
+    onPatch({ comfyLoraOrder: next });
   };
 
   return (
@@ -598,8 +646,8 @@ export function ComfyProfileEditor({
         </label>
       </div>
 
-      {/* 提示词组装模式 + 分架构写词指引 */}
-      <div style={{ display: 'grid', gridTemplateColumns: 'minmax(220px, 280px) 1fr', gap: 10 }}>
+      {/* 提示词组装模式 + 拼词起手顺序 + 分架构写词指引 */}
+      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: 10 }}>
         <label className="cw-stack-sm" style={{ gap: 4 }}>
           <span style={{ fontSize: 12, fontWeight: 600 }}>本地提示词组装方式</span>
           <select
@@ -609,6 +657,17 @@ export function ComfyProfileEditor({
           >
             <option value="direct">自由直写（仅自动补 LoRA 激活词与前缀，不硬塞人物/服饰描述）</option>
             <option value="append_desc">自动补描述（同时拼入选中人物/服饰/场景的外观描述）</option>
+          </select>
+        </label>
+        <label className="cw-stack-sm" style={{ gap: 4 }}>
+          <span style={{ fontSize: 12, fontWeight: 600 }}>正向拼词起手顺序</span>
+          <select
+            className="cw-input"
+            value={profile.comfyPromptOrder ?? 'prefix_first'}
+            onChange={(e) => onPatch({ comfyPromptOrder: e.target.value as ComfyPromptOrder })}
+          >
+            <option value="prefix_first">档案前缀 → 激活词 → 正文 → 后缀（推荐，防质量词被挤出前排）</option>
+            <option value="trigger_first">激活词 → 档案前缀 → 正文 → 后缀（旧版兼容）</option>
           </select>
         </label>
         <label className="cw-stack-sm" style={{ gap: 4 }}>
@@ -624,7 +683,7 @@ export function ComfyProfileEditor({
       </div>
 
       {/* 默认正负质量词缀 + 参考图联动开关 */}
-      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(250px, 1fr))', gap: 10 }}>
+      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: 10 }}>
         <label className="cw-stack-sm" style={{ gap: 4 }}>
           <span style={{ fontSize: 12, fontWeight: 600 }}>档案默认正面质量/风格前缀（可选）</span>
           <textarea
@@ -633,6 +692,16 @@ export function ComfyProfileEditor({
             placeholder="如 masterpiece, best quality"
             value={profile.comfyPositivePrefix ?? ''}
             onChange={(e) => onPatch({ comfyPositivePrefix: e.target.value })}
+          />
+        </label>
+        <label className="cw-stack-sm" style={{ gap: 4 }}>
+          <span style={{ fontSize: 12, fontWeight: 600 }}>档案默认正面收尾后缀（可选）</span>
+          <textarea
+            className="cw-input"
+            rows={2}
+            placeholder="如 cinematic lighting, high detail（拼在正文与词表之后）"
+            value={profile.comfyPositiveSuffix ?? ''}
+            onChange={(e) => onPatch({ comfyPositiveSuffix: e.target.value })}
           />
         </label>
         <label className="cw-stack-sm" style={{ gap: 4 }}>
@@ -695,10 +764,72 @@ export function ComfyProfileEditor({
           gap: 8,
         }}
       >
+        {/* LoRA 分层挂载顺序（从左到右依次串联进 ComfyUI，并同步决定激活词顺序） */}
+        <div
+          style={{
+            display: 'flex',
+            flexDirection: 'column',
+            gap: 6,
+            paddingBottom: 8,
+            borderBottom: '1px dashed var(--cw-border)',
+          }}
+        >
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap' }}>
+            <span style={{ fontSize: 12, fontWeight: 600 }}>LoRA 分层挂载顺序（从左到右依次接入模型，激活词同步按此顺序排列）</span>
+            <button
+              type="button"
+              className="cw-btn is-ghost is-sm"
+              onClick={() => onPatch({ comfyLoraOrder: [...DEFAULT_LORA_ORDER] })}
+            >
+              恢复默认顺序
+            </button>
+          </div>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+            {loraOrder.map((layer, idx) => (
+              <div
+                key={layer}
+                style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: 4,
+                  padding: '3px 6px',
+                  borderRadius: 'var(--cw-radius-sm)',
+                  border: '1px solid var(--cw-border)',
+                  background: 'var(--cw-surface)',
+                  fontSize: 12,
+                }}
+              >
+                <span style={{ color: 'var(--cw-ink-3)', fontWeight: 600 }}>#{idx + 1}</span>
+                <span>{LORA_LAYER_LABELS[layer]}</span>
+                <button
+                  type="button"
+                  className="cw-btn is-ghost is-sm"
+                  style={{ padding: '1px 4px', minHeight: 20 }}
+                  disabled={idx === 0}
+                  title="前移一层"
+                  onClick={() => moveLoraLayer(idx, -1)}
+                >
+                  <ArrowLeft size={11} />
+                </button>
+                <button
+                  type="button"
+                  className="cw-btn is-ghost is-sm"
+                  style={{ padding: '1px 4px', minHeight: 20 }}
+                  disabled={idx === loraOrder.length - 1}
+                  title="后移一层"
+                  onClick={() => moveLoraLayer(idx, 1)}
+                >
+                  <ArrowRight size={11} />
+                </button>
+              </div>
+            ))}
+          </div>
+        </div>
+
         <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap' }}>
           <div>
             <span style={{ fontSize: 12, fontWeight: 600 }}>档案常驻画风 / 辅助 LoRA（可选，共 {defaultLoras.length} 个）</span>
-            <div className="cw-time">人物与服饰的专属 LoRA 请在「衣柜与素材库」对应卡片中绑定，画谁自动挂谁；此处只放本档案每次都想叠加的画风或光影 LoRA。</div>
+            <div className="cw-time">人物与服饰的专属 LoRA 请在「衣柜与素材库」对应卡片中绑定，画谁自动挂谁；此处只放本档案每次都想叠加的打底、画风或光影 LoRA，可用上下按钮调同层挂载先后。</div>
           </div>
           <button
             type="button"
@@ -709,7 +840,8 @@ export function ComfyProfileEditor({
           </button>
         </div>
         {defaultLoras.map((row, idx) => (
-          <div key={idx} style={{ display: 'grid', gridTemplateColumns: '1.6fr 78px 1fr auto', gap: 6, alignItems: 'center' }}>
+          <div key={idx} style={{ display: 'grid', gridTemplateColumns: '28px 1.6fr 78px 1fr auto', gap: 6, alignItems: 'center' }}>
+            <span style={{ fontSize: 11.5, color: 'var(--cw-ink-3)', textAlign: 'center', fontWeight: 600 }}>#{idx + 1}</span>
             <ComboOrInput
               value={row.file}
               options={probe?.loras ?? []}
@@ -734,14 +866,34 @@ export function ComfyProfileEditor({
               value={row.trigger ?? ''}
               onChange={(e) => updateLoraRow(idx, { trigger: e.target.value })}
             />
-            <button
-              type="button"
-              className="cw-btn is-ghost is-sm"
-              title="删除此条"
-              onClick={() => onPatch({ comfyDefaultLoras: defaultLoras.filter((_, i) => i !== idx) })}
-            >
-              <Trash2 size={12} />
-            </button>
+            <div style={{ display: 'inline-flex', gap: 2 }}>
+              <button
+                type="button"
+                className="cw-btn is-ghost is-sm"
+                disabled={idx === 0}
+                title="上移（更先挂载）"
+                onClick={() => moveLoraRow(idx, -1)}
+              >
+                <ArrowUp size={12} />
+              </button>
+              <button
+                type="button"
+                className="cw-btn is-ghost is-sm"
+                disabled={idx === defaultLoras.length - 1}
+                title="下移（更后挂载）"
+                onClick={() => moveLoraRow(idx, 1)}
+              >
+                <ArrowDown size={12} />
+              </button>
+              <button
+                type="button"
+                className="cw-btn is-ghost is-sm"
+                title="删除此条"
+                onClick={() => onPatch({ comfyDefaultLoras: defaultLoras.filter((_, i) => i !== idx) })}
+              >
+                <Trash2 size={12} />
+              </button>
+            </div>
           </div>
         ))}
       </div>

@@ -2,7 +2,7 @@
  * 本地 ComfyUI LoRA 激活词自动识别与用户可编辑词典（<dataDir>/studio/lora-meta.json）。
  * 优先级：用户手动维护词典 > 同目录 .info/.civitai.info > .safetensors 文件头 __metadata__.trigger_word。
  */
-import { spawnSync } from 'node:child_process';
+import { execFile } from 'node:child_process';
 import { closeSync, existsSync, openSync, readFileSync, readSync, statSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { writeJsonAtomic } from '../store.ts';
@@ -123,45 +123,53 @@ function parseExtraYamlLoraDirs(comfyRoot: string): string[] {
   return out;
 }
 
-/** 发现本机 ComfyUI 的 models/loras 目录列表（不硬编码盘符）。 */
+let discoverInFlight = false;
+
+/** 发现本机 ComfyUI 的 models/loras 目录列表（不硬编码盘符；进程探测后台异步执行，绝不阻塞主线程）。 */
 export function discoverComfyLoraDirs(launchCommandHint = ''): string[] {
   const hint = String(launchCommandHint ?? '').trim();
   if (cachedLoraDirs && cachedLoraDirs.hint === hint && Date.now() - cachedLoraDirs.at < LORA_DIRS_TTL_MS) {
     return cachedLoraDirs.dirs;
   }
 
-  const roots = new Set<string>();
-  const fromHint = extractComfyRootFromCmd(hint);
-  if (fromHint) roots.add(fromHint);
-
-  if (roots.size === 0 && process.platform === 'win32') {
-    try {
-      const ps = spawnSync(
-        'powershell.exe',
-        [
-          '-NoProfile',
-          '-Command',
-          "Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -match 'main\\.py' -and $_.CommandLine -match 'ComfyUI' } | Select-Object -First 1 -ExpandProperty CommandLine",
-        ],
-        { encoding: 'utf8', windowsHide: true, timeout: 4000 },
-      );
-      const fromProc = extractComfyRootFromCmd(String(ps.stdout ?? ''));
-      if (fromProc) roots.add(fromProc);
-    } catch {
-      // 探测进程失败静默跳过
+  const collectDirs = (roots: Iterable<string>): string[] => {
+    const dirs = new Set<string>();
+    for (const r of roots) {
+      const defLoras = join(r, 'models', 'loras');
+      if (existsSync(defLoras)) dirs.add(defLoras);
+      for (const extra of parseExtraYamlLoraDirs(r)) dirs.add(extra);
     }
+    return [...dirs];
+  };
+
+  const fromHint = extractComfyRootFromCmd(hint);
+  if (fromHint) {
+    const list = collectDirs([fromHint]);
+    cachedLoraDirs = { at: Date.now(), hint, dirs: list };
+    return list;
   }
 
-  const dirs = new Set<string>();
-  for (const r of roots) {
-    const defLoras = join(r, 'models', 'loras');
-    if (existsSync(defLoras)) dirs.add(defLoras);
-    for (const extra of parseExtraYamlLoraDirs(r)) dirs.add(extra);
+  if (process.platform === 'win32' && !discoverInFlight) {
+    discoverInFlight = true;
+    execFile(
+      'powershell.exe',
+      [
+        '-NoProfile',
+        '-NonInteractive',
+        '-Command',
+        "Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -match 'main\\.py' -and $_.CommandLine -match 'ComfyUI' } | Select-Object -First 1 -ExpandProperty CommandLine",
+      ],
+      { encoding: 'utf8', windowsHide: true, timeout: 4000 },
+      (err, stdout) => {
+        discoverInFlight = false;
+        const fromProc = !err ? extractComfyRootFromCmd(String(stdout ?? '')) : null;
+        const list = fromProc ? collectDirs([fromProc]) : [];
+        cachedLoraDirs = { at: Date.now(), hint, dirs: list };
+      },
+    );
   }
 
-  const list = [...dirs];
-  cachedLoraDirs = { at: Date.now(), hint, dirs: list };
-  return list;
+  return cachedLoraDirs?.dirs ?? [];
 }
 
 const metaFileCache = new Map<string, { mtimeMs: number; trigger: string }>();
