@@ -40,6 +40,8 @@ export interface UserModel {
 
 export interface UserModelInput {
   records: readonly MemoryRecord[];
+  /** 可选：最近真实人话事件（用于统计作息，避免被夜间整理落库时间污染）。 */
+  events?: ReadonlyArray<{ ts: string; scope?: string }>;
   now?: Date;
   tz?: string;
   /** 最多几条；默认 6。 */
@@ -117,16 +119,34 @@ function pickPerson(records: readonly MemoryRecord[]): MemoryRecord | undefined 
     })[0];
 }
 
+/** 判断文本开头是否属于「角色：说明 / 角色（关系）」结构化前缀，而非带日期或对话引语的叙事句。 */
+function extractStructuredRole(text: string): string {
+  const sepMatch = /[（(：:]/.exec(text);
+  if (!sepMatch) return '';
+  const head = text.slice(0, sepMatch.index).trim();
+  if (!head || head.length > 10) return '';
+  // 日期或相对时间开头属于日记/事件叙事，不能截成角色身份。
+  if (/^(?:\d{4}[-/.年])?\d{1,2}[-/.月]\d{1,2}/.test(head)) return '';
+  if (/^(?:今天|昨天|前天|昨晚|今晚|上周|这周|刚才)/.test(head)) return '';
+  // 含有标点或人称叙事动词的片段不是称谓前缀。
+  if (/[，。！？；、“”「」『』\s]/.test(head)) return '';
+  if (/[我他她].*(?:说|看|做|给|把|让|去|来|问|答|写|画|聊|买|吃|睡)/.test(head)) return '';
+  // 冒号后紧跟对话引号（如「求婚：「...」」）属于叙事引语，不是键值结构。
+  const afterSep = text.slice(sepMatch.index + 1).trimStart();
+  if ((sepMatch[0] === '：' || sepMatch[0] === ':') && /^[「『“"]/.test(afterSep)) return '';
+  return head;
+}
+
 function identityItem(record: MemoryRecord, now: Date): UserModelItem | null {
   const text = String(record.text ?? '').trim();
-  const hasStructuredColon = /[（(：:]/.test(text);
+  const structuredRole = extractStructuredRole(text);
   const relation = record.details?.relationLabel ? String(record.details.relationLabel).slice(0, 12) : '';
   const nameMatch = /称呼[:：]\s*([^；;\n]+)/.exec(text);
   const name = nameMatch?.[1]?.split(/[\/、]/)[0]?.trim().slice(0, 12);
   const birthday = /生日[:：]?\s*([0-9]{1,2}\s*[-月/]\s*[0-9]{1,2}\s*日?)/.exec(text)?.[1]?.replace(/\s+/g, '');
 
-  // 若是自然流畅的长句描述（未带「角色：xxx」结构前缀），直接提炼完整印象，避免硬截出半截词
-  if (!hasStructuredColon && !relation && !name && !birthday && text.length > 12) {
+  // 若是自然流畅的长句描述（未带合法「角色：xxx」结构前缀），直接提炼完整印象，避免硬截出半截日期或词
+  if (!structuredRole && !relation && !name && !birthday && text.length > 12) {
     return {
       key: 'identity',
       kind: 'fact',
@@ -138,10 +158,10 @@ function identityItem(record: MemoryRecord, now: Date): UserModelItem | null {
     };
   }
 
-  const role = text.split(/[（(：:]/)[0]?.trim().slice(0, 12) || '重要的人';
+  const role = structuredRole || relation || name || '重要的人';
   const parts = [`他是${role}`];
   if (relation && relation !== role) parts.push(`关系「${relation}」`);
-  if (name) parts.push(`我称呼他「${name}」`);
+  if (name && name !== role) parts.push(`我称呼他「${name}」`);
   if (birthday) parts.push(`生日 ${birthday}`);
   return {
     key: 'identity',
@@ -198,17 +218,40 @@ function boundaryItem(record: MemoryRecord, now: Date): UserModelItem | null {
   };
 }
 
-function routineItem(records: readonly MemoryRecord[], now: Date, tz: string): UserModelItem | null {
+function routineItem(
+  records: readonly MemoryRecord[],
+  now: Date,
+  tz: string,
+  events?: ReadonlyArray<{ ts: string; scope?: string }>,
+): UserModelItem | null {
   const since = now.getTime() - 30 * DAY;
-  const recent = episodesOf(records).filter((record) => {
+  // 优先按真实人话事件统计作息（按“自然日 + 小时”去重，避免单次连聊刷屏拉偏权重）；
+  // 没有原始事件时再兜底用非夜间整理批次的 episode，防止凌晨 03:30 批处理落库时间污染作息。
+  const eventHours: number[] = [];
+  if (events?.length) {
+    const seenDayHour = new Set<string>();
+    for (const ev of events) {
+      const at = Date.parse(ev.ts);
+      if (!Number.isFinite(at) || at < since || at > now.getTime() + 60_000) continue;
+      const parts = localParts(new Date(at), tz);
+      const bucket = `${parts.date}#${parts.hour}`;
+      if (seenDayHour.has(bucket)) continue;
+      seenDayHour.add(bucket);
+      eventHours.push(parts.hour + parts.minute / 60);
+    }
+  }
+  const recentEpisodes = episodesOf(records).filter((record) => {
     const at = Date.parse(record.ts);
-    return Number.isFinite(at) && at >= since;
+    return Number.isFinite(at) && at >= since && record.source !== 'consolidate';
   });
-  if (recent.length < 5) return null;
-  const hours = recent.map((record) => {
-    const parts = localParts(new Date(record.ts), tz);
-    return parts.hour + parts.minute / 60;
-  });
+  const useEvents = eventHours.length >= 5;
+  const hours = useEvents
+    ? eventHours
+    : recentEpisodes.map((record) => {
+      const parts = localParts(new Date(record.ts), tz);
+      return parts.hour + parts.minute / 60;
+    });
+  if (hours.length < 5) return null;
   let bestCount = -1;
   const counts: number[] = [];
   for (let start = 0; start < 24; start += 1) {
@@ -245,7 +288,7 @@ function routineItem(records: readonly MemoryRecord[], now: Date, tz: string): U
     kind: 'pattern',
     text: `他常在 ${fmtWindow(bestStart)} 出现（近 30 天 ${bestCount} 次）。`,
     confidence: round2(confidence),
-    evidenceRefs: recent.slice(-4).map((record) => record.id),
+    evidenceRefs: recentEpisodes.slice(-4).map((record) => record.id),
     source: 'induced',
     updatedAt: now.toISOString(),
   };
@@ -371,7 +414,7 @@ export function deriveUserModel(input: UserModelInput): UserModel {
   if (person) {
     push(identityItem(person, now));
   }
-  push(routineItem(records, now, tz));
+  push(routineItem(records, now, tz, input.events));
   push(focusItem(records, now));
   push(moodItem(records, now));
   if (person) {

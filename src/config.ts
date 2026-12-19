@@ -3,6 +3,8 @@
  * 默认 enabled=false：没在部署配置里打开时不会运行。
  */
 
+export type SelfBeliefsOrder = 'balanced' | 'importance' | 'recent';
+
 export interface CompanionConfig {
   enabled: boolean;
   /** 面板里显示的自定义称呼；留空则自动跟随桌宠当前设置的名称。 */
@@ -95,6 +97,8 @@ export interface CompanionConfig {
   memoryNotesInPrompt: number;
   /** 心底默契（self 自我感悟）进上下文的条数（0 = 不带）。 */
   selfBeliefsInPrompt: number;
+  /** 心底默契（self 自我感悟）的排序策略：已锁定始终优先，其余按经典+最新兼顾 / 重要度优先 / 最新优先。 */
+  selfBeliefsOrder: SelfBeliefsOrder;
   /** 最近跨天记忆进上下文的条数（0 = 不带）。 */
   recentMemoryInPrompt: number;
   /** 是否把「我对他的理解」注入上下文（有内容时替代 person 摘要）。 */
@@ -199,6 +203,7 @@ export const COMPANION_DEFAULTS: CompanionConfig = {
   memoryRetentionDays: 45,
   memoryNotesInPrompt: 6,
   selfBeliefsInPrompt: 2,
+  selfBeliefsOrder: 'balanced',
   recentMemoryInPrompt: 3,
   userModelInPrompt: true,
   workingMemoryInPrompt: true,
@@ -540,10 +545,17 @@ export const COMPANION_CONFIG_GROUP: CompanionConfigGroup = {
       'worlds.chaomuwen-xishuwen.selfBeliefsInPrompt': {
         type: 'integer',
         title: '心底默契进上下文条数',
-        description: '角色的自我感悟（心底默契 / self）进入陪伴上下文的最大条数；0 表示不带，默认 2 条。',
+        description: '角色的自我感悟（心底默契 / self）进入上下文的最大条数（已锁定记忆始终最优先）；0 表示不带，默认 2 条。',
         minimum: 0,
         maximum: 6,
         'x-suffix': '条',
+        'x-hot': true,
+      },
+      'worlds.chaomuwen-xishuwen.selfBeliefsOrder': {
+        type: 'string',
+        title: '心底默契排序方式',
+        description: '记忆库里「已锁定」的自我感悟始终最优先；其余名额可按「经典与新感悟兼顾」「重要度优先」或「最新感悟优先」挑选。',
+        enum: ['balanced', 'importance', 'recent'],
         'x-hot': true,
       },
       'worlds.chaomuwen-xishuwen.recentMemoryInPrompt': {
@@ -781,7 +793,7 @@ const MEMORY_KEYS = [
   'idleGateMin', 'quietStart', 'quietEnd', 'sleepStart', 'sleepEnd',
   'agendaEnabled', 'energyDecayPerHour', 'journalInPrompt',
   'memoryEnabled', 'memoryCapture', 'memoryRetentionDays', 'memoryNotesInPrompt',
-  'selfBeliefsInPrompt', 'recentMemoryInPrompt',
+  'selfBeliefsInPrompt', 'selfBeliefsOrder', 'recentMemoryInPrompt',
   'memoryAutoRecallEnabled', 'memorySnippetChars', 'contextRulesMaxChars', 'exposeMaintenanceTools',
   'userModelInPrompt', 'workingMemoryInPrompt', 'emotionEchoEnabled',
   'musingEnabled', 'musingIdleHours', 'musingDailyCap',

@@ -26,6 +26,8 @@ export interface ContextInput {
     selfBeliefs?: string[];
     working?: string;
     echo?: string;
+    /** 该情绪回声是否需要主动触发整份上下文重推（默认 true；正向轻情绪可设 false 仅随下次刷新搭车）。 */
+    echoUrgent?: boolean;
     recalled?: string[];
     recalledIds?: string[];
     recent: string[];
@@ -63,7 +65,7 @@ function formatContextRules(rules: string[], maxCharsRaw: unknown): string {
 export function buildContextText(input: ContextInput): string {
   const { state, profile, tz, now } = input;
   const p = localParts(now, tz);
-  const lines: string[] = ['【陪伴上下文】'];
+  const lines: string[] = ['【朝暮温 · 夕拾此刻】'];
   lines.push(`记录时间：${p.date} ${String(p.hour).padStart(2, '0')}:${String(p.minute).padStart(2, '0')} ${p.weekday}`);
   lines.push(
     `状态：精力 ${Math.round(state.energy)}/100 · 心情 ${moodLabel(state.mood)}`,
@@ -98,16 +100,52 @@ export function buildContextText(input: ContextInput): string {
   return lines.join('\n');
 }
 
-export function contextSignature(input: ContextInput): string {
+/** 解析上次已推送的精力与心情档位，用于计算迟滞带，避免临界值上下 1-2 分反复横跳重推。 */
+function parsePrevBands(prevSig?: string): { energy?: string; mood?: string } {
+  if (!prevSig) return {};
+  try {
+    const parsed = JSON.parse(prevSig);
+    if (!Array.isArray(parsed)) return {};
+    return {
+      energy: typeof parsed[1] === 'string' ? parsed[1] : undefined,
+      mood: typeof parsed[2] === 'string' ? parsed[2] : undefined,
+    };
+  } catch {
+    return {};
+  }
+}
+
+function stableEnergyBand(energy: number, prevBand?: string): string {
+  const rounded = Math.round(energy);
+  const H = 3;
+  if (prevBand === 'high' && rounded >= 80 - H) return 'high';
+  if (prevBand === 'normal' && rounded >= 35 - H && rounded < 80 + H) return 'normal';
+  if (prevBand === 'tired' && rounded >= 25 - H && rounded < 35 + H) return 'tired';
+  if (prevBand === 'low' && rounded < 25 + H) return 'low';
+  return rounded < 25 ? 'low' : rounded < 35 ? 'tired' : rounded < 80 ? 'normal' : 'high';
+}
+
+function stableMoodBand(mood: number, prevBand?: string): string {
+  const H = 3;
+  if (prevBand === '很好' && mood >= 78 - H) return '很好';
+  if (prevBand === '不错' && mood >= 62 - H && mood < 78 + H) return '不错';
+  if (prevBand === '平静' && mood >= 42 - H && mood < 62 + H) return '平静';
+  if (prevBand === '有点低落' && mood >= 26 - H && mood < 42 + H) return '有点低落';
+  if (prevBand === '很差' && mood < 26 + H) return '很差';
+  return moodLabel(mood);
+}
+
+export function contextSignature(input: ContextInput, prevSig?: string): string {
   const { state, profile, memory, tz, now } = input;
   const p = localParts(now, tz);
-  // 先取整再分档，避免 80.02 掉到 79.98 时面板显示不变却误判跨档重推。
-  const roundedEnergy = Math.round(state.energy);
-  const energyBand = roundedEnergy < 25 ? 'low' : roundedEnergy < 35 ? 'tired' : roundedEnergy < 80 ? 'normal' : 'high';
+  const prev = parsePrevBands(prevSig);
+  // 先取整再结合上次档位套 ±3 迟滞带，避免 61.9 ↔ 62.1 或 80.02 ↔ 79.98 在阈值附近来回横跳重推。
+  const energyBand = stableEnergyBand(state.energy, prev.energy);
+  const moodBand = stableMoodBand(state.mood, prev.mood);
   return JSON.stringify([
     p.date,
     energyBand,
-    moodLabel(state.mood),
+    moodBand,
     state.sleeping,
     Date.parse(state.restUntil) > now.getTime(),
     // 日程切段已由生活引擎时段提醒独立告知，不单独触发完整大上下文重推；正文仍随下次状态刷新带上最新今日日程。
@@ -124,7 +162,7 @@ export function contextSignature(input: ContextInput): string {
 
 /** 一次性上下文提示指纹（情绪回声、待复核话头）：仅出现新内容时触发推送，退场变空时不重推。 */
 export function contextTransientKey(input: ContextInput): string {
-  const echo = input.memory?.echo?.trim() ?? '';
+  const echo = input.memory?.echoUrgent === false ? '' : (input.memory?.echo?.trim() ?? '');
   const followup = input.memory?.followup?.trim() ?? '';
   if (!echo && !followup) return '';
   return JSON.stringify([echo, followup]);

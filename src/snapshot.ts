@@ -13,6 +13,30 @@ export interface SnapshotInitialState {
   transient?: string | null;
 }
 
+/** 把一次性提示键拆为独立槽位（兼容旧版纯字符串与 JSON 数组），用于逐槽判定是否出现新提示。 */
+function parseTransientSlots(raw: string): string[] {
+  if (!raw) return [];
+  try {
+    const parsed = JSON.parse(raw);
+    if (Array.isArray(parsed)) return parsed.map((item) => (typeof item === 'string' ? item : ''));
+  } catch {
+    // 兼容非 JSON 字符串
+  }
+  return [raw];
+}
+
+/** 仅当至少一个槽位出现非空新值时返回 true；任意槽位退场变空绝不触发重推。 */
+function hasNewTransientSlot(prevRaw: string, nextRaw: string): boolean {
+  if (!nextRaw || nextRaw === prevRaw) return false;
+  const prev = parseTransientSlots(prevRaw);
+  const next = parseTransientSlots(nextRaw);
+  for (let i = 0; i < next.length; i += 1) {
+    const val = next[i];
+    if (val && val !== (prev[i] ?? '')) return true;
+  }
+  return false;
+}
+
 export class SnapshotPusher {
   private lastSig: string | null = null;
   private lastTransient = '';
@@ -36,10 +60,10 @@ export class SnapshotPusher {
     if (this.closed) return false;
     if (this.inFlight) return false;
     const baseChanged = signature !== this.lastSig;
-    const hasNewTransient = Boolean(transientKey) && transientKey !== this.lastTransient;
+    const hasNewTransient = hasNewTransientSlot(this.lastTransient, transientKey);
     if (!force && !baseChanged && !hasNewTransient) {
-      // 一次性提示自然退场变空时不触发重推，仅复位记录以便后续出现新提示可正常推送。
-      if (!transientKey && this.lastTransient) this.lastTransient = '';
+      // 任意一次性提示自然退场变空时不触发重推，仅同步最新槽位以便后续新提示可正常推送。
+      if (transientKey !== this.lastTransient) this.lastTransient = transientKey;
       return false;
     }
     this.inFlight = true;

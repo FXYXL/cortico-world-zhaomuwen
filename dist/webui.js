@@ -13682,6 +13682,7 @@ const Ic = [
     keys: ["memoryEnabled", "memoryCapture", "memoryAutoRecallEnabled", "memoryNotesInPrompt", "journalInPrompt"],
     more: [
       "selfBeliefsInPrompt",
+      "selfBeliefsOrder",
       "recentMemoryInPrompt",
       "memorySnippetChars",
       "contextRulesMaxChars",
@@ -13738,7 +13739,10 @@ const Ic = [
   daily: "日常",
   lively: "活跃",
   flush: "到点立刻唤醒",
-  debounce: "搭车轻推"
+  debounce: "搭车轻推",
+  balanced: "经典与新感悟兼顾",
+  importance: "重要度优先",
+  recent: "最新感悟优先"
 }, ax = /* @__PURE__ */ new Set(["quietStart", "quietEnd", "sleepStart", "sleepEnd", "lifePlanTime"]), kb = {
   system: "跟随系统",
   light: "浅色",

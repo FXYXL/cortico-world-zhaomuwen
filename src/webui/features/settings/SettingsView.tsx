@@ -69,7 +69,7 @@ const SECTIONS: SectionDef[] = [
     icon: Brain,
     keys: ['memoryEnabled', 'memoryCapture', 'memoryAutoRecallEnabled', 'memoryNotesInPrompt', 'journalInPrompt'],
     more: [
-      'selfBeliefsInPrompt', 'recentMemoryInPrompt', 'memorySnippetChars', 'contextRulesMaxChars', 'exposeMaintenanceTools',
+      'selfBeliefsInPrompt', 'selfBeliefsOrder', 'recentMemoryInPrompt', 'memorySnippetChars', 'contextRulesMaxChars', 'exposeMaintenanceTools',
       'userModelInPrompt', 'workingMemoryInPrompt', 'emotionEchoEnabled', 'memoryRetentionDays',
       'musingEnabled', 'musingIdleHours', 'musingDailyCap',
       'mergeEnabled', 'mergeMode', 'mergeSimilarity', 'mindLogLevel',
@@ -110,6 +110,9 @@ const ENUM_LABELS: Record<string, string> = {
   lively: '活跃',
   flush: '到点立刻唤醒',
   debounce: '搭车轻推',
+  balanced: '经典与新感悟兼顾',
+  importance: '重要度优先',
+  recent: '最新感悟优先',
 };
 
 const TIME_KEYS = new Set(['quietStart', 'quietEnd', 'sleepStart', 'sleepEnd', 'lifePlanTime']);

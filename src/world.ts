@@ -15,7 +15,7 @@ import type {
   BlobInput, OutputTap, ToolDef, ToolOutcome, World, WorldHost, WorldWebUiDecl,
 } from 'cortico/core/types.ts';
 import type { WorldContext } from 'cortico/world.ts';
-import { COMPANION_CONFIG_GROUPS, type CompanionConfig } from './config.ts';
+import { COMPANION_CONFIG_GROUPS, type CompanionConfig, type SelfBeliefsOrder } from './config.ts';
 import {
   advance, agendaLine, createInitialState, currentItem, generateAgenda, isSleeping, moodLabel,
   upcomingItem, type AgendaItem, type CompanionState, type PendingTrigger,
@@ -283,6 +283,60 @@ function nextWindowEnd(now: Date, tz: string, start: string, end: string): Date 
   if (endMin === null) return null;
   const delta = (endMin - p.minutes + 1440) % 1440;
   return new Date(now.getTime() + (delta === 0 ? 1440 : delta) * 60_000 + 10 * 60_000);
+}
+
+const ECHO_PUSH_COOLDOWN_MS = 60 * 60_000;
+const FOLLOWUP_DELIVERED_TTL_MS = 6 * 3_600_000;
+const FOLLOWUP_AFTER_REPLY_MS = 30 * 60_000;
+
+/** 挑选进入上下文的「心底默契」（self 自我感悟）：已锁定（pinned）始终最优先，其余按配置策略选取。 */
+export function selectSelfBeliefs(
+  records: readonly MemoryRecord[],
+  scope: string,
+  limit: number,
+  order: SelfBeliefsOrder = 'balanced',
+): MemoryRecord[] {
+  const cap = Math.max(0, Math.min(6, Math.round(limit)));
+  if (cap <= 0) return [];
+  const candidates = records.filter(
+    (record) => record.kind === 'self'
+      && record.reviewStatus === 'approved'
+      && !record.archived
+      && scopeKey(record.scope) === scopeKey(scope),
+  );
+  if (!candidates.length) return [];
+  const byImportance = (a: MemoryRecord, b: MemoryRecord) =>
+    b.importance - a.importance || Date.parse(b.ts) - Date.parse(a.ts);
+  const byRecent = (a: MemoryRecord, b: MemoryRecord) =>
+    Date.parse(b.ts) - Date.parse(a.ts) || b.importance - a.importance;
+
+  const pinned = candidates.filter((r) => r.details?.pinned === true);
+  pinned.sort(order === 'recent' ? byRecent : byImportance);
+  if (pinned.length >= cap) return pinned.slice(0, cap);
+
+  const remain = cap - pinned.length;
+  const unpinned = candidates.filter((r) => r.details?.pinned !== true);
+  if (order === 'importance') {
+    return [...pinned, ...unpinned.sort(byImportance).slice(0, remain)];
+  }
+  if (order === 'recent') {
+    return [...pinned, ...unpinned.sort(byRecent).slice(0, remain)];
+  }
+  // balanced：已锁定打底；若剩余 1 槽且前面已有锁定项，给最新感悟，否则给重要度最高；
+  // 剩余 >= 2 槽时，一半留给高重要度经典、一半留给近期新感悟。
+  if (remain === 1) {
+    const pick = unpinned.sort(pinned.length > 0 ? byRecent : byImportance).slice(0, 1);
+    return [...pinned, ...pick];
+  }
+  const recentSlots = Math.floor(remain / 2);
+  const classicSlots = remain - recentSlots;
+  const classics = [...unpinned].sort(byImportance).slice(0, classicSlots);
+  const pickedIds = new Set(classics.map((r) => r.id));
+  const recents = unpinned
+    .filter((r) => !pickedIds.has(r.id))
+    .sort(byRecent)
+    .slice(0, recentSlots);
+  return [...pinned, ...classics, ...recents];
 }
 
 export class CompanionWorld implements World {
@@ -1447,7 +1501,13 @@ export class CompanionWorld implements World {
       const daysTogether = Number.isFinite(earliest)
         ? Math.max(1, Math.ceil((now.getTime() - earliest) / 86_400_000))
         : null;
-      const model = deriveUserModel({ records, now, tz: this.tz(), maxItems: 8 });
+      const model = deriveUserModel({
+        records,
+        events: this.memoryStore.eventTimestamps(30, now.getTime()),
+        now,
+        tz: this.tz(),
+        maxItems: 8,
+      });
       const musingToday = this.state.musingDay === p.date ? this.state.musingCount : 0;
 
       return {
@@ -2285,7 +2345,7 @@ export class CompanionWorld implements World {
       now: new Date(),
       memory,
     };
-    const sig = contextSignature(input);
+    const sig = contextSignature(input, this.state.lastContextSig);
     const transient = contextTransientKey(input);
     const prevSnapshot = {
       sig: this.state.lastContextSig ?? '',
@@ -2298,9 +2358,12 @@ export class CompanionWorld implements World {
       this.state.lastContextSig = sig;
       this.state.lastContextTransient = transient;
       this.state.lastContextCursor = this.lastContextPushedCursor;
+      if (this.lastContextDelivered && memory.followup && !this.state.followupReviewDeliveredAt) {
+        this.state.followupReviewDeliveredAt = new Date().toISOString();
+      }
       this.save(true);
-    } else if (!transient && this.state.lastContextTransient) {
-      this.state.lastContextTransient = '';
+    } else if (transient !== (this.state.lastContextTransient ?? '')) {
+      this.state.lastContextTransient = transient;
     }
     if (pushed && this.lastContextDelivered) {
       this.memoryStore.markUsed([...memory.recentIds, ...(memory.recalledIds ?? [])]);
@@ -2314,6 +2377,7 @@ export class CompanionWorld implements World {
       this.state.lastEchoEventKey = memory.echoEventId;
       this.state.lastEchoText = memory.echo ?? '';
       this.state.lastEchoId = memory.echoId;
+      this.state.lastEchoAt = at;
       this.memoryStore.markUsed([memory.echoId]);
       this.mind('echo', memory.echo ?? '情绪回声', { memoryId: memory.echoId });
       this.save(true);
@@ -2733,13 +2797,22 @@ export class CompanionWorld implements World {
 
   /** 未回应降速 / 用户回复后的 follow-up 审计（正常主动与实验共用）。 */
   private refreshCognitionFeedback(now: Date): void {
-    // follow-up 复核只保留 24h，超期清掉，避免永久注入。
+    // follow-up 复核：未送达最多留 24h；送达后最多留 6h，若用户继续推进对话且已过 30 分钟也自动退场。
     const reviewAt = Date.parse(this.state.followupReviewAt ?? '');
-    if (this.state.followupReviewThreadId && Number.isFinite(reviewAt)
-      && now.getTime() - reviewAt > 24 * 3_600_000) {
-      this.state.followupReviewThreadId = '';
-      this.state.followupReviewAt = '';
-      this.save(true);
+    const deliveredAt = Date.parse(this.state.followupReviewDeliveredAt ?? '');
+    if (this.state.followupReviewThreadId) {
+      const expired = Number.isFinite(reviewAt) && now.getTime() - reviewAt > 24 * 3_600_000;
+      const deliveredExpired = Number.isFinite(deliveredAt) && now.getTime() - deliveredAt > FOLLOWUP_DELIVERED_TTL_MS;
+      const latestHuman = Number.isFinite(deliveredAt) ? this.probeLastUser(now.getTime()) : null;
+      const repliedAfterDelivered = Number.isFinite(deliveredAt)
+        && Boolean(latestHuman && latestHuman > deliveredAt)
+        && now.getTime() - deliveredAt > FOLLOWUP_AFTER_REPLY_MS;
+      if (expired || deliveredExpired || repliedAfterDelivered) {
+        this.state.followupReviewThreadId = '';
+        this.state.followupReviewAt = '';
+        this.state.followupReviewDeliveredAt = '';
+        this.save(true);
+      }
     }
     const last = Date.parse(this.state.lastCognitionContactAt);
     if (!Number.isFinite(last)) return;
@@ -2762,6 +2835,7 @@ export class CompanionWorld implements World {
       if (wasAwaiting && this.state.pendingFollowupThreadId) {
         this.state.followupReviewThreadId = this.state.pendingFollowupThreadId;
         this.state.followupReviewAt = now.toISOString();
+        this.state.followupReviewDeliveredAt = '';
         this.mind('followup', '用户回复了，待复核话头', {
           threadId: this.state.pendingFollowupThreadId,
           since: this.state.pendingFollowupAt,
@@ -3997,6 +4071,7 @@ public static class IdleCheck {
     if (this.state.followupReviewThreadId === id) {
       this.state.followupReviewThreadId = '';
       this.state.followupReviewAt = '';
+      this.state.followupReviewDeliveredAt = '';
     }
     this.mind('memory', `话头${action === 'done' ? '完成' : action === 'cancel' ? '取消' : '更新'}：${id.slice(0, 8)}`);
     this.save(true);
@@ -4170,6 +4245,7 @@ public static class IdleCheck {
     selfBeliefs?: string[];
     working?: string;
     echo?: string;
+    echoUrgent?: boolean;
     echoId?: string;
     echoEventId?: string;
     recalled?: string[];
@@ -4189,17 +4265,14 @@ public static class IdleCheck {
     const person = this.memoryStore.people()[0];
     // 用户模型：有内容时替代 person 摘要（避免两份画像打架），没有就回退。
     const model = cfg.userModelInPrompt !== false ? this.userModelSummary() : null;
-    // 常驻核心 self 感悟（优先置顶，其次按重要度与时间，条数由配置控制）
+    // 常驻核心 self 感悟（已锁定始终最优先，其余按配置在经典高分与近期新感悟间选取）
     const selfLimit = Math.max(0, Math.min(6, Math.round(Number(cfg.selfBeliefsInPrompt ?? 2))));
-    const selfRecords = selfLimit > 0
-      ? this.memoryStore.entries()
-        .filter((record) => record.kind === 'self' && record.reviewStatus === 'approved' && !record.archived
-          && scopeKey(record.scope) === scopeKey(scope))
-        .sort((a, b) => Number(b.details?.pinned === true) - Number(a.details?.pinned === true)
-          || b.importance - a.importance
-          || Date.parse(b.ts) - Date.parse(a.ts))
-        .slice(0, selfLimit)
-      : [];
+    const selfRecords = selectSelfBeliefs(
+      this.memoryStore.entries(),
+      scope,
+      selfLimit,
+      cfg.selfBeliefsOrder ?? 'balanced',
+    );
     const selfIds = new Set(selfRecords.map((r) => r.id));
     const workingRecords = cfg.workingMemoryInPrompt !== false
       ? this.memoryStore.todayEpisodes(3, scope, todayStart) : [];
@@ -4267,6 +4340,7 @@ public static class IdleCheck {
       working: working || undefined,
       conversationStats: conversationStats || undefined,
       echo: echo?.text,
+      echoUrgent: echo?.urgent,
       echoId: echo?.id,
       echoEventId: echo?.eventId,
       ...(recalled?.length ? { recalled, recalledIds } : {}),
@@ -4289,6 +4363,7 @@ public static class IdleCheck {
     try {
       const model = deriveUserModel({
         records: this.memoryStore.entries(),
+        events: this.memoryStore.eventTimestamps(30, now),
         now: new Date(now),
         tz: this.tz(),
       });
@@ -4302,17 +4377,20 @@ public static class IdleCheck {
     return this.userModelCache;
   }
 
-  /** 情绪回声：只看最近 30 分钟最后一条人话，同一事件只算一次；标记在推送成功后做。 */
-  private emotionEcho(scope: string): { text: string; id: string; eventId: string } | null {
+  /** 情绪回声：只看最近 30 分钟最后一条人话，带 60 分钟冷却；正向情绪随刷新搭车，负向情绪才主动触发推送。 */
+  private emotionEcho(scope: string): { text: string; id: string; eventId: string; urgent: boolean } | null {
     const event = this.memoryStore.lastHumanEvent(30);
     if (!event) return null;
+    const signal = detectEmotion(event.text);
+    const urgent = Boolean(signal && signal.label !== '开心');
     if (this.state.lastEchoEventKey === event.id) {
       return this.state.lastEchoText && this.state.lastEchoId
-        ? { text: this.state.lastEchoText, id: this.state.lastEchoId, eventId: event.id }
+        ? { text: this.state.lastEchoText, id: this.state.lastEchoId, eventId: event.id, urgent }
         : null;
     }
-    const signal = detectEmotion(event.text);
     if (!signal) return null;
+    const lastEchoMs = Date.parse(this.state.lastEchoAt ?? '');
+    if (Number.isFinite(lastEchoMs) && Date.now() - lastEchoMs < ECHO_PUSH_COOLDOWN_MS) return null;
     const surfaced = this.state.surfacedMemories ?? {};
     const exclude = new Set(Object.entries(surfaced)
       .filter(([, ts]) => Date.now() - Date.parse(ts) < 7 * 86_400_000)
@@ -4321,13 +4399,16 @@ public static class IdleCheck {
     if (!past) {
       const words = relatedWords(signal.label);
       past = this.memoryStore.entries()
-        .filter((record) => record.kind === 'episode' && record.reviewStatus === 'approved'
-          && !record.archived && scopeKey(record.scope) === scopeKey(event.scope) && !exclude.has(record.id)
-          && !record.tags.includes('legacy-chat') && !record.tags.includes('recap')
-          && !record.tags.includes('musing')
-          && Date.now() - Date.parse(record.ts) >= 86_400_000
-          && words.some((word) => record.text.includes(word)))
-        .sort((a, b) => (b.details?.intensity ?? 0) - (a.details?.intensity ?? 0))[0];
+        .filter((record) => {
+          if (record.kind !== 'episode' || record.reviewStatus !== 'approved'
+            || record.archived || scopeKey(record.scope) !== scopeKey(event.scope) || exclude.has(record.id)
+            || record.tags.includes('legacy-chat') || record.tags.includes('recap')
+            || record.tags.includes('musing')
+            || Date.now() - Date.parse(record.ts) < 86_400_000) return false;
+          const hitCount = words.filter((word) => record.text.includes(word)).length;
+          return hitCount >= 2 || (hitCount >= 1 && record.importance >= 0.6);
+        })
+        .sort((a, b) => (b.details?.intensity ?? 0) - (a.details?.intensity ?? 0) || b.importance - a.importance)[0];
     }
     if (!past) return null;
     const cause = past.details?.userEmotion?.cause
@@ -4337,6 +4418,7 @@ public static class IdleCheck {
     return {
       id: past.id,
       eventId: event.id,
+      urgent,
       text: `他这次说「${signal.matched}」；上次（${when}）是因为「${cause.slice(0, 60)}」。可以自然问一句，也可以不提。`,
     };
   }

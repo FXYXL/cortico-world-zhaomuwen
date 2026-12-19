@@ -74,6 +74,8 @@ export interface CompanionState {
   lastEchoEventKey: string;
   lastEchoText: string;
   lastEchoId: string;
+  /** 最近一次情绪回声实际送达时间（ISO），用于冷却避免连续重推。 */
+  lastEchoAt?: string;
   /** 胡思乱想：当天次数与上次时间。 */
   musingDay: string;
   musingCount: number;
@@ -98,9 +100,11 @@ export interface CompanionState {
   /** 实验性认知：最近一次联系涉及的话头，等用户回复后做 follow-up 复核。 */
   pendingFollowupThreadId: string;
   pendingFollowupAt: string;
-  /** 用户已回复、待模型复核的话头；只保留 24h，进上下文提醒模型更新/关闭。 */
+  /** 用户已回复、待模型复核的话头；送达后自动缩短保留，未送达最多保留 24h。 */
   followupReviewThreadId: string;
   followupReviewAt: string;
+  /** 待复核话头首次随上下文实际送达会话的时间（ISO）。 */
+  followupReviewDeliveredAt?: string;
   /** 上次结算时间（ISO）。 */
   updatedAt: string;
   /** 实验性/主动休息：在此之前不按日程覆盖 activity/location。 */

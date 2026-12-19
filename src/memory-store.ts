@@ -1267,6 +1267,17 @@ export class MemoryStore {
       .slice(-Math.max(1, limit));
   }
 
+  /** 最近 N 天人话事件的时间戳快照（用于作息推导，不受条数上限截断）。 */
+  eventTimestamps(days = 30, nowMs = Date.now()): Array<{ ts: string; scope: string }> {
+    const cutoff = nowMs - Math.max(1, days) * 86_400_000;
+    const out: Array<{ ts: string; scope: string }> = [];
+    for (const event of this.events) {
+      const at = Date.parse(event.ts);
+      if (Number.isFinite(at) && at >= cutoff) out.push({ ts: event.ts, scope: event.scope });
+    }
+    return out;
+  }
+
   /** 近期高情绪 episode（proactive 用）。 */
   highIntensityEpisodes(days = 7, limit = 3): MemoryRecord[] {
     const cutoff = Date.now() - Math.max(1, days) * 86_400_000;
