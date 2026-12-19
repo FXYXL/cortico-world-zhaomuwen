@@ -1,11 +1,11 @@
 /**
  * 观察视角子视图（融汇原「她的胡思乱想」观察页体验）：
- * 胡思乱想 / 她的感受 / 挂着的约定 + 情绪分布迷你图 + 情绪芯片过滤。
+ * 胡思乱想 / 她的感受 / 挂着的约定。
  */
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { EMO_ORDER, daysFromDue, pickUserEmotion } from '../../api/client';
 import { MemoryCard } from '../../components/MemoryCard';
-import type { MemoryRecordItem } from '../../api/types';
+import type { ContextPreviewPayload, ContextPreviewUserModelItem, MemoryRecordItem, WebUiPanelContext } from '../../api/types';
 
 type ObserveTab = 'musing' | 'felt' | 'promises';
 
@@ -112,7 +112,7 @@ export function MemoryObserve({ records, loading }: ObserveProps) {
       </div>
 
       {/* 情绪分布小卡（胡思乱想与感受视图下显示） */}
-      {tab !== 'promises' && activeBase.length > 0 && (
+      {(tab === 'musing' || tab === 'felt') && activeBase.length > 0 && (
         <div className="cw-card cw-stack-sm" style={{ padding: '14px 16px' }}>
           <div className="cw-chips">
             {emotionKeys.map((k) => {
@@ -188,5 +188,165 @@ export function MemoryObserve({ records, loading }: ObserveProps) {
         </div>
       )}
     </div>
+  );
+}
+
+const beliefOrder = { balanced: '新旧兼顾', importance: '重要度优先', recent: '最新优先' };
+const itemLabels: Record<string, string> = {
+  identity: '身份', preference: '偏好', boundary: '边界', routine: '习惯', focus: '近况', mood: '心情',
+};
+
+function SectionShare({ value, total, unit }: { value: number; total: number; unit: string }) {
+  const percent = total ? (value / total) * 100 : 0;
+  return (
+    <div style={{ flex: '1 1 140px' }}>
+      <div className="cw-time" style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 4 }}>
+        <span>{value} {unit}</span>
+        <span>{percent.toFixed(1)}%</span>
+      </div>
+      <div className="cw-bar-track" style={{ height: 6 }}>
+        <div className="cw-bar-fill" style={{ width: `${percent}%` }} />
+      </div>
+    </div>
+  );
+}
+
+export function MemoryContextPreview({ ctx }: { ctx: WebUiPanelContext }) {
+  const [preview, setPreview] = useState<ContextPreviewPayload | null>(null);
+  const [revision, setRevision] = useState(0);
+  const [busy, setBusy] = useState(true);
+  const [error, setError] = useState('');
+  const [copyNotice, setCopyNotice] = useState('');
+
+  useEffect(() => {
+    let active = true;
+    setBusy(true);
+    setError('');
+    setCopyNotice('');
+    ctx.invoke<ContextPreviewPayload>('context_preview')
+      .then((data) => {
+        if (active) setPreview(data);
+      })
+      .catch((err) => {
+        if (!active) return;
+        setPreview(null);
+        setError(`预览加载失败：${err instanceof Error ? err.message : String(err)}`);
+      })
+      .finally(() => {
+        if (active) setBusy(false);
+      });
+    return () => { active = false; };
+  }, [ctx, revision]);
+
+  async function updateIgnores(item?: ContextPreviewUserModelItem) {
+    setBusy(true);
+    setError('');
+    try {
+      if (item) {
+        await ctx.invoke('user_model_toggle_ignore', [{ key: item.key, ignored: !item.ignored }]);
+      } else {
+        await ctx.invoke('user_model_reset_ignores', []);
+      }
+      setRevision((v) => v + 1);
+    } catch (err) {
+      setError(`纠偏失败：${err instanceof Error ? err.message : String(err)}`);
+      setBusy(false);
+    }
+  }
+
+  async function copyText() {
+    if (!preview) return;
+    try {
+      await navigator.clipboard.writeText(preview.text);
+      setCopyNotice('已复制全文');
+    } catch {
+      setCopyNotice('无法访问剪贴板，请在下方选中正文手动复制。');
+    }
+  }
+
+  const config = preview?.configSummary;
+  return (
+    <>
+      <section className="cw-card cw-stack-sm" aria-busy={busy}>
+        <div className="cw-card-head" style={{ marginBottom: 0 }}>
+          <h3 className="cw-card-title">上下文体检</h3>
+          <div className="cw-chips">
+            <button type="button" className="cw-btn is-sm" disabled={busy || !preview} onClick={copyText}>
+              复制全文
+            </button>
+            <button type="button" className="cw-btn is-sm is-primary" disabled={busy} onClick={() => setRevision((v) => v + 1)}>
+              {busy ? '正在更新…' : '刷新预览'}
+            </button>
+          </div>
+        </div>
+        {error && <div className="cw-banner is-error" role="alert">{error}</div>}
+        {copyNotice && <div className="cw-time" role="status">{copyNotice}</div>}
+        {preview && config && (
+          <>
+            <div className="cw-chips">
+              <div className="cw-stat-item"><b>{preview.totalChars}</b><span>总字数</span></div>
+              <div className="cw-stat-item"><b>{preview.estTokens}</b><span>估算 token</span></div>
+            </div>
+            <div className="cw-chips cw-time">
+              <span>规则上限 {config.contextRulesMaxChars ? `${config.contextRulesMaxChars} 字` : '不限'}</span>
+              <span>心底默契 {config.selfBeliefsInPrompt} 条（{beliefOrder[config.selfBeliefsOrder]}）</span>
+              <span>最近记忆 {config.recentMemoryInPrompt} 条</span>
+              <span>单条截断 {config.memorySnippetChars} 字</span>
+            </div>
+          </>
+        )}
+      </section>
+
+      {preview && (
+        <>
+          <section className="cw-card cw-stack-sm">
+            <h3 className="cw-card-title">区块长度占比</h3>
+            {preview.sections.map((section) => (
+              <div key={section.key} className="cw-chips" style={{ columnGap: 16 }}>
+                <span style={{ width: '7em', fontSize: 13 }}>{section.label}</span>
+                <SectionShare value={section.chars} total={preview.totalChars} unit="字" />
+                <SectionShare value={section.estTokens} total={preview.estTokens} unit="估算 token" />
+              </div>
+            ))}
+          </section>
+
+          <section className="cw-card cw-stack-sm">
+            <div className="cw-card-head" style={{ marginBottom: 0 }}>
+              <h3 className="cw-card-title">我对他的理解</h3>
+              {preview.ignoredUserModelKeys.length > 0 && (
+                <button type="button" className="cw-btn is-sm" disabled={busy} onClick={() => updateIgnores()}>
+                  恢复全部
+                </button>
+              )}
+            </div>
+            {!config?.userModelInPrompt && <div className="cw-time">当前配置未启用用户模型。</div>}
+            {preview.userModelItems.length === 0 && <div className="cw-time">暂时没有推导条目。</div>}
+            {preview.userModelItems.map((item) => (
+              <div key={item.key} className="cw-card-head" style={{ marginBottom: 0, borderTop: '1px solid var(--cw-border)', paddingTop: 10 }}>
+                <div style={{ flex: '1 1 220px', overflowWrap: 'anywhere' }}>
+                  <div className="cw-chips" style={{ marginBottom: 4 }}>
+                    <span className="cw-pill">{itemLabels[item.key] ?? '推测'}</span>
+                    <span className="cw-time">置信度 {Math.round(item.confidence * 100)}%</span>
+                  </div>
+                  <div style={{ color: item.ignored ? 'var(--cw-ink-3)' : undefined }}>{item.text}</div>
+                </div>
+                <button type="button" className="cw-btn is-sm" disabled={busy} onClick={() => updateIgnores(item)}>
+                  {item.ignored ? '已忽略 · 恢复' : '忽略（不进上下文）'}
+                </button>
+              </div>
+            ))}
+          </section>
+
+          <section className="cw-card cw-stack-sm">
+            <h3 className="cw-card-title">完整上下文</h3>
+            <pre style={{
+              margin: 0, padding: 14, maxHeight: '50vh', overflow: 'auto', whiteSpace: 'pre-wrap',
+              overflowWrap: 'anywhere', font: '13px/1.8 ui-monospace, monospace',
+              background: 'var(--cw-bg-subtle)', borderRadius: 'var(--cw-radius-sm)',
+            }}>{preview.text}</pre>
+          </section>
+        </>
+      )}
+    </>
   );
 }

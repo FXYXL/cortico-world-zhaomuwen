@@ -1,6 +1,6 @@
 /**
  * 记忆库主模块：
- * 集成「全部记忆 / 观察视角 / 时间轴 / 2D 记忆脉络 / 搜索与归并」五个子视图。
+ * 集成全部记忆、观察视角、此刻上下文、时间轴、记忆脉络、搜索与归并和健康体检。
  */
 import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react';
 import { getViewCache, setViewCache } from '../../utils/viewCache';
@@ -8,6 +8,7 @@ import {
   CalendarDays,
   Clock,
   Eye,
+  FileText,
   GitMerge,
   HeartPulse,
   Layers,
@@ -43,10 +44,10 @@ import type {
 import type { ModuleRuntimeProps } from '../../shell/types';
 import { MemoryAtlas } from './MemoryAtlas';
 import { MemoryHealth } from './MemoryHealth';
-import { MemoryObserve } from './MemoryObserve';
+import { MemoryContextPreview, MemoryObserve } from './MemoryObserve';
 import { MemoryTimeline } from './MemoryTimeline';
 
-type MemorySubTab = 'cards' | 'observe' | 'timeline' | 'atlas' | 'search' | 'health';
+type MemorySubTab = 'cards' | 'observe' | 'context' | 'timeline' | 'atlas' | 'search' | 'health';
 
 const RECORD_FILTERS: Array<{ id: string; label: string }> = [
   { id: 'all', label: '全部' },
@@ -68,6 +69,7 @@ export function MemoryView({ ctx, initialSubTab }: ModuleRuntimeProps) {
     if (
       initialSubTab === 'cards'
       || initialSubTab === 'observe'
+      || initialSubTab === 'context'
       || initialSubTab === 'timeline'
       || initialSubTab === 'atlas'
       || initialSubTab === 'search'
@@ -82,6 +84,7 @@ export function MemoryView({ ctx, initialSubTab }: ModuleRuntimeProps) {
     if (
       initialSubTab === 'cards'
       || initialSubTab === 'observe'
+      || initialSubTab === 'context'
       || initialSubTab === 'timeline'
       || initialSubTab === 'atlas'
       || initialSubTab === 'search'
@@ -506,12 +509,13 @@ export function MemoryView({ ctx, initialSubTab }: ModuleRuntimeProps) {
         </button>
       </div>
 
-      {/* 六个清晰子页签 */}
+      {/* 记忆库子页签 */}
       <div className="cw-subtabs" role="tablist">
         {(
           [
             ['cards', '全部记忆', Layers],
             ['observe', '观察视角', Eye],
+            ['context', '此刻上下文', FileText],
             ['timeline', '时间轴', Clock],
             ['atlas', '记忆脉络', Network],
             ['search', '搜索与归并', Search],
@@ -767,12 +771,15 @@ export function MemoryView({ ctx, initialSubTab }: ModuleRuntimeProps) {
         <MemoryObserve records={allBuffer} loading={loadingBuffer} />
       )}
 
-      {/* 子视图 3：时间轴 */}
+      {/* 子视图 3：此刻上下文 */}
+      {subTab === 'context' && <MemoryContextPreview ctx={ctx} />}
+
+      {/* 子视图 4：时间轴 */}
       {subTab === 'timeline' && (
         <MemoryTimeline records={allBuffer} loading={loadingBuffer} />
       )}
 
-      {/* 子视图 4：2D 力导向记忆脉络 */}
+      {/* 子视图 5：2D 力导向记忆脉络 */}
       {subTab === 'atlas' && (
         <MemoryAtlas
           data={atlasData}
@@ -782,7 +789,7 @@ export function MemoryView({ ctx, initialSubTab }: ModuleRuntimeProps) {
         />
       )}
 
-      {/* 子视图 5：全库搜索与合并管理 */}
+      {/* 子视图 6：全库搜索与合并管理 */}
       {subTab === 'search' && (
         <div className="cw-stack">
           <section className="cw-card cw-stack-sm">
@@ -895,7 +902,7 @@ export function MemoryView({ ctx, initialSubTab }: ModuleRuntimeProps) {
         </div>
       )}
 
-      {/* 子视图 6：记忆健康体检 */}
+      {/* 子视图 7：记忆健康体检 */}
       {subTab === 'health' && (
         <div className="cw-stack-sm">
           {manageNotice && <div className="cw-banner">{manageNotice}</div>}

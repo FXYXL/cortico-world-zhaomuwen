@@ -15,12 +15,16 @@ import type {
   BlobInput, OutputTap, ToolDef, ToolOutcome, World, WorldHost, WorldWebUiDecl,
 } from 'cortico/core/types.ts';
 import type { WorldContext } from 'cortico/world.ts';
+import {
+  createSnapshotBackup, exportAssetBundle, importAssetBundle, listSnapshotBackups, restoreSnapshotBackup,
+  type AssetBundleMode, type AssetBundleModule,
+} from './backup.ts';
 import { COMPANION_CONFIG_GROUPS, type CompanionConfig, type SelfBeliefsOrder } from './config.ts';
 import {
   advance, agendaLine, createInitialState, currentItem, generateAgenda, isSleeping, moodLabel,
   upcomingItem, type AgendaItem, type CompanionState, type PendingTrigger,
 } from './state.ts';
-import { buildContextText, buildProactiveText, contextSignature, contextTransientKey } from './context.ts';
+import { buildContextBreakdown, buildContextText, buildProactiveText, contextSignature, contextTransientKey } from './context.ts';
 import { TOOL_SPECS } from './tools.ts';
 import { evaluate, reasonFor } from './proactive.ts';
 import { SnapshotPusher } from './snapshot.ts';
@@ -71,10 +75,13 @@ import {
 } from './room/service.ts';
 import {
   addRoomNote,
+  countUnreadCompanionNotes,
   createRoomSpace,
   deleteRoomNote,
   deleteRoomSpace,
+  markRoomNotesRead,
   readBuiltinPresetSpriteDataUrl,
+  readRoomState,
   reorderRoomSpaces,
   resolveBuiltinPresetSpritePath,
   saveRoomAsset,
@@ -126,6 +133,7 @@ import {
   saveComfyWorkflow,
   saveOnebotToken,
   saveProfileApiKey,
+  setGalleryRecordStarred,
   studioGalleryDir,
   writeImggenSettings,
 } from './studio/imggen-store.ts';
@@ -276,6 +284,10 @@ function trimText(v: unknown, limit = 200): string {
   return typeof v === 'string' ? v.replace(/\s+/g, ' ').trim().slice(0, limit) : '';
 }
 
+function ignoredModelKeys(keys?: string[]): Set<string> {
+  return new Set(Array.isArray(keys) ? keys.map((key) => trimText(key)).filter(Boolean) : []);
+}
+
 /** 免打扰/睡觉窗口结束后再过多久才允许开口。 */
 function nextWindowEnd(now: Date, tz: string, start: string, end: string): Date | null {
   const p = localParts(now, tz);
@@ -375,7 +387,7 @@ export class CompanionWorld implements World {
   private wakeReason = '';
   private pendingReviewIds: string[] = [];
   /** 用户模型渲染缓存：10 分钟或记录数变化时重算。 */
-  private userModelCache: { at: number; records: number; text: string; stableText: string } | null = null;
+  private userModelCache: { at: number; records: number; ignored: string; text: string; stableText: string } | null = null;
 
   constructor(ctx: WorldContext<CompanionConfig>) {
     this.ctx = ctx;
@@ -428,6 +440,7 @@ export class CompanionWorld implements World {
         this.state = {
           ...createInitialState(new Date(), this.tz(), this.cfg()),
           ...raw,
+          ignoredUserModelKeys: [...ignoredModelKeys(raw.ignoredUserModelKeys)],
           agenda: Array.isArray(raw.agenda) ? (raw.agenda as AgendaItem[]) : [],
         };
       }
@@ -637,15 +650,16 @@ export class CompanionWorld implements World {
           title: '生活与记忆',
           description: '查看生活状态、日程、日历、待办、完整记忆、胡思乱想、感受与未完成约定。',
           getMethods: [
-            'dashboard', 'overview', 'constellation', 'search', 'records', 'recent', 'mind', 'merges', 'unmerge', 'memory_health',
+            'dashboard', 'overview', 'context_preview', 'constellation', 'search', 'records', 'recent', 'mind', 'merges', 'unmerge', 'memory_health',
             'life_overview', 'life_preview_weights', 'calendar_month', 'calendar_day', 'calendar_export_month_book', 'todos_list',
             'studio_library_overview', 'studio_library_image', 'studio_chibi_image', 'studio_chibi_ref_image',
             'studio_imggen_overview', 'studio_gallery_image',
             'studio_comfy_probe', 'studio_comfy_queue',
             'room_snapshot', 'room_preset_sprite',
+            'backup_list',
           ],
         },
-        { id: 'settings', title: '配置', description: '按生活场景浏览和搜索配置。' },
+        { id: 'settings', title: '配置', description: '按生活场景浏览和搜索配置。', getMethods: ['backup_list'] },
       ],
       invoke: (panel, method, args) => {
         if (panel === 'settings' && method === 'fields') {
@@ -671,6 +685,11 @@ export class CompanionWorld implements World {
           if (!count) return { saved: 0 };
           this.ctx.persist(patch);
           return { saved: count };
+        }
+        if (panel === 'settings' && [
+          'backup_list', 'backup_create', 'backup_restore', 'asset_bundle_export', 'asset_bundle_import',
+        ].includes(method)) {
+          return this.invokeMemoryPanel('life', method, args);
         }
         return this.invokeMemoryPanel(panel, method, args);
       },
@@ -771,7 +790,7 @@ export class CompanionWorld implements World {
       }
       return readStudioImageDataUrl(this.dataDir, category, id, filename);
     }
-    if (method === 'studio_entry_save') {
+    if (method === 'studio_entry_save' || method === 'studio_library_upsert') {
       const payload = (args[0] && typeof args[0] === 'object' ? args[0] : {}) as Record<string, unknown>;
       const category = payload.category;
       if (!isValidLibraryCategory(category)) throw new Error('请选择有效的素材分类');
@@ -788,6 +807,7 @@ export class CompanionWorld implements World {
         expressions: typeof payload.expressions === 'string' ? payload.expressions : '',
         defaultOutfit: typeof payload.defaultOutfit === 'string' ? payload.defaultOutfit : '',
         outfitByContext: payload.outfitByContext as Record<string, string> | string | undefined,
+        chibiOutfitBindings: payload.chibiOutfitBindings as Record<string, string> | undefined,
         loras: payload.loras as Record<string, { file: string; strength?: number; trigger?: string }> | undefined,
         cover: typeof payload.cover === 'string' ? payload.cover : undefined,
       }, 'replace');
@@ -983,10 +1003,11 @@ export class CompanionWorld implements World {
           light: typeof payload.light === 'string' ? payload.light : undefined,
           style: typeof payload.style === 'string' ? payload.style : undefined,
           size: typeof payload.size === 'string' ? payload.size : undefined,
+          aspectRatio: typeof payload.aspectRatio === 'string' ? payload.aspectRatio : undefined,
           count: typeof payload.count === 'number' ? payload.count : 1,
           extraLoras: parseExtraLoras(payload.extraLoras),
           negative: typeof payload.negative === 'string' ? payload.negative : undefined,
-          seed: typeof payload.seed === 'number' && Number.isFinite(payload.seed) ? payload.seed : undefined,
+          seed: typeof payload.seed === 'number' && Number.isSafeInteger(payload.seed) && payload.seed >= 0 ? payload.seed : undefined,
           sourceFile: typeof payload.sourceFile === 'string' ? payload.sourceFile : undefined,
           initImageDataUrl: typeof payload.initImageDataUrl === 'string' ? payload.initImageDataUrl : undefined,
           denoise: typeof payload.denoise === 'number' && Number.isFinite(payload.denoise) ? payload.denoise : undefined,
@@ -1135,6 +1156,13 @@ export class CompanionWorld implements World {
       });
       return { ...res, gallery: this.compactGalleryForList(readGalleryRecords(this.dataDir)) };
     }
+    if (method === 'studio_gallery_star') {
+      const { id, starred } = (args[0] ?? {}) as Record<string, unknown>;
+      if (typeof id !== 'string' || !id || typeof starred !== 'boolean') throw new Error('请提供照片 ID 和收藏状态');
+      const record = setGalleryRecordStarred(this.dataDir, id, starred);
+      if (!record) throw new Error('找不到这张相册照片');
+      return { ok: true, id, starred, record };
+    }
     if (method === 'studio_gallery_delete') {
       const removed = deleteGalleryRecord(this.dataDir, String(args[0] ?? ''));
       return { removed, gallery: this.compactGalleryForList(readGalleryRecords(this.dataDir)) };
@@ -1221,7 +1249,7 @@ export class CompanionWorld implements World {
       const id = String(args[0] ?? '');
       const pose = args[1];
       if (!isValidChibiPose(pose)) return { ok: false, error: '无效的 Q 版姿态' };
-      return readStudioChibiDataUrl(this.dataDir, id, pose, false);
+      return readStudioChibiDataUrl(this.dataDir, id, pose, false, typeof args[2] === 'string' ? args[2] : undefined);
     }
     if (method === 'studio_chibi_save') {
       const payload = (args[0] && typeof args[0] === 'object' ? args[0] : {}) as Record<string, unknown>;
@@ -1237,15 +1265,15 @@ export class CompanionWorld implements World {
       const res = saveStudioChibiSprite(this.dataDir, id, pose, {
         dataUrl: typeof payload.dataUrl === 'string' ? payload.dataUrl : undefined,
         filePath,
-      });
+      }, typeof payload.outfitId === 'string' ? payload.outfitId : undefined);
       const library = scanStudioLibrary(this.dataDir);
       return { ...res, byCategory: library.byCategory, problems: library.problems };
     }
-    if (method === 'studio_chibi_remove') {
+    if (method === 'studio_chibi_remove' || method === 'studio_chibi_delete') {
       const id = String(args[0] ?? '');
       const pose = args[1];
       if (!isValidChibiPose(pose)) throw new Error('无效的 Q 版姿态');
-      const entry = removeStudioChibiSprite(this.dataDir, id, pose);
+      const entry = removeStudioChibiSprite(this.dataDir, id, pose, typeof args[2] === 'string' ? args[2] : undefined);
       const library = scanStudioLibrary(this.dataDir);
       return { entry, byCategory: library.byCategory, problems: library.problems };
     }
@@ -1357,6 +1385,10 @@ export class CompanionWorld implements World {
       addRoomNote(this.dataDir, { by, text });
       return this.buildCurrentRoomSnapshot(new Date(), viewingRoomId);
     }
+    if (method === 'room_notes_mark_read') {
+      markRoomNotesRead(this.dataDir);
+      return { ok: true, unreadCompanionNotesCount: 0, snapshot: this.buildCurrentRoomSnapshot() };
+    }
     if (method === 'room_delete_note') {
       const id = String(args[0] ?? '');
       const viewingRoomId = typeof args[1] === 'string' && args[1].trim() ? args[1].trim() : undefined;
@@ -1414,6 +1446,71 @@ export class CompanionWorld implements World {
   private async invokeMemoryPanel(panel: string, method: string, args: unknown[]): Promise<unknown> {
     if (panel !== 'memory' && panel !== 'life') throw new Error(`未知面板：${panel}`);
     const list = Array.isArray(args) ? args : [];
+    if (method === 'backup_list') {
+      return { backups: listSnapshotBackups(this.dataDir) };
+    }
+    if (method === 'backup_create') {
+      const backup = createSnapshotBackup(this.dataDir, (list[0] as { label?: string })?.label);
+      return { ok: true, backup, backups: listSnapshotBackups(this.dataDir) };
+    }
+    if (method === 'backup_restore') {
+      const result = restoreSnapshotBackup(this.dataDir, (list[0] as { id: string })?.id);
+      this.load();
+      this.userModelCache = null;
+      return { ...result, backups: listSnapshotBackups(this.dataDir) };
+    }
+    if (method === 'asset_bundle_export') {
+      const bundle = exportAssetBundle(this.dataDir, (list[0] as { modules: AssetBundleModule[] })?.modules);
+      return { ok: true, bundle };
+    }
+    if (method === 'asset_bundle_import') {
+      const input = list[0] as { bundle: unknown; mode?: AssetBundleMode };
+      return importAssetBundle(this.dataDir, input?.bundle, input?.mode);
+    }
+    if (method === 'context_preview') {
+      const input = this.contextInput(true);
+      const { cfg, now, tz } = input;
+      const ignoredSet = ignoredModelKeys(this.state.ignoredUserModelKeys);
+      const model = deriveUserModel({
+        records: this.memoryStore.entries(),
+        events: this.memoryStore.eventTimestamps(30, now.getTime()),
+        now, tz, maxItems: 8,
+      });
+      return {
+        ...buildContextBreakdown(input),
+        lastContextCursor: this.state.lastContextCursor ?? 0,
+        ignoredUserModelKeys: [...ignoredSet],
+        userModelItems: model.items.map(({ key, kind, text, confidence, source }) => ({
+          key, kind, text, confidence, source, ignored: ignoredSet.has(key),
+        })),
+        configSummary: {
+          contextRulesMaxChars: cfg.contextRulesMaxChars,
+          selfBeliefsInPrompt: cfg.selfBeliefsInPrompt,
+          selfBeliefsOrder: cfg.selfBeliefsOrder,
+          recentMemoryInPrompt: cfg.recentMemoryInPrompt,
+          memorySnippetChars: cfg.memorySnippetChars,
+          journalInPrompt: cfg.journalInPrompt,
+          userModelInPrompt: cfg.userModelInPrompt,
+          emotionEchoEnabled: cfg.emotionEchoEnabled,
+        },
+      };
+    }
+    if (method === 'user_model_toggle_ignore' || method === 'user_model_reset_ignores') {
+      const ignoredSet = ignoredModelKeys(this.state.ignoredUserModelKeys);
+      if (method === 'user_model_reset_ignores') {
+        ignoredSet.clear();
+      } else {
+        const payload = (list[0] ?? {}) as Record<string, unknown>;
+        const key = trimText(payload.key);
+        if (!key || typeof payload.ignored !== 'boolean') throw new Error('请提供用户模型条目的键和忽略状态');
+        if (payload.ignored) ignoredSet.add(key);
+        else ignoredSet.delete(key);
+      }
+      this.state.ignoredUserModelKeys = [...ignoredSet];
+      this.userModelCache = null;
+      this.save(true);
+      return { ok: true, ignoredUserModelKeys: [...ignoredSet] };
+    }
     const lifeHandled = await this.life.handlePanelMethod(method, list);
     if (lifeHandled !== undefined) return lifeHandled;
     const studioHandled = await this.handleStudioPanelMethod(method, list);
@@ -1570,6 +1667,7 @@ export class CompanionWorld implements World {
           roomShowInNow: this.cfg().roomShowInNow !== false,
         },
         wardrobeNow: this.cfg().builtinWardrobeEnabled ? readWardrobeState(this.dataDir) : null,
+        roomUnreadNotesCount: this.cfg().builtinRoomEnabled ? countUnreadCompanionNotes(readRoomState(this.dataDir)) : 0,
         roomPreview: this.cfg().builtinRoomEnabled && this.cfg().roomShowInNow !== false
           ? buildRoomNowPreview({
               dataDir: this.dataDir,
@@ -2322,6 +2420,20 @@ export class CompanionWorld implements World {
     return limit > 0 ? readJournal(this.dataDir, limit) : [];
   }
 
+  private contextInput(preview = false) {
+    const memory = this.memoryDigest(preview);
+    return {
+      state: this.state,
+      profile: this.currentProfile(),
+      profileKey: this.profileKey(),
+      journal: this.journalEntries(),
+      cfg: this.cfg(),
+      tz: this.tz(),
+      now: new Date(),
+      memory,
+    };
+  }
+
   private async pushContext(force = false): Promise<void> {
     if (!this.snapshot) return;
     // 2026-11-22 本地补丁：免打扰时段（默认 23:00–08:30）且对方没在说话时，不推上下文。
@@ -2334,17 +2446,8 @@ export class CompanionWorld implements World {
         if (!last || Date.now() - last > 10 * 60_000) return;
       }
     }
-    const memory = this.memoryDigest();
-    const input = {
-      state: this.state,
-      profile: this.currentProfile(),
-      profileKey: this.profileKey(),
-      journal: this.journalEntries(),
-      cfg: this.cfg(),
-      tz: this.tz(),
-      now: new Date(),
-      memory,
-    };
+    const input = this.contextInput();
+    const { memory } = input;
     const sig = contextSignature(input, this.state.lastContextSig);
     const transient = contextTransientKey(input);
     const prevSnapshot = {
@@ -4237,7 +4340,7 @@ public static class IdleCheck {
   }
 
   /** 进上下文的记忆摘要：规则 + 人物/模型 + 心底默契(self) + 今天 + 情绪回声 + 话题联想旧事 + 最近几条。 */
-  private memoryDigest(): {
+  private memoryDigest(preview = false): {
     rules: string[];
     person?: string;
     model?: string;
@@ -4264,7 +4367,8 @@ public static class IdleCheck {
     const rules = this.memoryStore.rules(cfg.memoryNotesInPrompt);
     const person = this.memoryStore.people()[0];
     // 用户模型：有内容时替代 person 摘要（避免两份画像打架），没有就回退。
-    const model = cfg.userModelInPrompt !== false ? this.userModelSummary() : null;
+    const model = cfg.userModelInPrompt !== false ? this.userModelSummary(preview) : null;
+    const hidePerson = model && this.state.ignoredUserModelKeys?.includes('identity');
     // 常驻核心 self 感悟（已锁定始终最优先，其余按配置在经典高分与近期新感悟间选取）
     const selfLimit = Math.max(0, Math.min(6, Math.round(Number(cfg.selfBeliefsInPrompt ?? 2))));
     const selfRecords = selectSelfBeliefs(
@@ -4333,7 +4437,7 @@ public static class IdleCheck {
     return {
       // 规则是硬约束，不截断；单条超过 400 字才做保护性截断。
       rules: rules.map((record) => (record.text.length > 400 ? `${record.text.slice(0, 400)}…` : record.text)),
-      person: !model?.text && person ? `他：${person.text.slice(0, 200)}` : undefined,
+      person: !model?.text && !hidePerson && person ? `他：${person.text.slice(0, 200)}` : undefined,
       model: model?.text || undefined,
       stableModel: model?.stableText || undefined,
       ...(selfRecords.length ? { selfBeliefs: selfRecords.map((r) => r.text.slice(0, snippetMax)) } : {}),
@@ -4351,11 +4455,12 @@ public static class IdleCheck {
   }
 
   /** 「我对他的理解」：10 分钟或记录数变化时重算；推导失败不阻塞上下文。 */
-  private userModelSummary() {
+  private userModelSummary(preview = false) {
     const now = Date.now();
     const count = this.memoryStore.stats().records;
+    const ignored = JSON.stringify(this.state.ignoredUserModelKeys ?? []);
     if (this.userModelCache && now - this.userModelCache.at < 10 * 60_000
-      && this.userModelCache.records === count) {
+      && this.userModelCache.records === count && this.userModelCache.ignored === ignored) {
       return this.userModelCache;
     }
     let text = '';
@@ -4366,6 +4471,7 @@ public static class IdleCheck {
         events: this.memoryStore.eventTimestamps(30, now),
         now: new Date(now),
         tz: this.tz(),
+        ignoredKeys: this.state.ignoredUserModelKeys,
       });
       text = renderUserModel(model);
       stableText = renderUserModel({ ...model, items: model.items.filter(item =>
@@ -4373,8 +4479,9 @@ public static class IdleCheck {
     } catch {
       text = '';
     }
-    this.userModelCache = { at: now, records: count, text, stableText };
-    return this.userModelCache;
+    const summary = { at: now, records: count, ignored, text, stableText };
+    if (!preview) this.userModelCache = summary;
+    return summary;
   }
 
   /** 情绪回声：只看最近 30 分钟最后一条人话，带 60 分钟冷却；正向情绪随刷新搭车，负向情绪才主动触发推送。 */

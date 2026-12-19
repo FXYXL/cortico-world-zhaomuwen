@@ -46,6 +46,7 @@ export interface UserModelInput {
   tz?: string;
   /** 最多几条；默认 6。 */
   maxItems?: number;
+  ignoredKeys?: ReadonlyArray<string>;
 }
 
 const NEGATIVE = new Set(['疲惫', '烦躁', '难过', '焦虑', '孤独']);
@@ -406,9 +407,10 @@ export function deriveUserModel(input: UserModelInput): UserModel {
   const tz = input.tz ?? 'Asia/Shanghai';
   const records = input.records ?? [];
   const person = pickPerson(records);
+  const ignoredSet = input.ignoredKeys?.length ? new Set(input.ignoredKeys) : undefined;
   const items: UserModelItem[] = [];
   const push = (item: UserModelItem | null) => {
-    if (item && !items.some((existing) => existing.key === item.key)) items.push(item);
+    if (item && !ignoredSet?.has(item.key) && !items.some((existing) => existing.key === item.key)) items.push(item);
   };
 
   if (person) {

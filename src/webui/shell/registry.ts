@@ -47,6 +47,7 @@ export const WORKSPACE_MODULES: readonly WorkspaceModule[] = [
     icon: Home,
     layout: 'canvas',
     enabled: (d) => d?.builtins?.room === true,
+    badge: (d) => (d?.roomUnreadNotesCount ? d.roomUnreadNotesCount : null),
     Component: RoomView,
   },
   {

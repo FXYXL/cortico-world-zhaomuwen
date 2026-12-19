@@ -62,7 +62,31 @@ function formatContextRules(rules: string[], maxCharsRaw: unknown): string {
   return `${joined}…`;
 }
 
-export function buildContextText(input: ContextInput): string {
+export interface ContextSectionBreakdown {
+  key: string;
+  label: string;
+  text: string;
+  chars: number;
+  estTokens: number;
+}
+
+export interface ContextBreakdown {
+  text: string;
+  totalChars: number;
+  estTokens: number;
+  sections: ContextSectionBreakdown[];
+}
+
+function estimateTokens(text: string): number {
+  const cjk = text.match(/[\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af]/g)?.length ?? 0;
+  return Math.ceil((cjk * 65 + (text.length - cjk) * 28) / 100);
+}
+
+export function buildContextBreakdown(input: ContextInput): ContextBreakdown {
+  const sections: ContextSectionBreakdown[] = [];
+  const add = (key: string, label: string, text: string) => {
+    if (text) sections.push({ key, label, text, chars: text.length, estTokens: estimateTokens(text) });
+  };
   const { state, profile, tz, now } = input;
   const p = localParts(now, tz);
   const lines: string[] = ['【朝暮温 · 夕拾此刻】'];
@@ -73,31 +97,38 @@ export function buildContextText(input: ContextInput): string {
   if (state.agenda.length) lines.push(`今日：${agendaText(state.agenda, p)}`);
   const rel = profileText(profile, input.profileKey ?? MAIN_KEY);
   if (rel) lines.push(`关系：${rel}`);
+  add('header', '此刻概况', lines.join('\n'));
   if (input.memory) {
     const snippetMax = Math.max(60, Math.min(400, Math.round(Number(input.cfg.memorySnippetChars) || 160)));
+    const snippets = (items: string[]) => items.map((s) => (s.length > snippetMax ? `${s.slice(0, snippetMax)}…` : s)).join('；');
     const rulesText = formatContextRules(input.memory.rules, input.cfg.contextRulesMaxChars);
-    if (rulesText) lines.push(`规则：${rulesText}`);
-    if (input.memory.model) lines.push(input.memory.model);
-    else if (input.memory.person) lines.push(input.memory.person);
+    if (rulesText) add('rules', '规则', `规则：${rulesText}`);
+    if (input.memory.model) add('userModel', '我对他的理解', input.memory.model);
+    else if (input.memory.person) add('userModel', '人物', input.memory.person);
     if (input.memory.selfBeliefs?.length) {
-      lines.push(`心底默契：${input.memory.selfBeliefs.map((s) => (s.length > snippetMax ? `${s.slice(0, snippetMax)}…` : s)).join('；')}`);
+      add('selfBeliefs', '心底默契', `心底默契：${snippets(input.memory.selfBeliefs)}`);
     }
     const today = input.memory.working || input.memory.conversationStats;
-    if (today) lines.push(`今天：${today}`);
-    if (input.memory.echo) lines.push(`情绪回声：${input.memory.echo}`);
+    if (today) add('today', '今天', `今天：${today}`);
+    if (input.memory.echo) add('echo', '情绪回声', `情绪回声：${input.memory.echo}`);
     if (input.memory.recalled?.length) {
-      lines.push(`相关旧事：${input.memory.recalled.map((n) => (n.length > snippetMax ? `${n.slice(0, snippetMax)}…` : n)).join('；')}`);
+      add('recalled', '相关旧事', `相关旧事：${snippets(input.memory.recalled)}`);
     }
-    if (input.memory.followup) lines.push(`待复核话头：${input.memory.followup}`);
+    if (input.memory.followup) add('followup', '待复核话头', `待复核话头：${input.memory.followup}`);
     if (input.memory.recent.length) {
-      lines.push(`最近：${input.memory.recent.map((n) => (n.length > snippetMax ? `${n.slice(0, snippetMax)}…` : n)).join('；')}`);
+      add('recent', '最近记忆', `最近：${snippets(input.memory.recent)}`);
     }
   }
   if (input.journal.length) {
     const maxPreview = Math.max(40, Math.min(800, Math.round(Number(input.cfg.lifeJournalContextChars) || 160)));
-    lines.push(`最近日记：${input.journal.map((entry) => { const short = entry.text.length > maxPreview ? `${entry.text.slice(0, maxPreview)}…` : entry.text; return `${formatLocal(entry.ts, tz)} ${entry.kind}：${short}`; }).join('；')}`);
+    add('journal', '最近日记', `最近日记：${input.journal.map((entry) => { const short = entry.text.length > maxPreview ? `${entry.text.slice(0, maxPreview)}…` : entry.text; return `${formatLocal(entry.ts, tz)} ${entry.kind}：${short}`; }).join('；')}`);
   }
-  return lines.join('\n');
+  const text = sections.map((section) => section.text).join('\n');
+  return { text, totalChars: text.length, estTokens: estimateTokens(text), sections };
+}
+
+export function buildContextText(input: ContextInput): string {
+  return buildContextBreakdown(input).text;
 }
 
 /** 解析上次已推送的精力与心情档位，用于计算迟滞带，避免临界值上下 1-2 分反复横跳重推。 */

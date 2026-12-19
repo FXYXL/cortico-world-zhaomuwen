@@ -33,7 +33,7 @@ const ROOM_STATE_FILE = 'room-state.json';
 const MAX_ROOM_ASSET_BYTES = 10 * 1024 * 1024;
 const VALID_THEMES = new Set<RoomTheme>(['cream', 'starlight', 'sea']);
 const VALID_LAYOUTS = new Set<RoomLayoutPreset>(['bedroom', 'living', 'blank']);
-const VALID_FRAME_MODES = new Set<RoomFrameMode>(['pinned', 'latest', 'daily_shuffle', 'visit_shuffle']);
+const VALID_FRAME_MODES = new Set<RoomFrameMode>(['pinned', 'latest', 'daily_shuffle', 'visit_shuffle', 'starred_shuffle']);
 const VALID_LAMPS = new Set<RoomLampMode>(['auto', 'on', 'off']);
 const VALID_PRESETS = new Set<RoomPresetCharacter>(['cat', 'whale']);
 const VALID_BADGES = new Set<RoomBadgeSource>(['none', 'journal', 'outfit', 'todos', 'weather', 'note']);
@@ -756,6 +756,9 @@ export function normalizeRoomState(raw: unknown): RoomState {
     mainLayoutPreset,
     mainKeywords: r.mainKeywords !== undefined ? sanitizeSpotKeywords(r.mainKeywords) : ['卧室', '主卧', '房间'],
     notes: sanitizeNotes(r.notes),
+    ...(typeof r.lastOwnerNotesReadAt === 'number' && Number.isFinite(r.lastOwnerNotesReadAt) && r.lastOwnerNotesReadAt >= 0
+      ? { lastOwnerNotesReadAt: r.lastOwnerNotesReadAt }
+      : {}),
     objects: sanitizeObjects(r.objects),
     spots,
     ...(extraRooms.length > 0 ? { extraRooms } : {}),
@@ -921,6 +924,18 @@ export function addRoomNote(
     notes: [note, ...prev.notes].slice(0, 24),
   }));
   return { state, note };
+}
+
+export function countUnreadCompanionNotes(state: RoomState): number {
+  const readAt = state.lastOwnerNotesReadAt ?? 0;
+  return state.notes.filter((note) => note.by === 'companion' && note.at > readAt).length;
+}
+
+export function markRoomNotesRead(dataDir: string, at = Date.now()): RoomState {
+  return updateRoomState(dataDir, (state) => ({
+    ...state,
+    lastOwnerNotesReadAt: Math.max(state.lastOwnerNotesReadAt ?? 0, at),
+  }));
 }
 
 export function deleteRoomNote(dataDir: string, id: string): RoomState {

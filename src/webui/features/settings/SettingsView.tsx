@@ -4,6 +4,7 @@
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Archive,
   Blocks,
   Brain,
   FolderOpen,
@@ -21,6 +22,7 @@ import {
 import { toErrorMessage } from '../../api/client';
 import type { SettingFieldItem, ThemeMode, WebUiPanelContext } from '../../api/types';
 import { useTheme } from '../../theme/useTheme';
+import { MigrationSection } from './MigrationSection';
 
 interface SectionDef {
   id: string;
@@ -96,6 +98,7 @@ const SECTIONS: SectionDef[] = [
       'heartbeatMinIdleMinutes', 'heartbeatChancePercent',
     ],
   },
+  { id: 'migration', name: '数据与迁移', icon: Archive, keys: [] },
 ];
 
 const ENUM_LABELS: Record<string, string> = {
@@ -423,6 +426,7 @@ export function SettingsView({ ctx }: SettingsViewProps) {
   };
 
   const ThemeIcon = mode === 'system' ? Monitor : mode === 'dark' ? Moon : Sun;
+  const showMigration = activeSection.id === 'migration' && searchResults === null;
 
   return (
     <div className="cw-root" data-theme={resolved}>
@@ -482,7 +486,9 @@ export function SettingsView({ ctx }: SettingsViewProps) {
           </header>
 
           <div className="cw-settings-body">
-            {loading ? (
+            {showMigration ? (
+              <MigrationSection ctx={ctx} />
+            ) : loading ? (
               <div className="cw-empty">正在读取配置项…</div>
             ) : searchResults !== null ? (
               <div className="cw-stack">
@@ -534,7 +540,7 @@ export function SettingsView({ ctx }: SettingsViewProps) {
             )}
           </div>
 
-          <footer className="cw-settings-foot">
+          {!showMigration && <footer className="cw-settings-foot">
             <span
               role="status"
               style={{
@@ -569,7 +575,7 @@ export function SettingsView({ ctx }: SettingsViewProps) {
                 <Save size={13} /> 保存修改
               </button>
             </div>
-          </footer>
+          </footer>}
         </div>
       </div>
     </div>

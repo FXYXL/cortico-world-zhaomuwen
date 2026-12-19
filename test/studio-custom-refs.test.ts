@@ -166,7 +166,7 @@ test('云端与本地 Qwen 动态用途拼词：姿势参考不与纪律词打�
       maxRefs: 4,
     });
     assert.match(qwenRedraw.prompt, /<image1>: base image to redraw/);
-    assert.match(qwenRedraw.prompt, /<image2>: 人物「小鲸鱼」/);
+    assert.match(qwenRedraw.prompt, /<image2>: character「小鲸鱼」/);
     assert.match(qwenRedraw.prompt, /<image3>: pose reference「窗边托腮坐姿」/);
     assert.match(qwenRedraw.prompt, /strictly match the body pose and posture from <image3>/);
     assert.doesNotMatch(qwenRedraw.prompt, /camera angle/);

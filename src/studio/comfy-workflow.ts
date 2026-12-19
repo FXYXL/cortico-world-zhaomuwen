@@ -120,8 +120,8 @@ export const COMFY_ARCH_PRESETS: Record<ComfyArchKind, ComfyArchPreset> = {
     defaultPositivePrefix: '',
     defaultNegative: '',
     supportsRefImages: true,
-    defaultPromptMode: 'append_desc',
-    defaultPromptGuide: '用清晰具体的中/英文自然语言描写场景、新姿势、表情与构图（多图参考时由系统自动附带参考图映射）。',
+    defaultPromptMode: 'direct',
+    defaultPromptGuide: '用中文或英文自然描写动作、神态、场景与构图。有参考图时无需复述人物外观细节，系统会自动标明各图用途。',
   },
   custom: {
     arch: 'custom',

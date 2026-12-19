@@ -21,7 +21,9 @@ import {
   formatLocalClock,
   normalizeDisplayName,
 } from '../../api/client';
+import type { RoomSnapshot } from '../../api/types';
 import type { ModuleRuntimeProps } from '../../shell/types';
+import { getViewCache } from '../../utils/viewCache';
 import { RoomPropSvg } from '../room/RoomPropCatalog';
 import { RoomSceneSvg } from '../room/RoomSceneSvg';
 
@@ -207,6 +209,8 @@ export function NowView({
       {/* 迷你 2D 小房间实时橱窗（开启内置小房间且勾选「在此刻页展示」时显示） */}
       {d.builtins?.room && d.roomPreview && (() => {
         const rp = d.roomPreview;
+        const roomSnap = getViewCache<RoomSnapshot>('room_snapshot');
+        const unreadNotes = roomSnap?.stats.unreadCompanionNotesCount ?? d.roomUnreadNotesCount ?? 0;
         const isAway = rp.isAway ?? rp.spot === 'away';
         const fallbackPos = MINI_SPOT_POS[rp.spot] ?? { x: 49, y: 76 };
         const pos = !isAway
@@ -325,6 +329,7 @@ export function NowView({
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
                 <h3 className="cw-card-title" style={{ margin: 0 }}>
                   <Home size={14} /> {name}的小房间
+                  {unreadNotes > 0 && <span className="cw-pill tone-warn">新纸条 ×{unreadNotes}</span>}
                 </h3>
                 <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
                   <span className="cw-pill">{rp.weatherText}</span>
@@ -428,6 +433,13 @@ export function NowView({
               onClick={() => navigate('memory', { subTab: 'observe' })}
             >
               胡思乱想与感受
+            </button>
+            <button
+              type="button"
+              className="cw-chip"
+              onClick={() => navigate('memory', { subTab: 'context' })}
+            >
+              此刻上下文
             </button>
             <button
               type="button"

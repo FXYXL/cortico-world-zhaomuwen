@@ -72,6 +72,24 @@ function brief(text: string, max = 280): string {
   return s.length > max ? `${s.slice(0, max)}…` : s;
 }
 
+export function formatComfyExecutionError(rawMsg: string): string {
+  let message = '';
+  try {
+    JSON.parse(rawMsg, (key, value) => {
+      if (key === 'exception_message' && typeof value === 'string' && !message) message = value;
+      return value;
+    });
+  } catch {
+    // 纯文本报错直接使用原文。
+  }
+  const cleaned = (message || rawMsg).replace(/(?:\\[rn]|[\r\n])+/g, ' ').trim();
+  const detail = message ? cleaned : brief(cleaned, 260);
+  if (/HostBuffer\.read_file_slice failed|hostbuf_file_reader_read failed|paging file|out of memory|Allocation on device/i.test(cleaned)) {
+    return detail + '（疑似本机虚拟内存或显存不足：可先点「释放显存」或重启 ComfyUI；若频繁出现，建议扩容 Windows 页面文件或在启动参数加入 --disable-pinned-memory）';
+  }
+  return detail;
+}
+
 function combineSignal(timeoutMs: number, signal?: AbortSignal): AbortSignal {
   const list: AbortSignal[] = [AbortSignal.timeout(timeoutMs)];
   if (signal) list.push(signal);
@@ -97,7 +115,8 @@ async function sleepAbortable(ms: number, signal?: AbortSignal): Promise<void> {
   });
 }
 
-class ComfyConnectionRefused extends Error {}
+class ComfyConnectionError extends Error {}
+class ComfyConnectionRefused extends ComfyConnectionError {}
 
 async function comfyFetchJson(
   url: string,
@@ -106,8 +125,10 @@ async function comfyFetchJson(
   signal?: AbortSignal,
 ): Promise<unknown> {
   let res: Response;
+  let text: string;
   try {
     res = await fetch(url, { ...init, signal: combineSignal(timeoutMs, signal) });
+    text = await res.text();
   } catch (err) {
     const e = err as Error & { cause?: NodeJS.ErrnoException };
     if (e?.cause?.code === 'ECONNREFUSED') {
@@ -115,9 +136,8 @@ async function comfyFetchJson(
     }
     if (e?.name === 'AbortError') throw new Error('已取消本次本地生成');
     if (e?.name === 'TimeoutError') throw new Error(`请求 ComfyUI 超时（${Math.round(timeoutMs / 1000)} 秒）`);
-    throw new Error(`连不上本地 ComfyUI（${url}）：${brief(e?.message ?? String(err), 160)}`);
+    throw new ComfyConnectionError(`连不上本地 ComfyUI（${url}）：${brief(e?.message ?? String(err), 160)}`);
   }
-  const text = await res.text();
   if (!res.ok) {
     throw new Error(`ComfyUI 返回 HTTP ${res.status}：${brief(text, 320)}`);
   }
@@ -424,7 +444,7 @@ export async function ensureComfyReady(base: string, command?: string, signal?: 
       !['127.0.0.1', 'localhost', '::1'].includes(arg.split('=')[1] ?? argv[index + 1])))) {
     throw new Error('请为本机启动命令指定回环地址，并移除跨域开放参数');
   }
-  if (!argv[0] || !existsSync(argv[0])) throw new Error('请先在生图工坊设置中保存有效的 ComfyUI 启动命令');
+  if (!argv[0] || !existsSync(argv[0])) throw new Error('请先在「出图与 QQ」中填写并保存有效的 ComfyUI 启动命令');
   const port = Number(url.port || 80);
   const portArg = argv.findIndex((arg) => arg === '--port' || arg.startsWith('--port='));
   const launchPort = portArg < 0 ? 8188 : Number(argv[portArg].split('=')[1] ?? argv[portArg + 1]);
@@ -672,6 +692,8 @@ export async function generateComfyImages(input: ComfyGenerateInput): Promise<Co
 
   // 5. 轮询 /history/{promptId} 直到完成或失败/取消
   const startedAt = Date.now();
+  const historyUrl = `${base}/history/${encodeURIComponent(promptId)}`;
+  let disconnected = false;
   let outputImages: Array<{ filename: string; subfolder?: string; type?: string }> = [];
 
   const onAbort = () => {
@@ -689,27 +711,32 @@ export async function generateComfyImages(input: ComfyGenerateInput): Promise<Co
       }
 
       onProgress?.(`ComfyUI 推理中（${preset.label}，已耗时 ${elapsedSec} 秒）…`);
-      await sleepAbortable(1200, signal);
+      await sleepAbortable(disconnected ? 1000 : 1200, signal);
 
-      const hist = (await comfyFetchJson(
-        `${base}/history/${encodeURIComponent(promptId)}`,
-        { method: 'GET' },
-        12_000,
-        signal,
-      )) as Record<
+      let hist: Record<
         string,
         {
           status?: { status_str?: string; messages?: unknown };
           outputs?: Record<string, { images?: Array<{ filename: string; subfolder?: string; type?: string }> }>;
         }
       >;
+      try {
+        hist = await comfyFetchJson(historyUrl, { method: 'GET' }, 12_000, signal) as typeof hist;
+        disconnected = false;
+      } catch (err) {
+        if (!(err instanceof ComfyConnectionError)) throw err;
+        if (disconnected) {
+          throw new Error('本地 ComfyUI 在生图过程中断开连接（可能因虚拟内存或显存不足崩溃退出），可点击「启动 ComfyUI」重新拉起后再试；若频繁发生，建议扩容 Windows 页面文件或在启动参数加入 --disable-pinned-memory。');
+        }
+        disconnected = true;
+        continue;
+      }
       const entry = hist?.[promptId];
       if (!entry) continue;
 
       if (entry.status?.status_str === 'error') {
         const rawMsg = JSON.stringify(entry.status.messages ?? {});
-        const m = rawMsg.match(/"exception_message"\s*:\s*"([^"]{1,360})"/);
-        throw new Error(`ComfyUI 执行报错：${m ? m[1] : brief(rawMsg, 260)}`);
+        throw new Error(`ComfyUI 执行报错：${formatComfyExecutionError(rawMsg)}`);
       }
       if (entry.status?.status_str === 'success' || entry.outputs) {
         const imgs = Object.values(entry.outputs ?? {})

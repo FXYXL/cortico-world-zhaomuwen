@@ -341,6 +341,7 @@ export function ImggenProfilesTab({
   comfyWorkflows = [],
   comfyProbe = null,
   comfyProbing = false,
+  comfyStarting = false,
   saving,
   onSaveSettings,
   onSaveKey,
@@ -357,6 +358,7 @@ export function ImggenProfilesTab({
   comfyWorkflows?: StudioComfyWorkflowMeta[];
   comfyProbe?: ComfyProbeResult | null;
   comfyProbing?: boolean;
+  comfyStarting?: boolean;
   saving: boolean;
   onSaveSettings: (next: StudioImggenSettings) => Promise<void>;
   onSaveKey: (profileId: string, apiKey: string) => Promise<void>;
@@ -551,6 +553,7 @@ export function ImggenProfilesTab({
                 profile={selectedProfile}
                 probe={comfyProbe}
                 probing={comfyProbing}
+                starting={comfyStarting}
                 workflows={comfyWorkflows}
                 onPatch={(patch) => patchProfile(selectedProfile.id, patch)}
                 onProbe={onProbeComfy}
@@ -1215,7 +1218,7 @@ export function ImggenDeliveryTab({
                 setDirty(true);
               }}
             />
-            <span className="cw-time">只填写你信任的本机命令。保存后也可在模型档案中手动启动，无需开启跨架构重启。</span>
+            <span className="cw-time">只填写你信任的本机命令。保存后可在「试画工坊」或「模型档案」点击「启动 ComfyUI」，无需开启跨架构重启。</span>
         </label>
       </section>
 

@@ -332,6 +332,10 @@ export interface StudioGalleryRecord {
   keywords: Record<string, string>;
   refCount: number;
   qqNote?: string;
+  starred?: boolean;
+  aspectRatio?: string;
+  stylePresetId?: string;
+  extraLoras?: string[];
   seed?: number;
   arch?: string;
   loras?: string[];

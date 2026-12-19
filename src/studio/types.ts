@@ -72,6 +72,10 @@ export interface StudioLibraryEntry {
   images: string[];
   /** 可选：人物卡绑定的透明底 Q 版房间贴纸（姿态 ID -> chibi/ 下文件名）。 */
   chibiSprites?: Record<string, string>;
+  /** 衣柜服饰 ID 对应的姿态贴纸，按姿态 ID 索引文件名。 */
+  chibiOutfitSprites?: Record<string, Record<string, string>>;
+  /** 人物贴纸姿态对应的衣柜服饰 ID 或名称。 */
+  chibiOutfitBindings?: Record<string, string>;
   /** 可选：人物卡自定义扩展的 Q 版姿态清单（除内置 idle/sit/sleep/wave 之外）。 */
   customChibiPoses?: StudioCustomChibiPose[];
   /** 可选：人物卡常驻的 Q 版三视图 / 基准参考图（存放在 chibi/ref.<ext>，独立于常规立绘）。 */

@@ -16,6 +16,7 @@ import {
   Layers,
   Palette,
   Plus,
+  Power,
   RefreshCw,
   RotateCcw,
   Search,
@@ -23,6 +24,7 @@ import {
   Sliders,
   Sparkles,
   Square,
+  Star,
   Tags,
   Trash2,
   Upload,
@@ -55,6 +57,7 @@ import {
   getThumbCache,
   getViewCache,
   runWithConcurrency,
+  setFullImageCache,
   setThumbCache,
   setViewCache,
 } from '../../utils/viewCache';
@@ -159,7 +162,7 @@ export function ImggenView({ ctx, petDisplayName, initialSubTab }: ModuleRuntime
   const [selectedStyleId, setSelectedStyleId] = useState<string>('');
   const [styleModalOpen, setStyleModalOpen] = useState<boolean>(false);
   const [size, setSize] = useState<string>('');
-  const [count, setCount] = useState<number>(1);
+  const [batchCount, setBatchCount] = useState(1);
   const [sendQqAfterDraw, setSendQqAfterDraw] = useState<boolean>(false);
   const [qqCaption, setQqCaption] = useState<string>('');
   const [localNegative, setLocalNegative] = useState<string>('');
@@ -184,6 +187,7 @@ export function ImggenView({ ctx, petDisplayName, initialSubTab }: ModuleRuntime
   const [galleryCategoryFilter, setGalleryCategoryFilter] = useState<GalleryCategoryFilter>('photo');
   const [galleryProfileFilter, setGalleryProfileFilter] = useState<string>('all');
   const [gallerySearch, setGallerySearch] = useState<string>('');
+  const [starredOnly, setStarredOnly] = useState(false);
   const [galleryPage, setGalleryPage] = useState<number>(1);
   const [galleryPageSize, setGalleryPageSize] = useState<number>(24);
   const [reconcilingGallery, setReconcilingGallery] = useState<boolean>(false);
@@ -198,8 +202,9 @@ export function ImggenView({ ctx, petDisplayName, initialSubTab }: ModuleRuntime
   const [collectSetCover, setCollectSetCover] = useState<boolean>(true);
   const [collecting, setCollecting] = useState<boolean>(false);
 
-  const [comfyProbe, setComfyProbe] = useState<ComfyProbeResult | null>(null);
-  const [comfyProbing, setComfyProbing] = useState<boolean>(false);
+  const [lastProbe, setLastProbe] = useState<{ url?: string; result: ComfyProbeResult } | null>(null);
+  const [comfyAction, setComfyAction] = useState<'probe' | 'start' | 'free' | null>(null);
+  const comfyProbing = comfyAction !== null;
   const [comfyQueue, setComfyQueue] = useState<ComfyQueueSnapshot>({ running: null, queued: [], recent: [] });
 
   const [previewing, setPreviewing] = useState<boolean>(false);
@@ -220,24 +225,35 @@ export function ImggenView({ ctx, petDisplayName, initialSubTab }: ModuleRuntime
     noImage: string[];
   } | null>(null);
 
-  const [drawing, setDrawing] = useState<boolean>(false);
-  const [lastDrawResult, setLastDrawResult] = useState<{
-    message: string;
-    records: StudioGalleryRecord[];
-    composedPrompt: string;
-  } | null>(null);
+  const [drawIndex, setDrawIndex] = useState(0);
+  const drawing = drawIndex > 0;
+  const stopBatch = useRef(false);
+  const [resultIds, setResultIds] = useState<string[]>([]);
+  const drawResults = useMemo(() => {
+    if (!resultIds.length || !data) return [];
+    const records = new Map(data.gallery.map((r) => [r.id, r]));
+    return resultIds.flatMap((id) => records.get(id) ?? []);
+  }, [data, resultIds]);
 
   const [galleryImages, setGalleryImages] = useState<Record<string, string>>({});
   const inflightGalleryRef = useRef<Set<string>>(new Set());
   const [lightbox, setLightbox] = useState<{ url: string; record?: StudioGalleryRecord; loadingFull?: boolean } | null>(null);
   const [sendingQqId, setSendingQqId] = useState<string>('');
 
-  const showToast = (msg: string) => {
+  const showToast = useCallback((msg: string) => {
     setNotice(msg);
     window.setTimeout(() => {
       setNotice((cur) => (cur === msg ? '' : cur));
     }, 3600);
-  };
+  }, []);
+
+  useEffect(() => {
+    if (data) setViewCache('imggen_overview', data);
+  }, [data]);
+
+  useEffect(() => () => {
+    stopBatch.current = true;
+  }, []);
 
   const load = useCallback(async () => {
     if (!getViewCache<StudioImggenOverviewPayload>('imggen_overview')) setLoading(true);
@@ -245,7 +261,6 @@ export function ImggenView({ ctx, petDisplayName, initialSubTab }: ModuleRuntime
     try {
       const res = await ctx.invoke<StudioImggenOverviewPayload>('studio_imggen_overview');
       if (ctx.signal.aborted) return;
-      setViewCache('imggen_overview', res);
       setData(res);
       if (res.comfyQueue) setComfyQueue(res.comfyQueue);
       setProfileId((cur) => cur || res.settings.activeProfileId || res.settings.profiles[0]?.id || '');
@@ -297,7 +312,7 @@ export function ImggenView({ ctx, petDisplayName, initialSubTab }: ModuleRuntime
     (rec: StudioGalleryRecord) => {
       const cachedFull = getFullImageCache(rec.id);
       if (cachedFull) {
-        setLightbox({ url: cachedFull.dataUrl, record: cachedFull.record ?? rec, loadingFull: false });
+        setLightbox({ url: cachedFull.dataUrl, record: { ...cachedFull.record, ...rec, composedPrompt: cachedFull.record?.composedPrompt || rec.composedPrompt }, loadingFull: false });
         return;
       }
       const thumbUrl = galleryImages[rec.id] || getThumbCache(rec.id) || '';
@@ -306,7 +321,7 @@ export function ImggenView({ ctx, petDisplayName, initialSubTab }: ModuleRuntime
         if (ctx.signal.aborted) return;
         if (hit?.dataUrl) {
           setLightbox((cur) => (cur?.record?.id === rec.id
-            ? { url: hit.dataUrl, record: hit.record ?? cur.record, loadingFull: false }
+            ? { url: hit.dataUrl, record: { ...cur.record, composedPrompt: hit.record?.composedPrompt || cur.record.composedPrompt }, loadingFull: false }
             : cur));
         } else {
           setLightbox((cur) => (cur?.record?.id === rec.id ? { ...cur, loadingFull: false } : cur));
@@ -332,26 +347,68 @@ export function ImggenView({ ctx, petDisplayName, initialSubTab }: ModuleRuntime
     [ctx],
   );
 
+  const handleStar = async (rec: StudioGalleryRecord) => {
+    try {
+      const { id, starred, record } = await ctx.invoke<{ id: string; starred: boolean; record: StudioGalleryRecord }>(
+        'studio_gallery_star', [{ id: rec.id, starred: !rec.starred }],
+      );
+      setData((prev) => prev && ({
+        ...prev,
+        gallery: prev.gallery.map((item) => item.id === id ? { ...item, starred } : item),
+      }));
+      const cached = getFullImageCache(id);
+      if (cached) setFullImageCache(id, { ...cached, record });
+      setLightbox((cur) => cur?.record?.id === id ? { ...cur, record } : cur);
+    } catch (err) {
+      setError(toErrorMessage(err));
+    }
+  };
+
+  const renderStar = (rec: StudioGalleryRecord) => (
+    <button
+      type="button"
+      className="cw-btn is-sm"
+      title={rec.starred ? '取消收藏' : '收藏'}
+      aria-label={rec.starred ? '取消收藏' : '收藏'}
+      aria-pressed={Boolean(rec.starred)}
+      style={{
+        position: 'absolute', top: 8, right: 8, padding: 6, borderRadius: '50%',
+        background: 'rgba(15, 18, 28, 0.75)', color: rec.starred ? '#ffcf54' : '#fff',
+      }}
+      onClick={(e) => {
+        e.stopPropagation();
+        void handleStar(rec);
+      }}
+    >
+      <Star size={16} fill={rec.starred ? 'currentColor' : 'none'} />
+    </button>
+  );
+
+  const gallerySource = useMemo(() => {
+    const records = data?.gallery ?? [];
+    return starredOnly ? records.filter((r) => r.starred === true) : records;
+  }, [data, starredOnly]);
+
   const galleryCounts = useMemo(() => {
     const map: Record<GalleryCategoryFilter, number> = {
-      all: data?.gallery.length ?? 0,
+      all: gallerySource.length,
       photo: 0,
       chibi: 0,
       room_object: 0,
       room_bg: 0,
     };
-    for (const r of data?.gallery ?? []) {
+    for (const r of gallerySource) {
       map[normalizeGalleryCategory(r)] += 1;
     }
     return map;
-  }, [data]);
+  }, [gallerySource]);
 
   const galleryProfileKey = (r: StudioGalleryRecord): string => (r.profileId || r.profileName || 'unknown').trim() || 'unknown';
 
   const galleryProfileOptions = useMemo(() => {
     const activeNames = new Map((data?.settings.profiles ?? []).map((p) => [p.id, p.name]));
     const buckets = new Map<string, { id: string; label: string; count: number }>();
-    for (const r of data?.gallery ?? []) {
+    for (const r of gallerySource) {
       if (galleryCategoryFilter !== 'all' && normalizeGalleryCategory(r) !== galleryCategoryFilter) continue;
       const key = galleryProfileKey(r);
       const cur = buckets.get(key);
@@ -363,7 +420,7 @@ export function ImggenView({ ctx, petDisplayName, initialSubTab }: ModuleRuntime
       }
     }
     return [...buckets.values()].sort((a, b) => b.count - a.count || a.label.localeCompare(b.label, 'zh-CN'));
-  }, [data, galleryCategoryFilter]);
+  }, [data, gallerySource, galleryCategoryFilter]);
 
   const effectiveGalleryProfileFilter = useMemo(
     () => (galleryProfileFilter === 'all' || galleryProfileOptions.some((o) => o.id === galleryProfileFilter) ? galleryProfileFilter : 'all'),
@@ -372,14 +429,14 @@ export function ImggenView({ ctx, petDisplayName, initialSubTab }: ModuleRuntime
 
   const filteredGallery = useMemo(() => {
     const q = gallerySearch.trim().toLowerCase();
-    return (data?.gallery ?? []).filter((r) => {
+    return gallerySource.filter((r) => {
       if (galleryCategoryFilter !== 'all' && normalizeGalleryCategory(r) !== galleryCategoryFilter) return false;
       if (effectiveGalleryProfileFilter !== 'all' && galleryProfileKey(r) !== effectiveGalleryProfileFilter) return false;
       if (!q) return true;
       const hay = `${r.filename} ${r.date} ${r.profileName} ${r.model} ${r.prompt} ${r.characters.join(' ')} ${r.outfits.join(' ')} ${r.scene}`.toLowerCase();
       return hay.includes(q);
     });
-  }, [data, galleryCategoryFilter, effectiveGalleryProfileFilter, gallerySearch]);
+  }, [gallerySource, galleryCategoryFilter, effectiveGalleryProfileFilter, gallerySearch]);
 
   const galleryTotalPages = Math.max(1, Math.ceil(filteredGallery.length / galleryPageSize));
   const safeGalleryPage = Math.min(galleryPage, galleryTotalPages);
@@ -443,6 +500,8 @@ export function ImggenView({ ctx, petDisplayName, initialSubTab }: ModuleRuntime
   }, [data, profileId]);
 
   const isLocalProfile = activeProfile?.backend === 'comfyui';
+  const drawComfyUrl = isLocalProfile ? activeProfile.comfyUrl || 'http://127.0.0.1:8188' : undefined;
+  const comfyProbe = tab === 'draw' && drawComfyUrl && lastProbe?.url !== drawComfyUrl ? null : lastProbe?.result ?? null;
 
   const profileSupportsRedraw = useCallback(
     (p: StudioProfile | null | undefined): boolean => {
@@ -505,14 +564,14 @@ export function ImggenView({ ctx, petDisplayName, initialSubTab }: ModuleRuntime
   }, [data?.settings.profiles, profileSupportsRefs]);
 
   const handleProbeComfy = useCallback(
-    async (url?: string, start = false): Promise<ComfyProbeResult | null> => {
-      setComfyProbing(true);
+    async (url?: string, start = false): Promise<ComfyProbeResult> => {
+      setComfyAction(start ? 'start' : 'probe');
+      if (start) setError('');
+      let res: ComfyProbeResult;
       try {
-        const res = await ctx.invoke<ComfyProbeResult>(start ? 'studio_comfy_start' : 'studio_comfy_probe', url ? [url] : []);
-        if (!ctx.signal.aborted) setComfyProbe(res);
-        return res;
+        res = await ctx.invoke<ComfyProbeResult>(start ? 'studio_comfy_start' : 'studio_comfy_probe', url ? [url] : []);
       } catch (err) {
-        const fallback: ComfyProbeResult = {
+        res = {
           online: false,
           url: url || 'http://127.0.0.1:8188',
           checkpoints: [],
@@ -526,23 +585,30 @@ export function ImggenView({ ctx, petDisplayName, initialSubTab }: ModuleRuntime
           schedulers: [],
           error: toErrorMessage(err),
         };
-        if (!ctx.signal.aborted) setComfyProbe(fallback);
-        return fallback;
-      } finally {
-        if (!ctx.signal.aborted) setComfyProbing(false);
       }
+      if (!ctx.signal.aborted) {
+        setLastProbe({ url, result: res });
+        setComfyAction(null);
+        if (start) {
+          if (res.online) showToast('本地 ComfyUI 已在线，显存信息已更新');
+          else setError(`启动 ComfyUI 失败：${res.error || '服务仍未连接，请检查启动日志和端口'}`);
+        }
+      }
+      return res;
     },
-    [ctx],
+    [ctx, showToast],
   );
 
   // 进入模型档案、填词词表且存在本地档案，或选中本地档案试画时自动轻探测一次
   useEffect(() => {
     if (!data || comfyProbe || comfyProbing) return;
-    const localP = data.settings.profiles.find((p) => p.backend === 'comfyui');
-    if (localP && (tab === 'profiles' || tab === 'presets' || isLocalProfile)) {
-      void handleProbeComfy(localP.comfyUrl);
+    if (tab === 'draw' && drawComfyUrl) {
+      void handleProbeComfy(drawComfyUrl);
+    } else if (tab === 'profiles' || tab === 'presets') {
+      const localP = data.settings.profiles.find((p) => p.backend === 'comfyui');
+      if (localP) void handleProbeComfy(localP.comfyUrl);
     }
-  }, [data, tab, isLocalProfile, comfyProbe, comfyProbing, handleProbeComfy]);
+  }, [data, tab, drawComfyUrl, comfyProbe, comfyProbing, handleProbeComfy]);
 
   // 有本地任务在跑/排队，或正在试画本地档案时，每 2 秒轻轮询队列进度
   useEffect(() => {
@@ -574,17 +640,24 @@ export function ImggenView({ ctx, petDisplayName, initialSubTab }: ModuleRuntime
   };
 
   const handleFreeComfy = async (url?: string) => {
+    setError('');
+    setComfyAction('free');
+    let note: string;
     try {
-      const res = await ctx.invoke<{ ok: boolean; note: string }>('studio_comfy_free', [
-        url || activeProfile?.comfyUrl || '',
-      ]);
-      showToast(res.note);
-      return res;
+      const res = await ctx.invoke<{ ok: boolean; note: string }>('studio_comfy_free', [url || '']);
+      if (res.ok) {
+        setComfyAction(null);
+        showToast(res.note);
+        return res;
+      }
+      note = '释放显存失败：ComfyUI 在线，但未能完成释放请求，请检查服务日志';
     } catch (err) {
-      const note = toErrorMessage(err);
-      setError(note);
-      return { ok: false, note };
+      note = `释放显存失败：${toErrorMessage(err)}`;
     }
+    const probe = await handleProbeComfy(url);
+    if (!probe.online) note = '释放显存失败：ComfyUI 当前离线，可点击「启动 ComfyUI」重新拉起';
+    if (!ctx.signal.aborted) setError(note);
+    return { ok: false, note };
   };
 
   const handleImportWorkflow = async (input: { name?: string; jsonText?: string; filePath?: string; comfyUrl?: string }) => {
@@ -650,23 +723,28 @@ export function ImggenView({ ctx, petDisplayName, initialSubTab }: ModuleRuntime
     if (rec.profileId && data?.settings.profiles.some((p) => p.id === rec.profileId)) {
       setProfileId(rec.profileId);
     }
-    if (rec.prompt) setPrompt(rec.prompt);
-    if (rec.width && rec.height) {
-      setSize(`${rec.width}x${rec.height}`);
-    }
-    if (Array.isArray(rec.characters)) setSelectedChars(rec.characters);
-    if (Array.isArray(rec.outfits)) {
-      setSelectedOutfits(rec.outfits);
-      setFreeOutfitMode(rec.outfits.length === 0);
-    }
+    setPrompt(rec.prompt);
+    setSize(rec.aspectRatio || (rec.width && rec.height ? `${rec.width}x${rec.height}` : ''));
+    setSelectedChars(rec.characters ?? []);
+    setSelectedOutfits(rec.outfits ?? []);
+    setFreeOutfitMode(!rec.outfits?.length);
     setSelectedScene(rec.scene || '');
-    if (Array.isArray(rec.props)) setSelectedProps(rec.props);
-    if (rec.stylePreset && data?.settings.stylePresets?.length) {
-      const sp = data.settings.stylePresets.find((s) => s.name === rec.stylePreset || s.id === rec.stylePreset);
-      setSelectedStyleId(sp?.id ?? '');
-    } else {
-      setSelectedStyleId('');
-    }
+    setSelectedProps(rec.props ?? []);
+    setSituation(rec.keywords?.situation ?? '');
+    setExpression(rec.keywords?.expression ?? '');
+    setPose(rec.keywords?.pose ?? '');
+    setShot(rec.keywords?.shot ?? '');
+    setLight(rec.keywords?.light ?? '');
+    const styles = data?.settings.stylePresets ?? [];
+    const styleName = rec.stylePreset || rec.keywords?.style;
+    const style = styles.find((s) => s.id === rec.stylePresetId)
+      ?? styles.find((s) => s.name === styleName || s.id === styleName);
+    setSelectedStyleId(style?.id ?? '');
+    setExtraLorasText(rec.extraLoras?.join(', ') ?? '');
+    setLocalSeed(String(rec.seed ?? ''));
+    setExtraRefs([]);
+    setLocalNegative('');
+    setPreviewPrompt(null);
     setRedrawSourceFile('');
     setRedrawSourcePreview('');
     setRedrawUploadDataUrl('');
@@ -695,9 +773,9 @@ export function ImggenView({ ctx, petDisplayName, initialSubTab }: ModuleRuntime
       light,
       ...(selectedStyleId ? { style: selectedStyleId } : {}),
       size: size.trim() || undefined,
-      count,
+      count: 1,
       ...(isLocalProfile && localNegative.trim() ? { negative: localNegative.trim() } : {}),
-      ...(isLocalProfile && parsedSeed !== undefined && Number.isFinite(parsedSeed) ? { seed: Math.floor(parsedSeed) } : {}),
+      ...(parsedSeed !== undefined ? { seed: parsedSeed } : {}),
       ...(isLocalProfile && extraLorasText.trim() ? { extraLoras: extraLorasText.trim() } : {}),
       ...(activeSupportsRedraw && redrawSourceFile ? { sourceFile: redrawSourceFile, denoise: redrawDenoise } : {}),
       ...(activeSupportsRedraw && redrawUploadDataUrl ? { initImageDataUrl: redrawUploadDataUrl, denoise: redrawDenoise } : {}),
@@ -755,38 +833,44 @@ export function ImggenView({ ctx, petDisplayName, initialSubTab }: ModuleRuntime
       setError('请先填写想画的画面描述');
       return;
     }
-    setDrawing(true);
+    const { seed, ...payload } = buildDrawPayload();
+    if (seed !== undefined && (!Number.isSafeInteger(seed) || seed < 0)) {
+      setError('Seed 需要填写 0 到 9007199254740991 之间的整数');
+      return;
+    }
+    stopBatch.current = false;
+    setResultIds([]);
     setError('');
+    let completed = 0;
     try {
-      const res = await ctx.invoke<{
-        ok: boolean;
-        queued?: boolean;
-        jobId?: string;
-        message: string;
-        records: StudioGalleryRecord[];
-        composedPrompt: string;
-        qqNote: string;
-        previews: Record<string, string>;
-        gallery: StudioGalleryRecord[];
-        comfyQueue?: ComfyQueueSnapshot;
-      }>('studio_imggen_draw', [buildDrawPayload()]);
-      if (res.comfyQueue) setComfyQueue(res.comfyQueue);
-      if (!res.ok) {
-        setError(res.message);
-        return;
+      for (let i = 1; i <= batchCount; i++) {
+        if (stopBatch.current || ctx.signal.aborted) break;
+        setDrawIndex(i);
+        const res = await ctx.invoke<{
+          ok: boolean;
+          message: string;
+          records: StudioGalleryRecord[];
+          previews: Record<string, string>;
+          gallery: StudioGalleryRecord[];
+          comfyQueue?: ComfyQueueSnapshot;
+        }>('studio_imggen_draw', [i === 1 && seed !== undefined ? { ...payload, seed } : payload]);
+        if (ctx.signal.aborted) return;
+        if (res.comfyQueue) setComfyQueue(res.comfyQueue);
+        if (!res.ok || !res.records.length) {
+          setError(`第 ${i} 张生成失败：${res.message}`);
+          if (drawComfyUrl) setLastProbe((prev) => prev?.url === drawComfyUrl ? null : prev);
+          return;
+        }
+        setGalleryImages((prev) => ({ ...prev, ...res.previews }));
+        setData((prev) => prev && { ...prev, gallery: res.gallery });
+        setResultIds((prev) => [...prev, ...res.records.map((r) => r.id)]);
+        completed += res.records.length;
       }
-      setGalleryImages((prev) => ({ ...prev, ...(res.previews ?? {}) }));
-      setData((prev) => (prev ? { ...prev, gallery: res.gallery } : prev));
-      setLastDrawResult({
-        message: res.message,
-        records: res.records,
-        composedPrompt: res.composedPrompt,
-      });
-      showToast(`生图完成！已存入工坊相册（${res.records.length} 张）`);
+      showToast(`${stopBatch.current ? '已停止连抽' : '生图完成'}，已存入工坊相册（${completed} 张）`);
     } catch (err) {
       setError(toErrorMessage(err));
     } finally {
-      setDrawing(false);
+      setDrawIndex(0);
     }
   };
 
@@ -1176,7 +1260,9 @@ export function ImggenView({ ctx, petDisplayName, initialSubTab }: ModuleRuntime
                   <span style={{ color: comfyProbe?.online ? 'var(--cw-sage)' : 'var(--cw-ink-3)' }}>
                     {comfyProbe?.online
                       ? `空闲就绪（${comfyProbe.gpuName || 'GPU'}${comfyProbe.vramTotal ? ` · 可用 ${(Number(comfyProbe.vramFree ?? 0) / 1024 ** 3).toFixed(1)}/${(comfyProbe.vramTotal / 1024 ** 3).toFixed(1)} GB` : ''}）`
-                      : '点击右侧可刷新本地服务状态'}
+                      : comfyAction === 'start' ? '正在等待服务就绪…'
+                      : !drawComfyUrl ? '请选择本地档案查看服务状态'
+                      : comfyProbe ? '离线，可点击「启动 ComfyUI」重新拉起' : '正在探测本地服务…'}
                   </span>
                 )}
                 {comfyQueue.queued.length > 0 && (
@@ -1184,18 +1270,29 @@ export function ImggenView({ ctx, petDisplayName, initialSubTab }: ModuleRuntime
                 )}
               </div>
               <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                {isLocalProfile && (
+                  <button
+                    type="button"
+                    className="cw-btn is-sm"
+                    disabled={comfyProbing}
+                    onClick={() => void handleProbeComfy(drawComfyUrl, true)}
+                  >
+                    <Power size={12} /> {comfyAction === 'start' ? '启动中…' : '启动 ComfyUI'}
+                  </button>
+                )}
                 <button
                   type="button"
                   className="cw-btn is-ghost is-sm"
                   disabled={comfyProbing}
-                  onClick={() => void handleProbeComfy(activeProfile?.comfyUrl)}
+                  onClick={() => void handleProbeComfy(drawComfyUrl)}
                 >
                   <RefreshCw size={12} /> 探测显存
                 </button>
                 <button
                   type="button"
                   className="cw-btn is-ghost is-sm"
-                  onClick={() => void handleFreeComfy(activeProfile?.comfyUrl)}
+                  disabled={comfyProbing}
+                  onClick={() => void handleFreeComfy(drawComfyUrl)}
                 >
                   <Zap size={12} /> 释放显存
                 </button>
@@ -1213,7 +1310,7 @@ export function ImggenView({ ctx, petDisplayName, initialSubTab }: ModuleRuntime
           )}
 
           <section className="cw-card cw-stack-sm" style={{ gap: 12 }}>
-            <div style={{ display: 'grid', gridTemplateColumns: 'minmax(200px, 280px) minmax(140px, 180px) 100px', gap: 10, alignItems: 'end', flexWrap: 'wrap' }}>
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 190px), 1fr))', gap: 10, alignItems: 'end', flexWrap: 'wrap' }}>
               <label className="cw-stack-sm" style={{ gap: 4 }}>
                 <span style={{ fontSize: 12, fontWeight: 600 }}>本次使用档案</span>
                 <select className="cw-input" value={profileId} onChange={(e) => setProfileId(e.target.value)}>
@@ -1235,13 +1332,27 @@ export function ImggenView({ ctx, petDisplayName, initialSubTab }: ModuleRuntime
                 />
               </label>
               <label className="cw-stack-sm" style={{ gap: 4 }}>
-                <span style={{ fontSize: 12, fontWeight: 600 }}>张数</span>
-                <select className="cw-input" value={String(count)} onChange={(e) => setCount(Number(e.target.value) || 1)}>
-                  <option value="1">1 张</option>
-                  <option value="2">2 张</option>
-                  <option value="3">3 张</option>
-                  <option value="4">4 张</option>
-                </select>
+                <span style={{ fontSize: 12, fontWeight: 600 }}>Seed（可选，连抽仅首张使用）</span>
+                <div style={{ display: 'flex', gap: 4, alignItems: 'center' }}>
+                  <input
+                    type="text"
+                    inputMode="numeric"
+                    className="cw-input"
+                    placeholder="留空随机"
+                    value={localSeed}
+                    onChange={(e) => setLocalSeed(e.target.value)}
+                  />
+                  <button
+                    type="button"
+                    className="cw-btn is-ghost is-sm"
+                    title="清空 Seed"
+                    aria-label="清空 Seed"
+                    disabled={!localSeed}
+                    onClick={() => setLocalSeed('')}
+                  >
+                    <X size={13} />
+                  </button>
+                </div>
               </label>
             </div>
 
@@ -1642,7 +1753,7 @@ export function ImggenView({ ctx, petDisplayName, initialSubTab }: ModuleRuntime
                 className="cw-btn is-sm is-ghost"
                 onClick={() => {
                   if (isLocalProfile && !comfyProbe && !comfyProbing) {
-                    void handleProbeComfy(activeProfile?.comfyUrl);
+                    void handleProbeComfy(drawComfyUrl);
                   }
                   setStyleModalOpen(true);
                 }}
@@ -1666,7 +1777,7 @@ export function ImggenView({ ctx, petDisplayName, initialSubTab }: ModuleRuntime
                 <div style={{ fontSize: 12, fontWeight: 600, color: 'var(--cw-ink-2)' }}>
                   本地 ComfyUI 可选参数（角色/服饰 LoRA 会按当前架构自动联动，这里仅做单次微调或重绘）
                 </div>
-                <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1fr) 180px', gap: 10 }}>
+                <div>
                   <label className="cw-stack-sm" style={{ gap: 3, minWidth: 0 }}>
                     <span style={{ fontSize: 11.5, color: 'var(--cw-ink-3)' }}>单次追加负面词（会拼在档案默认负面词后）</span>
                     <input
@@ -1675,16 +1786,6 @@ export function ImggenView({ ctx, petDisplayName, initialSubTab }: ModuleRuntime
                       placeholder="留空则仅用档案默认负面词"
                       value={localNegative}
                       onChange={(e) => setLocalNegative(e.target.value)}
-                    />
-                  </label>
-                  <label className="cw-stack-sm" style={{ gap: 3, minWidth: 0 }}>
-                    <span style={{ fontSize: 11.5, color: 'var(--cw-ink-3)' }}>随机种子 Seed</span>
-                    <input
-                      type="text"
-                      className="cw-input"
-                      placeholder="留空随机"
-                      value={localSeed}
-                      onChange={(e) => setLocalSeed(e.target.value.replace(/[^\d]/g, '').slice(0, 16))}
                     />
                   </label>
                 </div>
@@ -1890,9 +1991,33 @@ export function ImggenView({ ctx, petDisplayName, initialSubTab }: ModuleRuntime
               <button type="button" className="cw-btn is-sm" disabled={previewing || drawing} onClick={() => void handlePreviewPrompt()}>
                 <Eye size={13} /> {previewing ? '拼词中…' : '预览拼词（不花钱）'}
               </button>
+              <label style={{ display: 'inline-flex', alignItems: 'center', gap: 4, fontSize: 12 }}>
+                张数
+                <select
+                  className="cw-input"
+                  style={{ width: 'auto', height: 30, padding: '0 8px' }}
+                  value={batchCount}
+                  disabled={drawing}
+                  onChange={(e) => setBatchCount(Number(e.target.value))}
+                >
+                  {[1, 2, 3, 4].map((n) => <option key={n} value={n}>{n}</option>)}
+                </select>
+              </label>
               <button type="button" className="cw-btn is-primary is-sm" disabled={drawing} onClick={() => void handleDraw()}>
-                <Sparkles size={13} /> {drawing ? (isLocalProfile ? '本地 ComfyUI 生成中…' : '正在云端出图…') : (activeSupportsRedraw && hasRedrawImage ? '开始本地重绘' : '开始生成')}
+                <Sparkles size={13} /> {drawing ? `正在画 ${drawIndex}/${batchCount}…` : (activeSupportsRedraw && hasRedrawImage ? '开始本地重绘' : '开始生成')}
               </button>
+              {drawing && drawIndex < batchCount && (
+                <button
+                  type="button"
+                  className="cw-btn is-sm"
+                  onClick={() => {
+                    stopBatch.current = true;
+                    showToast('画完当前这张后停止');
+                  }}
+                >
+                  <Square size={12} /> 停止剩余
+                </button>
+              )}
             </div>
           </section>
 
@@ -1954,15 +2079,16 @@ export function ImggenView({ ctx, petDisplayName, initialSubTab }: ModuleRuntime
           )}
 
           {/* 最新生成结果展示 */}
-          {lastDrawResult && lastDrawResult.records.length > 0 && (
+          {drawResults.length > 0 && (
             <section className="cw-card cw-stack-sm" style={{ borderColor: 'var(--cw-accent)', gap: 10 }}>
               <b style={{ fontSize: 13.5 }}>本次生成结果</b>
               <div className="cw-studio-grid">
-                {lastDrawResult.records.map((rec) => {
+                {drawResults.map((rec) => {
                   const url = galleryImages[rec.id] || '';
                   return (
                     <article key={rec.id} className="cw-studio-card">
                       <div className="cw-studio-thumb" onClick={() => openLightboxForRecord(rec)}>
+                        {renderStar(rec)}
                         {url ? <img src={url} alt={rec.prompt} /> : <ImageIcon size={28} />}
                       </div>
                       <div className="cw-studio-card-body">
@@ -1975,6 +2101,9 @@ export function ImggenView({ ctx, petDisplayName, initialSubTab }: ModuleRuntime
                             title="将这张成图收进衣柜或场景/道具素材库"
                           >
                             <FolderPlus size={12} /> 收进素材库
+                          </button>
+                          <button type="button" className="cw-btn is-sm" onClick={() => handleStartRedrawFromGallery(rec)}>
+                            <Wand2 size={12} /> 重绘
                           </button>
                           {data.settings.qq.mode !== 'off' && (
                             <button
@@ -2022,6 +2151,17 @@ export function ImggenView({ ctx, petDisplayName, initialSubTab }: ModuleRuntime
               }}
             >
               <div className="cw-chips">
+                <button
+                  type="button"
+                  className={`cw-chip${starredOnly ? ' is-active' : ''}`}
+                  aria-pressed={starredOnly}
+                  onClick={() => {
+                    setStarredOnly((prev) => !prev);
+                    setGalleryPage(1);
+                  }}
+                >
+                  <Star size={13} fill={starredOnly ? 'currentColor' : 'none'} /> 只看收藏
+                </button>
                 {GALLERY_CATEGORY_TABS.map((item) => (
                   <button
                     key={item.id}
@@ -2095,6 +2235,7 @@ export function ImggenView({ ctx, petDisplayName, initialSubTab }: ModuleRuntime
                         onClick={() => openLightboxForRecord(rec)}
                       >
                         {url ? <img src={url} alt={rec.prompt} /> : <ImageIcon size={28} />}
+                        {renderStar(rec)}
                         {cat !== 'photo' && (
                           <span
                             style={{
@@ -2155,7 +2296,7 @@ export function ImggenView({ ctx, petDisplayName, initialSubTab }: ModuleRuntime
                               title="一键复用这张图的档案、提示词、尺寸与画风包回试画工坊再抽一张"
                               onClick={() => handleReuseGalleryParams(rec)}
                             >
-                              <RotateCcw size={11} /> 复用
+                              <RotateCcw size={11} /> 同参复画
                             </button>
                             <button
                               type="button"
@@ -2258,6 +2399,7 @@ export function ImggenView({ ctx, petDisplayName, initialSubTab }: ModuleRuntime
           comfyWorkflows={data.comfyWorkflows ?? []}
           comfyProbe={comfyProbe}
           comfyProbing={comfyProbing}
+          comfyStarting={comfyAction === 'start'}
           saving={saving}
           onSaveSettings={handleSaveSettings}
           onSaveKey={handleSaveKey}
@@ -2344,7 +2486,10 @@ export function ImggenView({ ctx, petDisplayName, initialSubTab }: ModuleRuntime
             }}
             onClick={(e) => e.stopPropagation()}
           >
-            <img src={lightbox.url} alt={lightbox.record?.prompt || '生图预览'} style={{ maxHeight: '72vh' }} />
+            <div style={{ position: 'relative' }}>
+              <img src={lightbox.url} alt={lightbox.record?.prompt || '生图预览'} style={{ maxHeight: '72vh' }} />
+              {lightbox.record && renderStar(lightbox.record)}
+            </div>
             {lightbox.loadingFull && (
               <div style={{ fontSize: 11.5, color: 'rgba(255,255,255,0.85)' }}>正在载入无损原图…</div>
             )}
@@ -2375,7 +2520,7 @@ export function ImggenView({ ctx, petDisplayName, initialSubTab }: ModuleRuntime
                         handleReuseGalleryParams(target);
                       }}
                     >
-                      <RotateCcw size={12} /> 复用参数
+                      <RotateCcw size={12} /> 同参复画
                     </button>
                     <button
                       type="button"

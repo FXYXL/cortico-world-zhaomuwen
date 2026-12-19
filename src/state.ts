@@ -145,6 +145,8 @@ export interface CompanionState {
   lastContextTransient?: string;
   /** 最近一次推送陪伴上下文时的事件游标，用于识别会话存储是否被清空重置。 */
   lastContextCursor?: number;
+  /** 用户手动忽略的用户模型推导项。 */
+  ignoredUserModelKeys?: string[];
 }
 
 interface ActivitySeed {

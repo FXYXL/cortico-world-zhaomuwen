@@ -10,7 +10,7 @@ export type RoomTheme = 'cream' | 'starlight' | 'sea';
 export type RoomLayoutPreset = 'bedroom' | 'living' | 'blank';
 
 /** 墙上相框展示模式：pinned=固定指定照片，latest=最新常规照片，daily_shuffle=每日一换，visit_shuffle=每次推门随机一换。 */
-export type RoomFrameMode = 'pinned' | 'latest' | 'daily_shuffle' | 'visit_shuffle';
+export type RoomFrameMode = 'pinned' | 'latest' | 'daily_shuffle' | 'visit_shuffle' | 'starred_shuffle';
 
 export type RoomTimePhase = 'morning' | 'day' | 'dusk' | 'night';
 
@@ -158,6 +158,7 @@ export interface RoomState {
   mainKeywords?: string[];
   /** 全局共用的家庭留言纸条板（跨所有房间可见，不漏看）。 */
   notes: RoomNote[];
+  lastOwnerNotesReadAt?: number;
   /** 主房间的摆件与内置热点清单。 */
   objects: RoomObject[];
   /** 主房间位置清单（内置 5 个默认位置 + 用户自定义任意位置，支持鼠标拖拽微调站位坐标）。 */
@@ -170,6 +171,13 @@ export interface RoomState {
 /** 融合了时间、天气、日程、衣柜、相册、手记与待办后的实时房间渲染快照。 */
 export interface RoomSnapshot {
   state: RoomState;
+  character: {
+    spritePose: StudioChibiPose;
+    matchedOutfitSticker?: string;
+  };
+  stats: {
+    unreadCompanionNotesCount: number;
+  };
   /** 当前正在查看的房间 ID（默认等于角色当前所在房间）。 */
   viewingRoomId: string;
   /** 当前正在查看的房间完整独立配置（含底图、摆件、点位、暖灯与相框）。 */

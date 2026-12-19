@@ -738,6 +738,16 @@ export function updateGalleryQqNote(dataDir: string, recordId: string, qqNote: s
   writeGalleryRecords(dataDir, next);
 }
 
+export function setGalleryRecordStarred(dataDir: string, id: string, starred: boolean): StudioGalleryRecord | null {
+  const records = readGalleryRecords(dataDir);
+  const index = records.findIndex((record) => record.id === id);
+  if (index < 0) return null;
+  const updated = { ...records[index], starred };
+  records[index] = updated;
+  writeGalleryRecords(dataDir, records);
+  return updated;
+}
+
 export function deleteGalleryRecord(dataDir: string, recordId: string): boolean {
   const records = readGalleryRecords(dataDir);
   const hit = records.find((r) => r.id === recordId);

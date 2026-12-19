@@ -418,8 +418,22 @@ test('三层 LoRA 合并过滤与素材库自动联动拼词', (t) => {
       makeComfyProfile({ id: 'local-qwen', name: '本地 Qwen', comfyArch: 'qwen' }),
     ],
   });
-  const qwenEnvLine = buildImggenEnvLine(dir);
-  assert.doesNotMatch(qwenEnvLine, /非衣柜服装直接自由描写/);
+  const qwenDirectEnvLine = buildImggenEnvLine(dir);
+  assert.match(qwenDirectEnvLine, /非衣柜服装直接自由描写/);
+
+  writeImggenSettings(dir, {
+    activeProfileId: 'local-qwen-append',
+    profiles: [
+      makeComfyProfile({
+        id: 'local-qwen-append',
+        name: '本地 Qwen 自动补述',
+        comfyArch: 'qwen',
+        comfyPromptMode: 'append_desc',
+      }),
+    ],
+  });
+  const qwenAppendEnvLine = buildImggenEnvLine(dir);
+  assert.doesNotMatch(qwenAppendEnvLine, /非衣柜服装直接自由描写/);
 });
 
 test('单卡 FIFO 异步队列顺序执行与取消', async () => {

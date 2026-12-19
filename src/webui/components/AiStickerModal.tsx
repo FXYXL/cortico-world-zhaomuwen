@@ -19,6 +19,7 @@ export interface AiStickerModalProps {
   defaultPrompt: string;
   defaultSize?: string;
   defaultCharacterName?: string;
+  defaultOutfitName?: string;
   /** 可选：人物卡常驻的 Q 版三视图 / 基准参考图 dataUrl（提供时默认优先勾选此项，不混入常规立绘）。 */
   defaultChibiRefDataUrl?: string;
   defaultChibiRefLabel?: string;
@@ -246,6 +247,7 @@ export function AiStickerModal({
   defaultPrompt,
   defaultSize,
   defaultCharacterName,
+  defaultOutfitName,
   defaultChibiRefDataUrl,
   defaultChibiRefLabel,
   galleryCategory,
@@ -261,7 +263,7 @@ export function AiStickerModal({
     Boolean(defaultCharacterName) && !defaultChibiRefDataUrl,
   );
   /** 服饰选择：'none'（默认不带衣柜服装） | 'current'（跟随此刻穿着） | 'pick:<name>'（指定衣柜服饰）。 */
-  const [outfitChoice, setOutfitChoice] = useState<string>('none');
+  const [outfitChoice, setOutfitChoice] = useState(defaultOutfitName ? `pick:${defaultOutfitName}` : 'none');
   const [extraRefGalleryId, setExtraRefGalleryId] = useState<string>('');
   const [galleryPickerOpen, setGalleryPickerOpen] = useState<boolean>(false);
   const [uploadedRefs, setUploadedRefs] = useState<Array<{ name: string; dataUrl: string }>>([]);
@@ -529,7 +531,7 @@ export function AiStickerModal({
                 <span>带入人物常规参考图与 LoRA（{defaultCharacterName}）</span>
               </label>
             )}
-            {(defaultCharacterName || defaultChibiRefDataUrl) && (
+            {(defaultCharacterName || defaultChibiRefDataUrl || defaultOutfitName) && (
               <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
                 <span style={{ color: 'var(--cw-ink-3)' }}>服饰搭配：</span>
                 <select

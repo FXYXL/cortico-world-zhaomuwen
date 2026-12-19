@@ -113,6 +113,7 @@ export interface StudioDrawRequest {
   /** 可选：画风快捷包 ID 或名称（自动匹配当前档案架构的画风 LoRA、激活词与推荐角色权重）。 */
   style?: string;
   size?: string;
+  aspectRatio?: string;
   count?: number;
   /** 本地 ComfyUI 可选参数：额外叠加 LoRA（画风/光影等）、负面词、种子、采样参数覆盖。 */
   extraLoras?: ComfyLoraItem[];
@@ -953,6 +954,15 @@ export async function executeStudioDraw(
   const wardrobe = settings.autoWearFromWardrobe ? readWardrobeState(dataDir) : null;
   const stylePreset = resolveStylePreset(dataDir, settings, req.style, profile.backend === 'comfyui');
   const styleMissing = cleanStr(req.style, 48) && !stylePreset ? [`画风「${cleanStr(req.style, 48)}」`] : [];
+  const explicitSize = cleanStr(req.aspectRatio, 32) || cleanStr(req.size, 32);
+  const galleryParams = (size: string) => ({
+    ...(/^[\d.]+\s*[:：]\s*[\d.]+$/.test(size) ? { aspectRatio: size } : {}),
+    ...(stylePreset ? { stylePreset: stylePreset.name, stylePresetId: stylePreset.id } : {}),
+    ...(req.extraLoras?.length ? {
+      extraLoras: req.extraLoras.map(({ file, strength, trigger }) =>
+        file + (strength !== undefined ? `:${strength}` : '') + (trigger ? `:${trigger}` : '')),
+    } : {}),
+  });
   const count = Math.max(1, Math.min(4, Math.round(Number(req.count ?? 1)) || 1));
   const shouldSendQq = req.sendQq !== undefined
     ? req.sendQq
@@ -1051,7 +1061,6 @@ export async function executeStudioDraw(
 
     const effectiveLocalRefPaths = composed.refs.map((r) => r.path).filter(Boolean);
 
-    const explicitSize = cleanStr(req.size, 32);
     const size = explicitSize
       || (initImage && initImageDims ? fitRedrawSizeFromDims(initImageDims.width, initImageDims.height) : '')
       || profile.size
@@ -1107,7 +1116,7 @@ export async function executeStudioDraw(
             seed: gen.seed,
             arch: gen.arch,
             loras: composed.loras.map((l) => `${l.file} (${l.strength})`),
-            ...(stylePreset ? { stylePreset: stylePreset.name } : {}),
+            ...galleryParams(size),
             ...(initImage ? { denoise: req.denoise ?? 0.55 } : {}),
             source: req.source ?? 'tool',
             category: req.galleryCategory ?? 'photo',
@@ -1310,7 +1319,7 @@ export async function executeStudioDraw(
   if (resolvedCloudExtra.missing.length) composed.missing.push(...resolvedCloudExtra.missing);
 
   const apiKey = resolveProfileApiKey(dataDir, profile.id, profile.apiKeyEnv);
-  const size = cleanStr(req.size, 32) || profile.size || '1024x1024';
+  const size = explicitSize || profile.size || '1024x1024';
   const cloudRefPaths = composed.refs.map((r) => r.path).filter(Boolean);
   const runCloudCore = async () => {
     let generated: Awaited<ReturnType<typeof generateCloudImages>>;
@@ -1348,7 +1357,8 @@ export async function executeStudioDraw(
           props: composed.usedProps,
           keywords: composed.keywords,
           refCount: cloudRefPaths.length,
-          ...(stylePreset ? { stylePreset: stylePreset.name } : {}),
+          ...galleryParams(size),
+          ...(req.seed !== undefined ? { seed: req.seed } : {}),
           source: req.source ?? 'tool',
           category: req.galleryCategory ?? 'photo',
         },

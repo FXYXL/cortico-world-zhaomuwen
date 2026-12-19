@@ -73,6 +73,7 @@ const FRAME_MODE_LABELS: Record<RoomFrameMode, { label: string; tip: string }> =
   latest: { label: '最新照片', tip: '自动展示生图工坊最新拍出的常规照片' },
   daily_shuffle: { label: '每日一换', tip: '每天按日期自动从常规照片与纪念封面中挑一幅，当天稳定不跳闪' },
   visit_shuffle: { label: '推门一换', tip: '每次打开房间或点「换一幅」随机换一张精选照片' },
+  starred_shuffle: { label: '仅轮播收藏精选', tip: '从收藏的常规照片中随机选取，暂无收藏时展示最新常规照片' },
 };
 
 const THEME_LABELS: Record<RoomTheme, string> = {
@@ -125,6 +126,8 @@ export function RoomView({
   const [drawerTab, setDrawerTab] = useState<'none' | 'style' | 'objects' | 'frame' | 'props' | 'spots'>('none');
   const [noteInput, setNoteInput] = useState<string>('');
   const [addingNote, setAddingNote] = useState<boolean>(false);
+  const markingNotesRead = useRef(false);
+  const [newNotesCount, setNewNotesCount] = useState(0);
   const [lightbox, setLightbox] = useState<{ galleryId?: string; url: string; title: string; subtitle?: string } | null>(null);
 
   /** 可视化「装修布局」拖拽模式与实时拖拽临时坐标 */
@@ -189,13 +192,33 @@ export function RoomView({
         viewingRoomIdRef.current = res.viewingRoomId;
         setViewCache('room_snapshot', res);
         setSnap(res);
+        if (res.stats.unreadCompanionNotesCount > 0 && !markingNotesRead.current) {
+          markingNotesRead.current = true;
+          try {
+            const { snapshot } = await ctx.invoke<{ snapshot: RoomSnapshot }>('room_notes_mark_read');
+            if (ctx.signal.aborted) return;
+            // 只同步已读信息，保留当前查看的房间和相框。
+            const markRead = (current: RoomSnapshot) => ({
+              ...current,
+              state: { ...current.state, lastOwnerNotesReadAt: snapshot.state.lastOwnerNotesReadAt },
+              stats: { ...current.stats, unreadCompanionNotesCount: 0 },
+            });
+            const cached = getViewCache<RoomSnapshot>('room_snapshot');
+            if (cached) setViewCache('room_snapshot', markRead(cached));
+            setSnap((current) => current && markRead(current));
+            setNewNotesCount(res.stats.unreadCompanionNotesCount);
+            void refreshDashboard();
+          } finally {
+            markingNotesRead.current = false;
+          }
+        }
       }
     } catch (err) {
       if (!ctx.signal.aborted) setError(toErrorMessage(err));
     } finally {
       if (!ctx.signal.aborted) setLoading(false);
     }
-  }, [ctx]);
+  }, [ctx, refreshDashboard]);
 
   useEffect(() => {
     void load();
@@ -1216,7 +1239,7 @@ export function RoomView({
                   <ImageIcon size={12} /> 按分类浏览全部（{galleryList.length}）
                 </button>
               )}
-              {(snap.frame.mode === 'visit_shuffle' || activeRoom.frameMode === 'visit_shuffle') && (
+              {[snap.frame.mode, activeRoom.frameMode].some((mode) => mode === 'visit_shuffle' || mode === 'starred_shuffle') && (
                 <button
                   type="button"
                   className="cw-btn is-sm"
@@ -1231,7 +1254,7 @@ export function RoomView({
 
           <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
             <span className="cw-time">展示模式：</span>
-            {(['latest', 'daily_shuffle', 'visit_shuffle', 'pinned'] as RoomFrameMode[]).map((m) => {
+            {(['latest', 'daily_shuffle', 'visit_shuffle', 'starred_shuffle', 'pinned'] as RoomFrameMode[]).map((m) => {
               const curMode = activeRoom.frameMode ?? (activeRoom.frameGalleryId ? 'pinned' : 'latest');
               return (
                 <button
@@ -2376,6 +2399,7 @@ export function RoomView({
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
             <b style={{ fontSize: 13.5, display: 'inline-flex', alignItems: 'center', gap: 6 }}>
               <StickyNote size={14} /> 书桌小纸条板
+              {newNotesCount > 0 && <span className="cw-pill tone-warn">刚收到 {newNotesCount} 张新纸条</span>}
             </b>
             <span className="cw-time">共 {snap.state.notes.length} 张</span>
           </div>

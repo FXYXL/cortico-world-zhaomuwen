@@ -59,6 +59,7 @@ export interface StudioRefPlan {
   name: string;
   note: string;
   purpose?: StudioRefPurpose;
+  userDesc?: string;
 }
 
 const EXTRA_REF_PURPOSE_CLOUD_ROLE: Record<StudioRefPurpose, { title: string; rule: string }> = {
@@ -88,31 +89,20 @@ const EXTRA_REF_PURPOSE_CLOUD_ROLE: Record<StudioRefPurpose, { title: string; ru
   },
 };
 
-const EXTRA_REF_PURPOSE_QWEN_ROLE: Record<StudioRefPurpose, { title: string; rule: string }> = {
-  pose: {
-    title: 'pose reference',
-    rule: 'strictly follow this body pose and limb posture, do NOT copy its face or outfit',
-  },
-  outfit: {
-    title: 'outfit reference',
-    rule: 'follow this clothing design and accessories, do NOT copy its face',
-  },
-  composition: {
-    title: 'composition/camera reference',
-    rule: 'follow this framing, shot scale, and camera angle',
-  },
-  style: {
-    title: 'style/lighting reference',
-    rule: 'follow this art style, color palette, and lighting mood',
-  },
-  scene: {
-    title: 'scene reference',
-    rule: 'follow this background environment and setting',
-  },
-  general: {
-    title: 'extra reference',
-    rule: 'reference elements as described in the prompt',
-  },
+const QWEN_REF_TITLE: Record<StudioRefPurpose, string> = {
+  pose: 'pose reference',
+  outfit: 'outfit reference',
+  composition: 'composition reference',
+  style: 'style reference',
+  scene: 'scene reference',
+  general: 'extra reference',
+};
+
+const QWEN_CATEGORY_TITLE: Record<StudioLibraryCategory, string> = {
+  characters: 'character',
+  outfits: 'outfit reference',
+  scenes: 'scene reference',
+  props: 'prop reference',
 };
 
 function formatCloudExtraRefNote(index: number, item: ComposeExtraRef): string {
@@ -124,13 +114,15 @@ function formatCloudExtraRefNote(index: number, item: ComposeExtraRef): string {
   return `图${index}：${meta.title}「${item.label}」——${meta.rule}${noteText ? `；具体要求：${noteText}` : ''}`;
 }
 
-function formatQwenExtraRefNote(index: number, item: ComposeExtraRef): string {
-  const meta = EXTRA_REF_PURPOSE_QWEN_ROLE[item.purpose] ?? EXTRA_REF_PURPOSE_QWEN_ROLE.general;
-  const noteText = item.note?.trim();
-  if (item.purpose === 'general' && noteText) {
-    return `<image${index}>: ${meta.title}「${item.label}」(${noteText})`;
-  }
-  return `<image${index}>: ${meta.title}「${item.label}」(${meta.rule}${noteText ? `; note: ${noteText}` : ''})`;
+function hasCjk(text: string): boolean {
+  return /[\u4e00-\u9fff]/.test(text);
+}
+
+function qwenRefLabel(name: string): string {
+  const label = name.trim().replace(/\.(?:png|jpe?g|webp|avif|gif|bmp)$/i, '');
+  if (!label || /^(?:(?:img|image)[-_][\da-f_-]+|[\da-f]{8,}(?:[-_][\da-f]+)*)$/i.test(label)) return '';
+  if (/^本地上传参考图\s*#\d+$/.test(label)) return '';
+  return `「${label}」`;
 }
 
 /** 根据已编入的附加参考图用途动态构造云端参考图纪律句，避免“姿势参考图”与“不要照搬站姿”互相打架。 */
@@ -187,68 +179,72 @@ function buildCloudDisciplineLine(refs: StudioRefPlan[], redrawDiscipline: boole
 }
 
 /** 构造本地 Qwen-Image 2.1 动态参考图映射句（支持重绘底图偏移与按用途分权，不与姿势/构图参考冲突）。 */
-function buildQwenReferenceMappingLine(refs: StudioRefPlan[], hasInitImage: boolean): string {
-  const hints: string[] = [];
-  if (hasInitImage) {
-    hints.push('<image1>: base image to redraw');
-  }
-  for (const r of refs) hints.push(r.note);
-  const refHints = hints.join('；');
+function buildQwenReferenceMappingLine(refs: StudioRefPlan[], hasInitImage: boolean, userPrompt: string): string {
+  const chinese = hasCjk(userPrompt);
+  const directives: string[] = [];
+  const characterTags: string[] = [];
+  if (hasInitImage) directives.push(chinese ? '基于<image1>重绘修改' : 'redraw <image1> as described');
 
-  const offset = hasInitImage ? 1 : 0;
-  const poseImgs: string[] = [];
-  const outfitImgs: string[] = [];
-  const compImgs: string[] = [];
-  const styleImgs: string[] = [];
-  const sceneImgs: string[] = [];
-  refs.forEach((r, idx) => {
-    const tag = `<image${idx + 1 + offset}>`;
-    if (r.purpose === 'pose') poseImgs.push(tag);
-    else if (r.purpose === 'outfit') outfitImgs.push(tag);
-    else if (r.purpose === 'composition') compImgs.push(tag);
-    else if (r.purpose === 'style') styleImgs.push(tag);
-    else if (r.purpose === 'scene') sceneImgs.push(tag);
+  refs.forEach((ref, index) => {
+    const tag = `<image${index + (hasInitImage ? 2 : 1)}>`;
+    const label = qwenRefLabel(ref.name);
+    const detail = [label, ref.userDesc].filter(Boolean).join('，');
+    const extra = detail ? `（${detail}）` : '';
+    const instruction = detail ? `${detail}，` : '';
+    switch (ref.purpose ?? ref.category) {
+      case 'characters':
+        characterTags.push(tag);
+        directives.push(chinese
+          ? `参考${tag}中人物${label}的脸部、发色与形象特征`
+          : `preserve the character's identity from ${tag}`);
+        break;
+      case 'outfits':
+      case 'outfit': {
+        const ignore = characterTags.length ? `忽略${characterTags.join('、')}原本的衣服，` : '';
+        const ignoreEn = characterTags.length ? 'ignore the original clothing in the character reference, ' : '';
+        directives.push(chinese
+          ? `完全换穿${tag}中的服装与配饰（${instruction}${ignore}不要复制${tag}的脸）`
+          : `wear the outfit and accessories from ${tag} (${ignoreEn}do not copy the face from ${tag})`);
+        break;
+      }
+      case 'pose':
+        directives.push(chinese
+          ? `严格采用${tag}的身体姿势与动作（${instruction}不要复制${tag}的脸和服装）`
+          : `strictly match the body pose and posture from ${tag} without copying its face or outfit`);
+        break;
+      case 'composition':
+        directives.push(chinese ? `沿用${tag}的构图与机位${extra}` : `match the framing and camera angle from ${tag}`);
+        break;
+      case 'style':
+        directives.push(chinese ? `采用${tag}的画风与光影${extra}` : `adopt the art style and lighting from ${tag}`);
+        break;
+      case 'scenes':
+      case 'scene':
+        directives.push(chinese ? `参考${tag}的背景环境${extra}` : `use the background from ${tag}`);
+        break;
+      case 'props':
+        directives.push(chinese ? `参考${tag}中道具${label}的造型与材质` : `match the prop design from ${tag}`);
+        break;
+      default:
+        directives.push(chinese ? `按描述参考${tag}${extra}` : `use ${tag} as described`);
+    }
   });
 
-  const hasSpecific = poseImgs.length > 0
-    || outfitImgs.length > 0
-    || compImgs.length > 0
-    || styleImgs.length > 0
-    || sceneImgs.length > 0;
-
-  if (!hasSpecific && !hasInitImage) {
-    return `Reference mapping (${refHints}): preserve character identity and outfit design from the reference images while composing a brand-new pose, expression, and camera angle as described.`;
-  }
-
-  const directives: string[] = [];
-  if (hasInitImage) {
-    directives.push('redraw based on <image1> following the prompt edits');
-  } else {
-    directives.push('preserve character identity from the character reference');
-  }
-  if (poseImgs.length > 0) {
-    directives.push(`strictly match the body pose and posture from ${poseImgs.join(', ')} (do NOT copy its face or outfit)`);
-  }
-  if (outfitImgs.length > 0) {
-    directives.push(`follow the outfit design from ${outfitImgs.join(', ')} (do NOT copy its face)`);
-  }
-  if (compImgs.length > 0) {
-    directives.push(`match the framing and camera angle from ${compImgs.join(', ')}`);
-  }
-  if (styleImgs.length > 0) {
-    directives.push(`adopt the art style and lighting from ${styleImgs.join(', ')}`);
-  }
-  if (sceneImgs.length > 0) {
-    directives.push(`follow the background setting from ${sceneImgs.join(', ')}`);
+  const hasPose = refs.some((r) => r.purpose === 'pose');
+  const hasComposition = refs.some((r) => r.purpose === 'composition');
+  if (chinese) {
+    if (hasPose) directives.push('表情按上述描述呈现');
+    else if (hasComposition || hasInitImage) directives.push('动作与神态按上述描述呈现');
+    else directives.push('按上述描述重新安排构图、动作与神态');
+    return directives.join('；') + '。';
   }
   if (!hasInitImage) {
-    const freeParts: string[] = [];
-    if (poseImgs.length === 0) freeParts.push('pose');
-    freeParts.push('expression');
-    if (compImgs.length === 0 && poseImgs.length === 0) freeParts.push('camera angle');
-    directives.push(`compose a fresh ${freeParts.join(', ')} as described`);
+    const free = hasPose ? 'expression' : hasComposition ? 'pose and expression' : 'framing, pose and expression';
+    directives.push(`follow the prompt for ${free}`);
   }
-  return `Reference mapping (${refHints}): ${directives.join('; ')}.`;
+  const hints = refs.map((r) => r.note);
+  if (hasInitImage) hints.unshift('<image1>: base image to redraw');
+  return `Reference mapping (${hints.join('; ')}): ${directives.join('; ')}.`;
 }
 
 export interface ComposeDrawInput {
@@ -727,6 +723,8 @@ export function composeLocalDrawPrompt(input: ComposeLocalDrawInput): ComposeLoc
   const cap = allowRefs ? Math.max(0, Math.min(10, Math.round(input.maxRefs || 4))) : 0;
   const hasInitImage = input.hasInitImage === true;
   const imageIndexOffset = hasInitImage ? 1 : 0;
+  const corePrompt = input.prompt.trim();
+  const chinese = hasCjk(corePrompt);
   const refs: StudioRefPlan[] = [];
   const seenLocalRefPaths = new Set<string>();
   if (cap > 0) {
@@ -736,25 +734,29 @@ export function composeLocalDrawPrompt(input: ComposeLocalDrawInput): ComposeLoc
       const fullPath = resolveStudioImagePath(input.dataDir, entry.category, entry.id);
       if (!fullPath) continue;
       seenLocalRefPaths.add(fullPath);
+      const title = chinese ? CATEGORY_NOTE_LABEL[entry.category] : QWEN_CATEGORY_TITLE[entry.category];
       refs.push({
         path: fullPath,
         category: entry.category,
         entryId: entry.id,
         name: entry.name,
-        note: `<image${refs.length + 1 + imageIndexOffset}>: ${CATEGORY_NOTE_LABEL[entry.category]}「${entry.name}」`,
+        note: `<image${refs.length + 1 + imageIndexOffset}>: ${title}${qwenRefLabel(entry.name)}`,
       });
     }
     for (const ex of input.extraRefs ?? []) {
       if (refs.length >= cap) break;
       if (ex.path && seenLocalRefPaths.has(ex.path)) continue;
       if (ex.path) seenLocalRefPaths.add(ex.path);
+      const title = chinese ? EXTRA_REF_PURPOSE_CLOUD_ROLE[ex.purpose].title : QWEN_REF_TITLE[ex.purpose];
+      const userDesc = ex.note?.trim();
       refs.push({
         path: ex.path,
         category: ex.sourceKind,
         entryId: ex.entryId,
         name: ex.label,
         purpose: ex.purpose,
-        note: formatQwenExtraRefNote(refs.length + 1 + imageIndexOffset, ex),
+        userDesc,
+        note: `<image${refs.length + 1 + imageIndexOffset}>: ${title}${qwenRefLabel(ex.label)}${userDesc ? ` (${userDesc})` : ''}`,
       });
     }
   }
@@ -772,12 +774,10 @@ export function composeLocalDrawPrompt(input: ComposeLocalDrawInput): ComposeLoc
     if (triggerText) parts.push(triggerText);
   }
 
-  const corePrompt = input.prompt.trim();
   parts.push(corePrompt);
 
   // 自由直写模式下，若正文已是纯英文（不含中文），仅把中文词表记入相册标签，不硬拼进英文提示词以免中英混杂
-  const hasCjk = (s: string) => /[\u4e00-\u9fff]/.test(s);
-  const skipChinesePresetText = promptMode === 'direct' && Boolean(corePrompt) && !hasCjk(corePrompt);
+  const skipChinesePresetText = promptMode === 'direct' && Boolean(corePrompt) && !chinese;
   const pushKeyword = (key: string, label: string, text: string) => {
     keywords[key] = label;
     if (skipChinesePresetText && hasCjk(text)) return;
@@ -816,14 +816,22 @@ export function composeLocalDrawPrompt(input: ComposeLocalDrawInput): ComposeLoc
   const suffix = String(profile.comfyPositiveSuffix ?? '').trim();
   if (suffix) parts.push(suffix);
 
+  const useRefs = refs.length > 0 && (arch === 'qwen' || profile.comfyUseRefs === true);
   if (promptMode === 'append_desc') {
-    const descParts = allEntries.map((e) => e.desc.trim()).filter(Boolean);
+    const characterRefs = useRefs ? refs.filter((r) => r.category === 'characters') : [];
+    const changeOutfit = outfitEntries.length > 0 || refs.some((r) => r.purpose === 'outfit');
+    const descParts = allEntries
+      .filter((e) => {
+        if (e.category !== 'characters' || characterRefs.length === 0) return true;
+        if (changeOutfit) return false;
+        return !characterRefs.some((r) => r.entryId === e.id);
+      })
+      .map((e) => e.desc.trim())
+      .filter(Boolean);
     if (descParts.length > 0) parts.push(descParts.join(', '));
   }
 
-  if (refs.length > 0 && (arch === 'qwen' || profile.comfyUseRefs === true)) {
-    parts.push(buildQwenReferenceMappingLine(refs, hasInitImage));
-  }
+  const mapping = useRefs ? buildQwenReferenceMappingLine(refs, hasInitImage, corePrompt) : '';
 
   const baseNeg = String(profile.comfyNegative ?? archPreset.defaultNegative).trim();
   const extraNeg = String(input.negative ?? '').trim();
@@ -834,7 +842,7 @@ export function composeLocalDrawPrompt(input: ComposeLocalDrawInput): ComposeLoc
     promptMode,
     promptGuide,
     triggers,
-    prompt: parts.filter(Boolean).join(', '),
+    prompt: [parts.filter(Boolean).join(', '), mapping].filter(Boolean).join('\n'),
     negative,
     loras,
     loraNotes,

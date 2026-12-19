@@ -40,6 +40,12 @@ import type {
 import { AiStickerModal } from '../../components/AiStickerModal';
 import type { ModuleRuntimeProps } from '../../shell/types';
 
+type PendingChibiSet = Record<string, { dataUrl?: string; presetId?: 'cat' | 'whale'; previewUrl: string }>;
+
+function chibiSpritesFor(entry: StudioLibraryEntry | undefined, outfitId: string) {
+  return outfitId ? entry?.chibiOutfitSprites?.[outfitId] : entry?.chibiSprites;
+}
+
 const CHIBI_POSE_META: ReadonlyArray<{ id: StudioChibiPose; label: string; promptHint: string }> = [
   { id: 'idle', label: '站立 / 待机', promptHint: '开心站立，微微歪头露出温柔笑容，姿态自然可爱' },
   { id: 'sit', label: '坐姿 / 专注', promptHint: '乖巧端正坐姿，手里捧着热饮或小书本，神情柔和专注' },
@@ -228,12 +234,12 @@ export function WardrobeView({ ctx, dashboard, petDisplayName, refreshDashboard 
   /** 人物人设卡：2D 房间透明 Q 版贴纸缓存、常驻 Q 版三视图参考、新建暂存与 AI 现画弹窗状态 */
   const [chibiCache, setChibiCache] = useState<Record<string, string>>({});
   const [chibiRefCache, setChibiRefCache] = useState<Record<string, string>>({});
-  const [pendingChibi, setPendingChibi] = useState<
-    Record<string, { dataUrl?: string; presetId?: 'cat' | 'whale'; previewUrl: string } | undefined>
-  >({});
+  const [chibiOutfitId, setChibiOutfitId] = useState('');
+  const [pendingChibi, setPendingChibi] = useState<Record<string, PendingChibiSet>>({});
   const [pendingCustomPoses, setPendingCustomPoses] = useState<StudioCustomChibiPose[]>([]);
   const [pendingChibiRef, setPendingChibiRef] = useState<string>('');
   const [newPoseOpen, setNewPoseOpen] = useState<boolean>(false);
+  const [editingPoseId, setEditingPoseId] = useState('');
   const [newPoseLabel, setNewPoseLabel] = useState<string>('');
   const [newPoseKeywords, setNewPoseKeywords] = useState<string>('');
   const [newPosePrompt, setNewPosePrompt] = useState<string>('');
@@ -245,6 +251,8 @@ export function WardrobeView({ ctx, dashboard, petDisplayName, refreshDashboard 
     entryId: string;
     isNew: boolean;
     characterName: string;
+    outfitId: string;
+    outfitName?: string;
     pose: StudioChibiPose;
     poseLabel: string;
     promptHint: string;
@@ -269,11 +277,11 @@ export function WardrobeView({ ctx, dashboard, petDisplayName, refreshDashboard 
     void load();
   }, [load]);
 
-  const loadChibiForEntry = useCallback(async (entryId: string, poses: StudioChibiPose[]) => {
+  const loadChibiForEntry = useCallback(async (entryId: string, poses: StudioChibiPose[], outfitId: string) => {
     for (const pose of poses) {
-      const key = `${entryId}:${pose}`;
+      const key = `${entryId}:${outfitId}:${pose}`;
       try {
-        const res = await ctx.invoke<{ ok: boolean; dataUrl?: string }>('studio_chibi_image', [entryId, pose]);
+        const res = await ctx.invoke<{ ok: boolean; dataUrl?: string }>('studio_chibi_image', [entryId, pose, outfitId]);
         if (!ctx.signal.aborted && res?.ok && res.dataUrl) {
           setChibiCache((prev) => ({ ...prev, [key]: res.dataUrl! }));
         }
@@ -297,14 +305,14 @@ export function WardrobeView({ ctx, dashboard, petDisplayName, refreshDashboard 
   useEffect(() => {
     if (!editing || editing.isNew || editing.category !== 'characters' || !editing.id || !data) return;
     const entry = data.byCategory.characters.find((e) => e.id === editing.id);
-    const poses = Object.keys(entry?.chibiSprites ?? {}) as StudioChibiPose[];
+    const poses = Object.keys(chibiSpritesFor(entry, chibiOutfitId) ?? {});
     if (poses.length > 0) {
-      void loadChibiForEntry(editing.id, poses);
+      void loadChibiForEntry(editing.id, poses, chibiOutfitId);
     }
     if (entry?.chibiRef && !chibiRefCache[editing.id]) {
       void loadChibiRefForEntry(editing.id);
     }
-  }, [editing, data, loadChibiForEntry, loadChibiRefForEntry, chibiRefCache]);
+  }, [editing?.id, editing?.isNew, editing?.category, data, chibiOutfitId, loadChibiForEntry, loadChibiRefForEntry, chibiRefCache]);
 
   const handleSaveChibiRef = async (entryId: string, dataUrl: string) => {
     setChibiRefBusy(true);
@@ -350,6 +358,7 @@ export function WardrobeView({ ctx, dashboard, petDisplayName, refreshDashboard 
     entryId: string,
     pose: StudioChibiPose,
     payload: { dataUrl?: string; presetId?: 'cat' | 'whale' },
+    outfitId = chibiOutfitId,
   ) => {
     setChibiBusyPose(pose);
     setError('');
@@ -357,12 +366,8 @@ export function WardrobeView({ ctx, dashboard, petDisplayName, refreshDashboard 
       const res = await ctx.invoke<{
         byCategory: Record<StudioLibraryCategory, StudioLibraryEntry[]>;
         problems: string[];
-      }>('studio_chibi_save', [{ id: entryId, pose, ...payload }]);
+      }>('studio_chibi_save', [{ id: entryId, pose, outfitId, ...payload }]);
       setData((prev) => (prev ? { ...prev, byCategory: res.byCategory, problems: res.problems } : prev));
-      const img = await ctx.invoke<{ ok: boolean; dataUrl?: string }>('studio_chibi_image', [entryId, pose]);
-      if (img?.ok && img.dataUrl) {
-        setChibiCache((prev) => ({ ...prev, [`${entryId}:${pose}`]: img.dataUrl! }));
-      }
       setNotice(`已更新 Q 版贴纸（${CHIBI_POSE_META.find((m) => m.id === pose)?.label ?? pose}）`);
     } catch (err) {
       setError(toErrorMessage(err));
@@ -378,11 +383,11 @@ export function WardrobeView({ ctx, dashboard, petDisplayName, refreshDashboard 
       const res = await ctx.invoke<{
         byCategory: Record<StudioLibraryCategory, StudioLibraryEntry[]>;
         problems: string[];
-      }>('studio_chibi_remove', [entryId, pose]);
+      }>('studio_chibi_remove', [entryId, pose, chibiOutfitId]);
       setData((prev) => (prev ? { ...prev, byCategory: res.byCategory, problems: res.problems } : prev));
       setChibiCache((prev) => {
         const next = { ...prev };
-        delete next[`${entryId}:${pose}`];
+        delete next[`${entryId}:${chibiOutfitId}:${pose}`];
         return next;
       });
     } catch (err) {
@@ -537,18 +542,22 @@ export function WardrobeView({ ctx, dashboard, petDisplayName, refreshDashboard 
     }
   };
 
+  const stageChibi = (outfitId: string, sprites: PendingChibiSet) => {
+    setPendingChibi((prev) => ({ ...prev, [outfitId]: { ...prev[outfitId], ...sprites } }));
+  };
+
   const handleStagePendingPreset = async (presetId: 'cat' | 'whale') => {
     setChibiBusyPose('batch');
     setError('');
     try {
-      const next: Partial<Record<StudioChibiPose, { presetId: 'cat' | 'whale'; previewUrl: string }>> = {};
+      const next: PendingChibiSet = {};
       for (const pose of ['idle', 'sit', 'sleep'] as StudioChibiPose[]) {
         const res = await ctx.invoke<{ ok: boolean; dataUrl?: string }>('room_preset_sprite', [presetId, pose]);
         if (res?.ok && res.dataUrl) {
           next[pose] = { presetId, previewUrl: res.dataUrl };
         }
       }
-      setPendingChibi((prev) => ({ ...prev, ...next }));
+      stageChibi(chibiOutfitId, next);
       showToast(`已暂存${presetId === 'cat' ? '猫猫' : '小鲸鱼'} Q 版预设，保存人物卡后生效`);
     } catch (err) {
       setError(toErrorMessage(err));
@@ -557,7 +566,15 @@ export function WardrobeView({ ctx, dashboard, petDisplayName, refreshDashboard 
     }
   };
 
-  const handleAddCustomPose = async () => {
+  const openPoseForm = (pose?: StudioCustomChibiPose) => {
+    setEditingPoseId(pose?.id ?? '');
+    setNewPoseLabel(pose?.label ?? '');
+    setNewPoseKeywords(pose?.keywords?.join('、') ?? '');
+    setNewPosePrompt(pose?.promptHint ?? '');
+    setNewPoseOpen(true);
+  };
+
+  const handleSaveCustomPose = async () => {
     if (!editing || editing.category !== 'characters') return;
     const label = newPoseLabel.trim();
     if (!label) {
@@ -572,11 +589,9 @@ export function WardrobeView({ ctx, dashboard, petDisplayName, refreshDashboard 
     setError('');
 
     if (editing.isNew) {
-      const slug = `pose-${Date.now().toString(36).slice(-5)}`;
-      setPendingCustomPoses((prev) => [...prev, { id: slug, label, promptHint, ...(keywords.length ? { keywords } : {}) }]);
-      setNewPoseLabel('');
-      setNewPoseKeywords('');
-      setNewPosePrompt('');
+      const id = editingPoseId || `pose-${Date.now().toString(36).slice(-5)}`;
+      const pose = { id, label, promptHint, keywords };
+      setPendingCustomPoses((prev) => editingPoseId ? prev.map((p) => p.id === id ? pose : p) : [...prev, pose]);
       setNewPoseOpen(false);
       showToast(`已暂存自定义姿势「${label}」，可先上传或 AI 现画，保存人物卡后生效`);
       return;
@@ -590,16 +605,14 @@ export function WardrobeView({ ctx, dashboard, petDisplayName, refreshDashboard 
         problems: string[];
       }>('studio_chibi_pose_upsert', [{
         id: editing.id,
+        poseId: editingPoseId || undefined,
         label,
         promptHint,
         keywords,
       }]);
       setData((prev) => (prev ? { ...prev, byCategory: res.byCategory, problems: res.problems } : prev));
-      setNewPoseLabel('');
-      setNewPoseKeywords('');
-      setNewPosePrompt('');
       setNewPoseOpen(false);
-      showToast(`已添加自定义姿势「${res.pose.label}」`);
+      showToast(`已${editingPoseId ? '更新' : '添加'}自定义姿势「${res.pose.label}」`);
     } catch (err) {
       setError(toErrorMessage(err));
     } finally {
@@ -609,11 +622,20 @@ export function WardrobeView({ ctx, dashboard, petDisplayName, refreshDashboard 
 
   const handleDeleteCustomPose = async (poseId: string, label: string) => {
     if (!editing) return;
+    const body = `删除「${label}」会同时清除通用及所有穿搭下的该姿势贴纸。确认删除吗？`;
+    const ok = ctx.ui?.confirm
+      ? await ctx.ui.confirm({ title: '删除自定义姿势', body, danger: true })
+      : window.confirm(body);
+    if (!ok) return;
+    if (editingPoseId === poseId) setNewPoseOpen(false);
     if (editing.isNew) {
       setPendingCustomPoses((prev) => prev.filter((p) => p.id !== poseId));
       setPendingChibi((prev) => {
-        const next = { ...prev };
-        delete next[poseId];
+        const next: Record<string, PendingChibiSet> = {};
+        for (const [outfitId, sprites] of Object.entries(prev)) {
+          next[outfitId] = { ...sprites };
+          delete next[outfitId][poseId];
+        }
         return next;
       });
       return;
@@ -628,7 +650,9 @@ export function WardrobeView({ ctx, dashboard, petDisplayName, refreshDashboard 
       setData((prev) => (prev ? { ...prev, byCategory: res.byCategory, problems: res.problems } : prev));
       setChibiCache((prev) => {
         const next = { ...prev };
-        delete next[`${editing.id}:${poseId}`];
+        for (const key of Object.keys(next)) {
+          if (key.startsWith(`${editing.id}:`) && key.endsWith(`:${poseId}`)) delete next[key];
+        }
         return next;
       });
       showToast(`已删除自定义姿势「${label}」`);
@@ -640,6 +664,7 @@ export function WardrobeView({ ctx, dashboard, petDisplayName, refreshDashboard 
   };
 
   const openNew = () => {
+    setChibiOutfitId('');
     setEditing(emptyDraft(activeCat));
     setPendingUploads([]);
     setPendingChibi({});
@@ -653,6 +678,7 @@ export function WardrobeView({ ctx, dashboard, petDisplayName, refreshDashboard 
   };
 
   const openEdit = (entry: StudioLibraryEntry) => {
+    setChibiOutfitId('');
     setEditing(entryToDraft(entry));
     setPendingUploads([]);
     setPendingChibi({});
@@ -760,24 +786,22 @@ export function WardrobeView({ ctx, dashboard, petDisplayName, refreshDashboard 
 
       // 新建人物卡若预选了 Q 版贴纸，保存后自动落盘
       if (latestEntry.category === 'characters' && Object.keys(pendingChibi).length > 0) {
-        for (const [pose, item] of Object.entries(pendingChibi) as Array<[
-          StudioChibiPose,
-          { dataUrl?: string; presetId?: 'cat' | 'whale'; previewUrl: string } | undefined,
-        ]>) {
-          if (!item) continue;
-          const savedChibi = await ctx.invoke<{
-            entry: StudioLibraryEntry;
-            byCategory: Record<StudioLibraryCategory, StudioLibraryEntry[]>;
-            problems: string[];
-          }>('studio_chibi_save', [{
-            id: latestEntry.id,
-            pose,
-            ...(item.presetId ? { presetId: item.presetId } : { dataUrl: item.dataUrl }),
-          }]);
-          latestEntry = savedChibi.entry;
-          latestByCat = savedChibi.byCategory;
-          latestProblems = savedChibi.problems;
-          setChibiCache((prev) => ({ ...prev, [`${latestEntry.id}:${pose}`]: item.previewUrl }));
+        for (const [outfitId, sprites] of Object.entries(pendingChibi)) {
+          for (const [pose, item] of Object.entries(sprites)) {
+            const savedChibi = await ctx.invoke<{
+              entry: StudioLibraryEntry;
+              byCategory: Record<StudioLibraryCategory, StudioLibraryEntry[]>;
+              problems: string[];
+            }>('studio_chibi_save', [{
+              id: latestEntry.id,
+              outfitId,
+              pose,
+              ...(item.presetId ? { presetId: item.presetId } : { dataUrl: item.dataUrl }),
+            }]);
+            latestEntry = savedChibi.entry;
+            latestByCat = savedChibi.byCategory;
+            latestProblems = savedChibi.problems;
+          }
         }
         setPendingChibi({});
       }
@@ -1571,6 +1595,8 @@ export function WardrobeView({ ctx, dashboard, petDisplayName, refreshDashboard 
             const currentEntry = !editing.isNew && editing.id
               ? data?.byCategory.characters.find((e) => e.id === editing.id)
               : undefined;
+            const outfits = data?.byCategory.outfits ?? [];
+            const sprites = chibiSpritesFor(currentEntry, chibiOutfitId);
             const imggenEnabled = dashboard?.builtins?.imggen === true;
             return (
               <div
@@ -1622,6 +1648,24 @@ export function WardrobeView({ ctx, dashboard, petDisplayName, refreshDashboard 
                     </button>
                   </div>
                 </div>
+                <label style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>
+                  <span style={{ fontSize: 12, fontWeight: 600 }}>贴纸穿搭套组</span>
+                  <select
+                    className="cw-select"
+                    style={{ maxWidth: '100%' }}
+                    value={chibiOutfitId}
+                    disabled={saving || Boolean(chibiBusyPose)}
+                    onChange={(e) => setChibiOutfitId(e.target.value)}
+                  >
+                    <option value="">通用默认（所有穿搭兜底）</option>
+                    {outfits.map((o) => {
+                      const set = editing.isNew ? pendingChibi[o.id] : currentEntry?.chibiOutfitSprites?.[o.id];
+                      const count = Object.keys(set ?? {}).length;
+                      return <option key={o.id} value={o.id}>{o.name}{count ? ` (${count})` : ''}</option>;
+                    })}
+                  </select>
+                  {chibiOutfitId && <span className="cw-time">未配置的姿势会自动回退到通用默认贴纸</span>}
+                </label>
                 {!imggenEnabled && (
                   <div className="cw-time">
                     提示：如需使用「AI 现画」直接生成贴纸，请先在「配置 → 内置能力」开启「内置生图工坊」（本地上传与套用预设不受影响）。
@@ -1751,13 +1795,13 @@ export function WardrobeView({ ctx, dashboard, petDisplayName, refreshDashboard 
                     <>
                       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(150px, 1fr))', gap: 8 }}>
                         {allPoseCards.map((meta) => {
-                          const staged = editing.isNew ? pendingChibi[meta.id] : undefined;
+                          const staged = editing.isNew ? pendingChibi[chibiOutfitId]?.[meta.id] : undefined;
                           const hasSprite = editing.isNew
                             ? Boolean(staged)
-                            : Boolean(currentEntry?.chibiSprites?.[meta.id]);
+                            : Boolean(sprites?.[meta.id]);
                           const thumb = editing.isNew
                             ? (staged?.previewUrl || '')
-                            : (chibiCache[`${editing.id}:${meta.id}`] || '');
+                            : (hasSprite && chibiCache[`${editing.id}:${chibiOutfitId}:${meta.id}`] || '');
                           const busy = chibiBusyPose === meta.id || chibiBusyPose === 'batch';
                           return (
                             <div
@@ -1778,15 +1822,26 @@ export function WardrobeView({ ctx, dashboard, petDisplayName, refreshDashboard 
                                   {!meta.builtin && <span className="cw-time" style={{ marginLeft: 4 }}>自定义</span>}
                                 </span>
                                 {!meta.builtin && (
-                                  <button
-                                    type="button"
-                                    className="cw-link-btn"
-                                    title="删除此自定义姿势（含贴纸）"
-                                    disabled={busy}
-                                    onClick={() => void handleDeleteCustomPose(meta.id, meta.label)}
-                                  >
-                                    <X size={12} />
-                                  </button>
+                                  <div style={{ display: 'flex', gap: 6 }}>
+                                    <button
+                                      type="button"
+                                      className="cw-link-btn"
+                                      title="编辑自定义姿势"
+                                      disabled={busy || addingPose || saving}
+                                      onClick={() => openPoseForm(customList.find((p) => p.id === meta.id))}
+                                    >
+                                      <Pencil size={13} />
+                                    </button>
+                                    <button
+                                      type="button"
+                                      className="cw-link-btn"
+                                      title="删除此自定义姿势及所有套组中的对应贴纸"
+                                      disabled={busy || addingPose || saving}
+                                      onClick={() => void handleDeleteCustomPose(meta.id, meta.label)}
+                                    >
+                                      <X size={12} />
+                                    </button>
+                                  </div>
                                 )}
                               </div>
                               {!meta.builtin && meta.keywords && meta.keywords.length > 0 && (
@@ -1834,7 +1889,7 @@ export function WardrobeView({ ctx, dashboard, petDisplayName, refreshDashboard 
                                         if (typeof reader.result === 'string') {
                                           const url = reader.result;
                                           if (editing.isNew) {
-                                            setPendingChibi((prev) => ({ ...prev, [meta.id]: { dataUrl: url, previewUrl: url } }));
+                                            stageChibi(chibiOutfitId, { [meta.id]: { dataUrl: url, previewUrl: url } });
                                           } else {
                                             void handleSaveChibi(editing.id, meta.id, { dataUrl: url });
                                           }
@@ -1854,6 +1909,8 @@ export function WardrobeView({ ctx, dashboard, petDisplayName, refreshDashboard 
                                     entryId: editing.id,
                                     isNew: editing.isNew,
                                     characterName: editing.name || currentEntry?.name || '',
+                                    outfitId: chibiOutfitId,
+                                    outfitName: outfits.find((o) => o.id === chibiOutfitId)?.name,
                                     pose: meta.id,
                                     poseLabel: meta.label,
                                     promptHint: meta.promptHint,
@@ -1870,9 +1927,9 @@ export function WardrobeView({ ctx, dashboard, petDisplayName, refreshDashboard 
                                     onClick={() => {
                                       if (editing.isNew) {
                                         setPendingChibi((prev) => {
-                                          const next = { ...prev };
+                                          const next = { ...prev[chibiOutfitId] };
                                           delete next[meta.id];
-                                          return next;
+                                          return { ...prev, [chibiOutfitId]: next };
                                         });
                                       } else {
                                         void handleRemoveChibi(editing.id, meta.id);
@@ -1883,6 +1940,9 @@ export function WardrobeView({ ctx, dashboard, petDisplayName, refreshDashboard 
                                   </button>
                                 )}
                               </div>
+                              {!chibiOutfitId && hasSprite && currentEntry?.chibiOutfitBindings?.[meta.id] && (
+                                <span className="cw-time">旧穿搭绑定：{currentEntry.chibiOutfitBindings[meta.id]}</span>
+                              )}
                             </div>
                           );
                         })}
@@ -1895,7 +1955,7 @@ export function WardrobeView({ ctx, dashboard, petDisplayName, refreshDashboard 
                             <button
                               type="button"
                               className="cw-btn is-ghost is-sm"
-                              onClick={() => setNewPoseOpen(true)}
+                              onClick={() => openPoseForm()}
                             >
                               <Plus size={12} /> 新增自定义 Q 版姿势（如打游戏、泡咖啡、看书，支持联动日程）
                             </button>
@@ -1911,6 +1971,7 @@ export function WardrobeView({ ctx, dashboard, petDisplayName, refreshDashboard 
                               background: 'var(--cw-surface)',
                             }}
                           >
+                            {editingPoseId && <span className="cw-time">编辑自定义姿势 · 所有套组共享，已配贴纸会保留</span>}
                             <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(160px, 1fr))', gap: 8 }}>
                               <label className="cw-field">
                                 <span>姿势名称（必填）</span>
@@ -1918,6 +1979,8 @@ export function WardrobeView({ ctx, dashboard, petDisplayName, refreshDashboard 
                                   type="text"
                                   className="cw-input"
                                   placeholder="如：打游戏 / 喝奶茶 / 看书"
+                                  autoFocus
+                                  maxLength={24}
                                   value={newPoseLabel}
                                   onChange={(e) => setNewPoseLabel(e.target.value)}
                                 />
@@ -1939,6 +2002,7 @@ export function WardrobeView({ ctx, dashboard, petDisplayName, refreshDashboard 
                                 type="text"
                                 className="cw-input"
                                 placeholder="留空自动按名称生成，例如：双手握着掌机专注微笑"
+                                maxLength={160}
                                 value={newPosePrompt}
                                 onChange={(e) => setNewPosePrompt(e.target.value)}
                               />
@@ -1954,10 +2018,11 @@ export function WardrobeView({ ctx, dashboard, petDisplayName, refreshDashboard 
                               <button
                                 type="button"
                                 className="cw-btn is-primary is-sm"
-                                disabled={addingPose || !newPoseLabel.trim()}
-                                onClick={() => void handleAddCustomPose()}
+                                disabled={addingPose || saving || !newPoseLabel.trim()}
+                                onClick={() => void handleSaveCustomPose()}
                               >
-                                <Plus size={12} /> {addingPose ? '添加中…' : '添加姿势'}
+                                {editingPoseId ? <Save size={12} /> : <Plus size={12} />}
+                                {addingPose ? '保存中…' : editingPoseId ? '保存修改' : '添加姿势'}
                               </button>
                             </div>
                           </div>
@@ -2230,7 +2295,8 @@ export function WardrobeView({ ctx, dashboard, petDisplayName, refreshDashboard 
               && (data?.wardrobe.activeCharacterId
                 ? data.wardrobe.activeCharacterId === entry.id
                 : charList.length === 1);
-            const chibiCount = Object.keys(entry.chibiSprites ?? {}).length;
+            const chibiCount = Object.keys(entry.chibiSprites ?? {}).length
+              + Object.values(entry.chibiOutfitSprites ?? {}).reduce((n, set) => n + Object.keys(set).length, 0);
             return (
               <article key={`${entry.category}:${entry.id}`} className={`cw-studio-card${isWearing || isPrimaryChar ? ' is-wearing' : ''}`}>
                 <div
@@ -2341,6 +2407,7 @@ export function WardrobeView({ ctx, dashboard, petDisplayName, refreshDashboard 
           mode="sticker"
           galleryCategory="chibi"
           defaultCharacterName={aiChibiModal.isNew ? undefined : aiChibiModal.characterName}
+          defaultOutfitName={aiChibiModal.outfitName}
           defaultChibiRefDataUrl={
             aiChibiModal.isNew
               ? (pendingChibiRef || undefined)
@@ -2355,13 +2422,12 @@ export function WardrobeView({ ctx, dashboard, petDisplayName, refreshDashboard 
           onCancel={() => setAiChibiModal(null)}
           onConfirm={async (dataUrl) => {
             if (aiChibiModal.isNew) {
-              setPendingChibi((prev) => ({
-                ...prev,
+              stageChibi(aiChibiModal.outfitId, {
                 [aiChibiModal.pose]: { dataUrl, previewUrl: dataUrl },
-              }));
+              });
               showToast(`已暂存 AI 生成的「${aiChibiModal.poseLabel}」贴纸，点击保存人物卡生效`);
             } else {
-              await handleSaveChibi(aiChibiModal.entryId, aiChibiModal.pose, { dataUrl });
+              await handleSaveChibi(aiChibiModal.entryId, aiChibiModal.pose, { dataUrl }, aiChibiModal.outfitId);
             }
             setAiChibiModal(null);
           }}

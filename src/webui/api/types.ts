@@ -2,6 +2,10 @@
  * 朝暮温-夕拾温 WebUI 前后端共享类型与宿主上下文契约。
  */
 
+export type {
+  AssetBundleModule, AssetBundleMode, AssetBundlePayload, AssetBundleImportResult, BackupSnapshotInfo,
+} from '../../backup-types';
+
 export interface Disposable {
   dispose(): void;
 }
@@ -265,6 +269,43 @@ export interface UserModelItem {
   scope?: string;
 }
 
+export interface ContextPreviewSection {
+  key: string;
+  label: string;
+  text: string;
+  chars: number;
+  estTokens: number;
+}
+
+export interface ContextPreviewUserModelItem {
+  key: string;
+  kind: 'fact' | 'pattern' | 'hypothesis';
+  text: string;
+  confidence: number;
+  source: 'stated' | 'deduced' | 'induced';
+  ignored: boolean;
+}
+
+export interface ContextPreviewPayload {
+  text: string;
+  totalChars: number;
+  estTokens: number;
+  sections: ContextPreviewSection[];
+  lastContextCursor: number;
+  ignoredUserModelKeys: string[];
+  userModelItems: ContextPreviewUserModelItem[];
+  configSummary: {
+    contextRulesMaxChars: number;
+    selfBeliefsInPrompt: number;
+    selfBeliefsOrder: 'balanced' | 'importance' | 'recent';
+    recentMemoryInPrompt: number;
+    memorySnippetChars: number;
+    journalInPrompt: number;
+    userModelInPrompt: boolean;
+    emotionEchoEnabled: boolean;
+  };
+}
+
 export interface ProfileSnapshot {
   name: string;
   relation: string;
@@ -334,6 +375,7 @@ export interface DashboardData {
   };
   wardrobeNow?: WardrobeState | null;
   roomPreview?: RoomNowPreview | null;
+  roomUnreadNotesCount?: number;
   timeline: Array<{ at: string; kind: string; text: string }>;
   mind: MindEventItem[];
   memory: {
@@ -754,6 +796,8 @@ export interface StudioLibraryEntry {
   cover: string;
   images: string[];
   chibiSprites?: Record<string, string>;
+  chibiOutfitSprites?: Record<string, Record<string, string>>;
+  chibiOutfitBindings?: Record<string, string>;
   customChibiPoses?: StudioCustomChibiPose[];
   chibiRef?: string;
   loose: boolean;
@@ -1037,6 +1081,10 @@ export interface StudioGalleryRecord {
   keywords: Record<string, string>;
   refCount: number;
   qqNote?: string;
+  starred?: boolean;
+  aspectRatio?: string;
+  stylePresetId?: string;
+  extraLoras?: string[];
   seed?: number;
   arch?: string;
   loras?: string[];
@@ -1164,7 +1212,7 @@ export type StudioChibiPose = string;
 
 export type RoomTheme = 'cream' | 'starlight' | 'sea';
 export type RoomLayoutPreset = 'bedroom' | 'living' | 'blank';
-export type RoomFrameMode = 'pinned' | 'latest' | 'daily_shuffle' | 'visit_shuffle';
+export type RoomFrameMode = 'pinned' | 'latest' | 'daily_shuffle' | 'visit_shuffle' | 'starred_shuffle';
 export type RoomTimePhase = 'morning' | 'day' | 'dusk' | 'night';
 export type RoomWeatherKind = 'clear' | 'cloudy' | 'rain' | 'snow';
 export type RoomSpot = string;
@@ -1271,6 +1319,7 @@ export interface RoomState {
   mainLayoutPreset?: RoomLayoutPreset;
   mainKeywords?: string[];
   notes: RoomNote[];
+  lastOwnerNotesReadAt?: number;
   objects: RoomObject[];
   spots: RoomSpotConfig[];
   extraRooms?: RoomSpace[];
@@ -1279,6 +1328,13 @@ export interface RoomState {
 
 export interface RoomSnapshot {
   state: RoomState;
+  character: {
+    spritePose: StudioChibiPose;
+    matchedOutfitSticker?: string;
+  };
+  stats: {
+    unreadCompanionNotesCount: number;
+  };
   viewingRoomId: string;
   viewingRoom: RoomSpace;
   occupiedRoomId: string;

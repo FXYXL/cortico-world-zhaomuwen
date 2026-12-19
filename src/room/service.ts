@@ -24,6 +24,7 @@ import {
   type StudioChibiPose,
   type StudioCustomChibiPose,
   type StudioLibraryEntry,
+  type WardrobeState,
 } from '../studio/types.ts';
 import { readWardrobeState } from '../studio/wardrobe.ts';
 import { localDate, localParts } from '../time.ts';
@@ -32,6 +33,7 @@ import {
   MAIN_ROOM_ID,
   addRoomNote,
   applySpacePatch,
+  countUnreadCompanionNotes,
   defaultRoomSpots,
   getRoomSpace,
   listRoomSpaces,
@@ -148,6 +150,12 @@ function resolveFrameRecordForSpace(
   const mode: RoomFrameMode = space.frameMode ?? (space.frameGalleryId ? 'pinned' : 'latest');
   const gallery = readGalleryRecords(dataDir);
   const regularPhotos = gallery.filter((r) => !r.category || r.category === 'photo');
+  if (mode === 'starred_shuffle') {
+    const starred = regularPhotos.filter((r) => r.starred === true);
+    if (!starred.length) return { mode, record: regularPhotos[0] ?? null };
+    const seed = shuffleSeed || `${dateStr}:${Date.now()}:${Math.random()}`;
+    return { mode, record: starred[stableHashInt(`${seed}:${space.id}`) % starred.length] };
+  }
   const milestoneCoverIds = new Set<string>();
   for (const card of readMilestones(dataDir)) {
     if (card.coverGalleryId) milestoneCoverIds.add(card.coverGalleryId);
@@ -403,9 +411,10 @@ export interface RoomContextInput {
 function resolveActiveLibraryContext(
   dataDir: string,
   state: RoomState,
-  activeCharacterId?: string,
+  wardrobe: WardrobeState,
 ): {
   chars: StudioLibraryEntry[];
+  outfitId: string;
   availableCharacters: RoomSnapshot['availableCharacters'];
   resolvedActiveCharacterId?: string;
   targetChar?: StudioLibraryEntry;
@@ -413,10 +422,14 @@ function resolveActiveLibraryContext(
 } {
   const lib = scanStudioLibrary(dataDir);
   const chars = lib.byCategory.characters;
+  const { activeCharacterId, currentOutfitId, currentOutfit } = wardrobe;
+  const outfitId = currentOutfitId || lib.byCategory.outfits.find(
+    (o) => o.name.toLowerCase() === currentOutfit.toLowerCase(),
+  )?.id || currentOutfit;
   const availableCharacters = chars.map((c) => ({
     id: c.id,
     name: c.name,
-    poses: Object.keys(c.chibiSprites ?? {}) as StudioChibiPose[],
+    poses: Object.keys({ ...c.chibiSprites, ...c.chibiOutfitSprites?.[outfitId] }),
     ...(c.customChibiPoses?.length ? { customPoses: c.customChibiPoses } : {}),
   }));
 
@@ -428,28 +441,64 @@ function resolveActiveLibraryContext(
   const targetChar = state.character.mode === 'library'
     ? ((preferredId
         ? chars.find((c) => c.id === preferredId)
-        : chars.find((c) => Object.keys(c.chibiSprites ?? {}).length > 0))
+        : chars.find((_, i) => availableCharacters[i].poses.length > 0))
       ?? chars[0])
     : undefined;
 
-  const spriteKeys = new Set<string>(Object.keys(targetChar?.chibiSprites ?? {}));
+  const spriteKeys = new Set(availableCharacters.find((c) => c.id === targetChar?.id)?.poses);
+  const hasSprite = (pose: string) => spriteKeys.has(pose)
+    || Boolean(matchLegacySticker(targetChar, outfitId, currentOutfit, pose));
   const activeCharacterPoses: RoomSnapshot['activeCharacterPoses'] = [
     ...STUDIO_CHIBI_POSES.map((id) => ({
       id,
       label: STUDIO_CHIBI_POSE_LABELS[id],
-      hasSprite: state.character.mode === 'preset' ? id !== 'wave' : spriteKeys.has(id),
+      hasSprite: state.character.mode === 'preset' ? id !== 'wave' : hasSprite(id),
       builtin: true,
     })),
     ...(targetChar?.customChibiPoses ?? []).map((p) => ({
       id: p.id,
       label: p.label,
-      hasSprite: spriteKeys.has(p.id),
+      hasSprite: hasSprite(p.id),
       builtin: false,
       ...(p.keywords?.length ? { keywords: p.keywords } : {}),
     })),
   ];
 
-  return { chars, availableCharacters, resolvedActiveCharacterId, targetChar, activeCharacterPoses };
+  return { chars, outfitId, availableCharacters, resolvedActiveCharacterId, targetChar, activeCharacterPoses };
+}
+
+function matchLegacySticker(
+  character: StudioLibraryEntry | undefined,
+  outfitId: string,
+  outfitName: string,
+  pose: StudioChibiPose,
+): StudioChibiPose | undefined {
+  if (!character?.chibiOutfitBindings || !character.chibiSprites) return;
+  const id = outfitId.toLowerCase();
+  const name = outfitName.toLowerCase();
+  const outfitPoses = Object.entries(character.chibiOutfitBindings)
+    .filter(([key, value]) => {
+      const outfit = value.toLowerCase();
+      return character.chibiSprites?.[key] && (outfit === id || outfit === name);
+    })
+    .map(([key]) => key);
+  if (outfitPoses.includes(pose)) return pose;
+  return outfitPoses.find((key) => `_${key}_`.includes(`_${pose}_`));
+}
+
+function matchOutfitSticker(
+  character: StudioLibraryEntry | undefined,
+  outfitId: string,
+  outfitName: string,
+  pose: StudioChibiPose,
+): { pose: string; outfitId?: string; marker: string } | undefined {
+  if (!character) return;
+  const sprites = character.chibiOutfitSprites?.[outfitId];
+  if (sprites?.[pose]) return { pose, outfitId, marker: `${outfitId}:${pose}` };
+  const legacy = matchLegacySticker(character, outfitId, outfitName, pose);
+  if (legacy) return { pose: legacy, marker: legacy };
+  if (character.chibiSprites?.[pose] || pose === 'sleep') return;
+  if (sprites?.idle) return { pose: 'idle', outfitId, marker: `${outfitId}:idle` };
 }
 
 function resolveCharacterSprite(
@@ -457,9 +506,10 @@ function resolveCharacterSprite(
   state: RoomState,
   pose: StudioChibiPose,
   targetChar?: StudioLibraryEntry,
+  outfitId?: string,
 ): RoomSnapshot['sprite'] {
   if (state.character.mode === 'library' && targetChar) {
-    const read = readStudioChibiDataUrl(dataDir, targetChar.id, pose, true);
+    const read = readStudioChibiDataUrl(dataDir, targetChar.id, pose, !outfitId, outfitId);
     if (read.ok) {
       return {
         source: 'library',
@@ -493,8 +543,8 @@ export function buildRoomSnapshot(input: RoomContextInput): RoomSnapshot {
   const phase = resolveTimePhase(parts.hour);
   const w = resolveWeatherKind(input.weather);
 
-  const { availableCharacters, resolvedActiveCharacterId, targetChar, activeCharacterPoses } =
-    resolveActiveLibraryContext(input.dataDir, state, wardrobe.activeCharacterId);
+  const { availableCharacters, resolvedActiveCharacterId, targetChar, activeCharacterPoses, outfitId } =
+    resolveActiveLibraryContext(input.dataDir, state, wardrobe);
 
   const availablePoseIds = new Set<string>(
     activeCharacterPoses.filter((p) => p.hasSprite).map((p) => p.id),
@@ -522,7 +572,8 @@ export function buildRoomSnapshot(input: RoomContextInput): RoomSnapshot {
       ? false
       : !(presence.isAway && viewingRoom.id === occupiedRoomId) && (phase === 'night' || phase === 'dusk' || w.kind === 'rain');
 
-  const sprite = resolveCharacterSprite(input.dataDir, state, presence.pose, targetChar);
+  const sticker = matchOutfitSticker(targetChar, outfitId, wardrobe.currentOutfit, presence.pose);
+  const sprite = resolveCharacterSprite(input.dataDir, state, sticker?.pose ?? presence.pose, targetChar, sticker?.outfitId);
 
   // 当前查看房间的自定义底图（夜间优先 nightAsset，其次 dayAsset）
   let backgroundDataUrl: string | undefined;
@@ -587,6 +638,11 @@ export function buildRoomSnapshot(input: RoomContextInput): RoomSnapshot {
 
   return {
     state,
+    character: {
+      spritePose: sprite.pose,
+      ...(sprite.source === 'library' && sprite.pose === sticker?.pose ? { matchedOutfitSticker: sticker.marker } : {}),
+    },
+    stats: { unreadCompanionNotesCount: countUnreadCompanionNotes(state) },
     viewingRoomId: viewingRoom.id,
     viewingRoom,
     occupiedRoomId,
@@ -855,7 +911,7 @@ export function handleRoomTool(
     }
 
     const wardrobe = readWardrobeState(dataDir);
-    const { activeCharacterPoses } = resolveActiveLibraryContext(dataDir, state, wardrobe.activeCharacterId);
+    const { activeCharacterPoses } = resolveActiveLibraryContext(dataDir, state, wardrobe);
     const rawPose = String(args.pose ?? '').trim();
     const rawPoseLower = rawPose.toLowerCase();
     const matchedPose = rawPose

@@ -326,6 +326,7 @@ export function ComfyProfileEditor({
   profile,
   probe,
   probing,
+  starting,
   workflows,
   onPatch,
   onProbe,
@@ -337,6 +338,7 @@ export function ComfyProfileEditor({
   profile: StudioProfile;
   probe: ComfyProbeResult | null;
   probing: boolean;
+  starting: boolean;
   workflows: StudioComfyWorkflowMeta[];
   onPatch: (patch: Partial<StudioProfile>) => void;
   onProbe: (url: string, start?: boolean) => Promise<ComfyProbeResult | null>;
@@ -471,16 +473,19 @@ export function ComfyProfileEditor({
             disabled={probing}
             onClick={() => void onProbe(comfyUrl)}
           >
-            <RefreshCw size={12} /> {probing ? '探测中…' : '探测本机模型'}
+            <RefreshCw size={12} /> {probing && !starting ? '探测中…' : '探测本机模型'}
           </button>
           {probe && !probe.online && /^(?:http:\/\/)?(?:localhost|127\.0\.0\.1|\[::1\])(?::\d+)?\/?$/i.test(comfyUrl.trim()) && (
             <button
               type="button"
               className="cw-btn is-sm"
               disabled={probing}
-              onClick={() => void onProbe(comfyUrl, true)}
+              onClick={() => {
+                setFreeNote('');
+                void onProbe(comfyUrl, true);
+              }}
             >
-              启动本地 ComfyUI
+              {starting ? '启动中…' : '启动 ComfyUI'}
             </button>
           )}
           <button
@@ -495,6 +500,7 @@ export function ComfyProfileEditor({
           <button
             type="button"
             className="cw-btn is-ghost is-sm"
+            disabled={probing}
             onClick={async () => {
               const r = await onFreeVram(comfyUrl);
               setFreeNote(r.note);
@@ -507,7 +513,7 @@ export function ComfyProfileEditor({
           <div style={{ fontSize: 12, color: probe.online ? 'var(--cw-sage)' : 'var(--cw-rose)' }}>
             {probe.online
               ? `● 在线 · ComfyUI ${probe.comfyVersion || ''} · ${probe.gpuName || 'GPU'}${probe.vramTotal ? `（可用 ${(Number(probe.vramFree ?? 0) / 1024 ** 3).toFixed(1)} / ${(probe.vramTotal / 1024 ** 3).toFixed(1)} GB）` : ''} · 已发现 ${probe.checkpoints.length} Checkpoint / ${probe.unets.length + probe.ggufUnets.length} UNET / ${probe.clips.length} CLIP / ${probe.vaes.length} VAE / ${probe.loras.length} LoRA`
-              : `○ 未连接：${probe.error || '请确认 ComfyUI 已启动'}`}
+              : `○ 离线：${probe.error || '请确认 ComfyUI 已启动'}`}
           </div>
         )}
         {freeNote && <div className="cw-time">{freeNote}</div>}

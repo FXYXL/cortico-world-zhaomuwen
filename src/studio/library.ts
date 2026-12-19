@@ -9,6 +9,7 @@ import { createHash } from 'node:crypto';
 import {
   copyFileSync,
   existsSync,
+  lstatSync,
   mkdirSync,
   readdirSync,
   readFileSync,
@@ -184,13 +185,25 @@ function listImagesInDir(dir: string): string[] {
     .sort((a, b) => a.localeCompare(b, 'zh-CN'));
 }
 
-function listChibiSpritesInDir(entryDir: string): Record<string, string> {
-  const chibiDir = join(entryDir, 'chibi');
+function chibiSpriteDir(entryDir: string, outfitId?: string): string {
+  const base = join(entryDir, 'chibi');
+  if (!outfitId) return base;
+  const safeOutfitId = safeSlug(outfitId);
+  if (!safeOutfitId || safeOutfitId !== outfitId) throw new Error('无效的穿搭 ID');
+  const outfits = join(base, 'outfits');
+  const dir = assertInside(outfits, join(outfits, safeOutfitId));
+  for (const path of [base, outfits, dir]) {
+    if (lstatSync(path, { throwIfNoEntry: false })?.isSymbolicLink()) throw new Error('不支持穿搭贴纸目录链接');
+  }
+  return dir;
+}
+
+function listChibiSpritesInDir(chibiDir: string): Record<string, string> {
   if (!existsSync(chibiDir)) return {};
   const out: Record<string, string> = {};
   let names: string[] = [];
   try {
-    names = readdirSync(chibiDir);
+    names = readdirSync(chibiDir, { withFileTypes: true }).filter((item) => item.isFile()).map((item) => item.name);
   } catch {
     return out;
   }
@@ -198,11 +211,40 @@ function listChibiSpritesInDir(entryDir: string): Record<string, string> {
     if (!IMAGE_EXT_RE.test(name) || name.startsWith('.')) continue;
     const stem = basename(name, extname(name)).toLowerCase();
     if (!stem || stem === 'ref') continue;
-    if (isValidChibiPose(stem) && !out[stem]) {
+    if (isValidChibiPose(stem) && !Object.hasOwn(out, stem)) {
       out[stem] = name;
     }
   }
   return out;
+}
+
+function listChibiOutfitSprites(entryDir: string): StudioLibraryEntry['chibiOutfitSprites'] {
+  const base = join(entryDir, 'chibi');
+  const outfits = join(base, 'outfits');
+  if (!existsSync(outfits)) return;
+  const sets: [string, Record<string, string>][] = [];
+  try {
+    if (lstatSync(base).isSymbolicLink() || lstatSync(outfits).isSymbolicLink()) return;
+    for (const item of readdirSync(outfits, { withFileTypes: true })) {
+      if (!item.isDirectory() || safeSlug(item.name) !== item.name) continue;
+      const sprites = listChibiSpritesInDir(join(outfits, item.name));
+      if (Object.keys(sprites).length) sets.push([item.name, sprites]);
+    }
+  } catch {
+    return;
+  }
+  return sets.length ? Object.fromEntries(sets) : undefined;
+}
+
+function cleanChibiOutfitBindings(raw: unknown): Record<string, string> | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return;
+  const bindings: Record<string, string> = {};
+  for (const [key, value] of Object.entries(raw)) {
+    const pose = key.trim().toLowerCase();
+    const outfit = cleanStr(value, 60);
+    if (isValidChibiPose(pose) && outfit) bindings[pose] = outfit;
+  }
+  return Object.keys(bindings).length ? bindings : undefined;
 }
 
 function cleanCustomChibiPoses(raw: unknown): StudioCustomChibiPose[] {
@@ -302,7 +344,9 @@ export function scanStudioLibrary(dataDir: string): StudioLibrarySnapshot {
         const ordered = explicitCover && imgs.includes(explicitCover)
           ? [explicitCover, ...imgs.filter((i) => i !== explicitCover)]
           : imgs;
-        const chibiSprites = category === 'characters' ? listChibiSpritesInDir(full) : undefined;
+        const chibiSprites = category === 'characters' ? listChibiSpritesInDir(join(full, 'chibi')) : undefined;
+        const chibiOutfitSprites = category === 'characters' ? listChibiOutfitSprites(full) : undefined;
+        const chibiOutfitBindings = category === 'characters' ? cleanChibiOutfitBindings(meta.chibiOutfitBindings) : undefined;
         const customChibiPoses = category === 'characters' ? cleanCustomChibiPoses(meta.customChibiPoses) : [];
         const chibiRef = category === 'characters' ? findChibiRefInDir(full) : undefined;
         byCategory[category].push({
@@ -322,6 +366,8 @@ export function scanStudioLibrary(dataDir: string): StudioLibrarySnapshot {
           cover: ordered[0] ?? '',
           images: ordered,
           ...(chibiSprites && Object.keys(chibiSprites).length > 0 ? { chibiSprites } : {}),
+          ...(chibiOutfitSprites ? { chibiOutfitSprites } : {}),
+          ...(chibiOutfitBindings ? { chibiOutfitBindings } : {}),
           ...(customChibiPoses.length > 0 ? { customChibiPoses } : {}),
           ...(chibiRef ? { chibiRef } : {}),
           loose: false,
@@ -472,6 +518,7 @@ export interface UpsertStudioEntryInput {
   expressions?: string;
   defaultOutfit?: string;
   outfitByContext?: Record<string, string> | string;
+  chibiOutfitBindings?: Record<string, string>;
   loras?: Record<string, StudioLoraBinding>;
   cover?: string;
 }
@@ -527,6 +574,9 @@ export function upsertStudioEntry(
 
   // 人物卡表单全量保存（replace）时必须保留已配置的自定义 Q 版姿态定义，避免被覆盖丢失
   if (input.category === 'characters') {
+    nextMeta.chibiOutfitBindings = cleanChibiOutfitBindings(
+      input.chibiOutfitBindings === undefined ? existing.chibiOutfitBindings : input.chibiOutfitBindings,
+    );
     const preservedPoses = cleanCustomChibiPoses(existing.customChibiPoses);
     if (preservedPoses.length > 0) {
       nextMeta.customChibiPoses = preservedPoses;
@@ -804,7 +854,7 @@ export function upsertStudioCustomChibiPose(
   const metaPath = assertInside(dir, join(dir, ENTRY_FILE));
   const meta = existsSync(metaPath) ? parseEntryJson(metaPath, []) : { name: safeId };
   const list = cleanCustomChibiPoses(meta.customChibiPoses);
-  const poseId = makeCustomChibiPoseId(input.id, label);
+  const poseId = list.find((p) => p.id === input.id)?.id ?? makeCustomChibiPoseId(input.id, label);
   const promptHint = cleanStr(input.promptHint, 160);
   const keywords = cleanList(input.keywords, 16, 20);
   const pose: StudioCustomChibiPose = {
@@ -834,7 +884,7 @@ export function removeStudioCustomChibiPose(
 ): StudioLibraryEntry | null {
   const safeId = safeSlug(entryId);
   const cleanPoseId = cleanStr(poseId, 32).toLowerCase();
-  if (!safeId || !cleanPoseId || (STUDIO_CHIBI_POSES as readonly string[]).includes(cleanPoseId)) {
+  if (!safeId || !isValidChibiPose(cleanPoseId) || (STUDIO_CHIBI_POSES as readonly string[]).includes(cleanPoseId)) {
     return null;
   }
   const dir = assertInside(join(studioLibraryRoot(dataDir), 'characters'), join(studioLibraryRoot(dataDir), 'characters', safeId));
@@ -847,7 +897,19 @@ export function removeStudioCustomChibiPose(
     meta.updatedAt = Date.now();
     writeJsonAtomic(metaPath, meta);
   }
+  for (const outfitId of Object.keys(listChibiOutfitSprites(dir) ?? {})) {
+    clearChibiSpriteFiles(chibiSpriteDir(dir, outfitId), cleanPoseId);
+  }
   return removeStudioChibiSprite(dataDir, safeId, cleanPoseId);
+}
+
+function clearChibiSpriteFiles(dir: string, pose: string): void {
+  if (!existsSync(dir)) return;
+  for (const old of readdirSync(dir)) {
+    if (IMAGE_EXT_RE.test(old) && basename(old, extname(old)).toLowerCase() === pose) {
+      unlinkSync(assertInside(dir, join(dir, old)));
+    }
+  }
 }
 
 /** 为人物人设卡保存一张透明底 Q 版贴纸（存放在 <entryDir>/chibi/<pose>.<ext>）。 */
@@ -856,6 +918,7 @@ export function saveStudioChibiSprite(
   entryId: string,
   pose: StudioChibiPose,
   input: { dataUrl?: string; filePath?: string },
+  outfitId?: string,
 ): { entry: StudioLibraryEntry; filename: string } {
   if (!isValidChibiPose(pose)) {
     throw new Error(`不支持的 Q 版姿态：${String(pose)}`);
@@ -863,7 +926,7 @@ export function saveStudioChibiSprite(
   const safeId = safeSlug(entryId);
   if (!safeId) throw new Error('人物条目 ID 不能为空');
   const dir = ensureEntryDirectory(dataDir, 'characters', safeId);
-  const chibiDir = assertInside(dir, join(dir, 'chibi'));
+  const chibiDir = chibiSpriteDir(dir, outfitId);
   ensureDir(chibiDir);
 
   let bytes: Buffer;
@@ -889,17 +952,14 @@ export function saveStudioChibiSprite(
     throw new Error('需要提供图片内容（dataUrl）或本地文件路径（filePath）');
   }
 
+  const poseId = pose.trim().toLowerCase();
   try {
-    for (const old of readdirSync(chibiDir)) {
-      if (old.toLowerCase().startsWith(`${pose}.`)) {
-        unlinkSync(assertInside(chibiDir, join(chibiDir, old)));
-      }
-    }
-  } catch {
+    clearChibiSpriteFiles(chibiDir, poseId);
+  } catch (err) {
+    if (outfitId) throw err;
     // 忽略旧文件清理异常
   }
-
-  const filename = `${pose}.${ext}`;
+  const filename = `${poseId}.${ext}`;
   writeFileSync(assertInside(chibiDir, join(chibiDir, filename)), bytes);
 
   const snap = scanStudioLibrary(dataDir);
@@ -913,26 +973,34 @@ export function removeStudioChibiSprite(
   dataDir: string,
   entryId: string,
   pose: StudioChibiPose,
+  outfitId?: string,
 ): StudioLibraryEntry | null {
   if (!isValidChibiPose(pose)) return null;
+  const poseId = pose.trim().toLowerCase();
   const safeId = safeSlug(entryId);
   if (!safeId) return null;
   const dir = assertInside(join(studioLibraryRoot(dataDir), 'characters'), join(studioLibraryRoot(dataDir), 'characters', safeId));
-  const chibiDir = join(dir, 'chibi');
-  if (existsSync(chibiDir)) {
-    try {
-      for (const old of readdirSync(chibiDir)) {
-        if (old.toLowerCase().startsWith(`${pose}.`)) {
-          unlinkSync(assertInside(chibiDir, join(chibiDir, old)));
-        }
-      }
-    } catch {
-      // 忽略
-    }
+  const chibiDir = chibiSpriteDir(dir, outfitId);
+  try {
+    clearChibiSpriteFiles(chibiDir, poseId);
+  } catch (err) {
+    if (outfitId) throw err;
+    // 忽略
+  }
+  const metaPath = join(dir, ENTRY_FILE);
+  const meta = parseEntryJson(metaPath, []);
+  const bindings = cleanChibiOutfitBindings(meta.chibiOutfitBindings);
+  if (!outfitId && bindings && Object.hasOwn(bindings, poseId)) {
+    delete bindings[poseId];
+    meta.chibiOutfitBindings = Object.keys(bindings).length ? bindings : undefined;
+    meta.updatedAt = Date.now();
+    writeJsonAtomic(metaPath, meta);
   }
   const snap = scanStudioLibrary(dataDir);
   return snap.byCategory.characters.find((e) => e.id === safeId) ?? null;
 }
+
+export { removeStudioChibiSprite as deleteStudioChibiSprite };
 
 /** 读取人物人设卡指定姿态的 Q 版贴纸为 dataUrl（无精确姿态时可按回退顺序读取）。 */
 export function readStudioChibiDataUrl(
@@ -940,21 +1008,23 @@ export function readStudioChibiDataUrl(
   entryId: string,
   pose: StudioChibiPose,
   allowFallback = false,
+  outfitId?: string,
 ): { ok: true; pose: StudioChibiPose; mime: string; dataUrl: string } | { ok: false; error: string } {
   const safeId = safeSlug(entryId);
   if (!safeId) return { ok: false, error: '无效人物条目 ID' };
   const snap = scanStudioLibrary(dataDir);
   const entry = snap.byCategory.characters.find((e) => e.id === safeId);
-  if (!entry?.chibiSprites) return { ok: false, error: '该人物尚未配置 Q 版贴纸' };
+  const sprites = outfitId ? entry?.chibiOutfitSprites?.[outfitId] : entry?.chibiSprites;
+  if (!sprites) return { ok: false, error: '该人物尚未配置 Q 版贴纸' };
 
   const order: StudioChibiPose[] = allowFallback
-    ? [pose.toLowerCase(), 'idle', 'sit', 'wave', 'sleep', ...Object.keys(entry.chibiSprites)]
+    ? [pose.toLowerCase(), 'idle', 'sit', 'wave', 'sleep', ...Object.keys(sprites)]
     : [pose.toLowerCase()];
   let hitPose: StudioChibiPose | null = null;
   let filename = '';
   for (const p of order) {
-    const f = entry.chibiSprites[p];
-    if (f) {
+    const f = sprites[p];
+    if (typeof f === 'string') {
       hitPose = p;
       filename = f;
       break;
@@ -962,7 +1032,7 @@ export function readStudioChibiDataUrl(
   }
   if (!hitPose || !filename) return { ok: false, error: '未找到对应姿态的 Q 版贴纸' };
 
-  const dir = join(studioLibraryRoot(dataDir), 'characters', safeId, 'chibi');
+  const dir = chibiSpriteDir(join(studioLibraryRoot(dataDir), 'characters', safeId), outfitId);
   const full = assertInside(dir, join(dir, filename));
   if (!existsSync(full)) return { ok: false, error: '贴纸文件已不在磁盘上' };
   const bytes = readFileSync(full);
