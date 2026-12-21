@@ -189,10 +189,10 @@ function PhotoActions({ session, busy, run, builtins, data, galleryId }: LivePho
 
   return <div className="cw-stack-sm">
     <div className="cw-chips">
-      <button type="button" className="cw-chip" aria-expanded={draft !== undefined} aria-pressed={!!praised}
+      {session.companion && <button type="button" className="cw-chip" aria-expanded={draft !== undefined} aria-pressed={!!praised}
         disabled={busy} onClick={() => { setChoosing(false); setDraft(draft === undefined ? '' : undefined); }}>
         {praised ? '♥ 已夸' : '♥ 夸夸这张'}
-      </button>
+      </button>}
       <CoverButton run={run} busy={busy} record={session} galleryId={galleryId} />
       {rooms.length > 0 && <button type="button" className="cw-chip" disabled={busy}
         aria-expanded={rooms.length > 1 ? choosing : undefined}
@@ -202,7 +202,7 @@ function PhotoActions({ session, busy, run, builtins, data, galleryId }: LivePho
       {rooms.map((room) => <button type="button" className="cw-chip" key={room.id}
         disabled={busy} onClick={() => hang(room)}>{room.name}</button>)}
     </div>}
-    {draft !== undefined && <form className="cw-chips" onSubmit={(e) => { e.preventDefault(); void praise(); }}>
+    {session.companion && draft !== undefined && <form className="cw-chips" onSubmit={(e) => { e.preventDefault(); void praise(); }}>
       <input className="cw-input" autoFocus aria-label="夸夸这张旅拍" placeholder="这张里的你，笑得好温柔呀"
         value={draft} maxLength={600} disabled={busy} onChange={(e) => setDraft(e.target.value)}
         onKeyDown={(e) => {

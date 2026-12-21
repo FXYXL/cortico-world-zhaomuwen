@@ -269,6 +269,7 @@ export interface OutingActionResult {
   ok: boolean;
   message: string;
   delivered?: boolean;
+  leaving?: boolean;
   session?: OutingSession;
   trip?: OutingTrip;
 }

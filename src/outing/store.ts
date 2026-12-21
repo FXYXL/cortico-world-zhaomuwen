@@ -255,16 +255,18 @@ export function syncActiveSessionOutfit(dataDir: string, outfit: string): void {
 }
 
 /** 只用主人和漫游活动开启记录窗口，伴侣自己的回话不会续期。 */
-export function recordOutingSpeech(dataDir: string, speech: string[], at: number, lastInputAt: number): void {
+export function recordOutingSpeech(dataDir: string, speech: string[], at: number, lastInputAt: number, lastOutingEventAt = 0): void {
   const lines = speech.map((s) => s.replace(/【[^】]*】/g, '').replace(/\s+/g, ' ').trim()).filter(Boolean);
   if (!lines.length) return;
   const state = readOutingState(dataDir);
   const { session } = state;
-  if (!session?.companion) return;
+  if (!session) return;
   const interactions = session.interactions ??= [];
-  const latest = Math.max(lastInputAt, session.startedAt, interactions.findLast((i) => i.by === 'owner')?.at ?? 0,
-    ...session.visited.map((v) => v.at));
-  if (at - latest > 12 * 60_000) return;
+  const lastStop = Math.max(session.startedAt, ...session.visited.map((v) => v.at));
+  const latest = session.companion
+    ? Math.max(lastStop, lastInputAt, interactions.findLast((i) => i.by === 'owner')?.at ?? 0)
+    : Math.max(lastStop, lastOutingEventAt, session.lastPulseAt ?? 0, ...session.photos.map((p) => p.at));
+  if (at - latest > (session.companion ? 12 : 10) * 60_000) return;
   const spot = session.currentSpot || session.visited.at(-1)?.spot || '';
   const before = interactions.length;
   for (const text of lines) {

@@ -27,8 +27,8 @@ import {
 import { buildContextBreakdown, buildContextText, buildProactiveText, contextSignature, contextTransientKey } from './context.ts';
 import { outingToolSpec, TOOL_SPECS } from './tools.ts';
 import {
-  attachOutingDrawPhotos, buildOutingEnvLine, classifyWeatherForOuting, collectSessionKeepsake, evaluateOutingPulse,
-  handleCompanionOutingTool, isLoungewearEntry, isLoungewearOutfit, rankOutingPlaces,
+  attachOutingDrawPhotos, buildManualOutingPulse, buildOutingEnvLine, classifyWeatherForOuting, collectSessionKeepsake, evaluateOutingPulse,
+  handleCompanionOutingTool, isLoungewearEntry, isLoungewearOutfit, isNextSegmentAway, outingOwnerLabel, rankOutingPlaces,
   resolveOutingTimePhase, resolvePlaceSceneName, searchOutingNearby, type OutingToolContext,
 } from './outing/service.ts';
 import {
@@ -296,6 +296,7 @@ export function imageHasContent(path: string): boolean {
 interface OutingPanelAction {
   result: OutingActionResult;
   deferred?: DeferredOutingSegment;
+  invitation?: string;
 }
 
 interface IdleHistory {
@@ -321,10 +322,6 @@ function trimText(v: unknown, limit = 200): string {
 function requestsOutingPhoto(input: string) {
   if (/别拍|不(?:要|想|用|必)?拍|先不拍/.test(input)) return false;
   return /拍(?:一?张|几张|个|一组)?(?:照|合影|合照|自拍|相片|旅拍)|合个?影|来一?张(?:合照|自拍)|(?:帮|给)(?:我们|咱们|我|你|她)拍一?张/.test(input);
-}
-
-function outingOwnerLabel(name?: string): string {
-  return name && name !== '主人' ? '主人（' + name + '）' : '主人';
 }
 
 function ignoredModelKeys(keys?: string[]): Set<string> {
@@ -427,6 +424,7 @@ export class CompanionWorld implements World {
   private turnSpeechText = '';
   private turnTools: Array<{ id: string; name: string; args: string }> = [];
   private lastOutingInputAt = 0;
+  private lastOutingEventAt = 0;
   private wakeReason = '';
   private pendingReviewIds: string[] = [];
   /** 用户模型渲染缓存：10 分钟或记录数变化时重算。 */
@@ -1496,10 +1494,12 @@ export class CompanionWorld implements World {
         if (result) result.session = session;
         if (this.cfg().builtinRoomEnabled) syncRoomOnOutingWander(this.dataDir, session, step);
       },
-      onHome: async (trip, deferred) => {
-        if (result) {
-          delete result.session;
-          result.trip = trip;
+      onHome: async (trip, deferred, leaving, invitation) => {
+        if (panel) {
+          delete panel.result.session;
+          panel.result.trip = trip;
+          panel.result.leaving = leaving;
+          panel.invitation = invitation;
         }
         const cfg = this.cfg();
         if (cfg.builtinRoomEnabled) syncRoomOnOutingHome(this.dataDir, trip);
@@ -1511,7 +1511,8 @@ export class CompanionWorld implements World {
             note: [trip.visited.map((v) => v.spot).join(' → '), trip.note || trip.postcard].filter(Boolean).join(' · '),
           });
         }
-        this.mind('action', `从「${trip.placeName}」回家，收好漫游手账`, { tripId: trip.id });
+        const finish = leaving ? `离开「${trip.placeName}」` : `从「${trip.placeName}」回家`;
+        this.mind('action', finish + '，收好漫游手账', { tripId: trip.id });
         if (!deferred) return;
         // 面板先发回家消息，工具直接补推。暂存内容只交给本次回家操作。
         if (panel) panel.deferred = deferred;
@@ -1523,10 +1524,12 @@ export class CompanionWorld implements World {
   private outingContext(action?: unknown, panel?: OutingPanelAction): OutingToolContext {
     const { outingNearbyEnabled, outingNearbyAnchor, outingNearbyRadiusKm, weatherCity, builtinRoomEnabled, lifeEngineEnabled } = this.cfg();
     const now = new Date();
-    const segment = action === 'go' ? this.life.getTodayDashboardLive(now)?.currentSegment : null;
+    const live = action === 'go' || action === 'home' ? this.life.getTodayDashboardLive(now) : null;
+    const segment = action === 'go' ? live?.currentSegment : null;
     return {
       dataDir: this.dataDir, tz: this.tz(), weather: this.state.weather, hooks: this.outingHooks(panel),
       now, builtinRoomEnabled, lifeEngineEnabled,
+      nextSegment: live?.nextSegment,
       segmentEndMinutes: segment?.category === 'outing' ? parseClockMinutes(segment.end) ?? undefined : undefined,
       outingNearbyEnabled, outingNearbyAnchor, outingNearbyRadiusKm, weatherCity,
       amapKey: outingNearbyEnabled && action === 'nearby' ? readOutingNearbySecrets(this.dataDir).amapKey : undefined,
@@ -1584,7 +1587,7 @@ export class CompanionWorld implements World {
     result.message = await handleCompanionOutingTool(this.outingContext(args.action, panel), args);
     result.ok = Boolean(result.session ?? result.trip);
     const notice = args.notify !== false && this.cfg().builtinOutingEnabled === true
-      ? this.notifyOutingPanelAction(args, result) : undefined;
+      ? this.notifyOutingPanelAction(args, panel) : undefined;
     // 等待回家消息期间也可能发生时钟检查，先同步时段键，再按顺序投递。
     const reminder = panel.deferred && result.trip
       ? this.life.flushDeferredOutingSegment(panel.deferred, result.trip, new Date(result.trip.endedAt), notice)
@@ -1593,7 +1596,7 @@ export class CompanionWorld implements World {
     return result;
   }
 
-  private async notifyOutingPanelAction(args: Record<string, unknown>, result: OutingActionResult) {
+  private async notifyOutingPanelAction(args: Record<string, unknown>, { result, invitation }: OutingPanelAction) {
     const record = result.session ?? result.trip;
     if (!record) return;
     const who = outingOwnerLabel(record.companion);
@@ -1603,7 +1606,10 @@ export class CompanionWorld implements World {
     const changed = args.action === 'go' && trimText(args.wearOutfit, 60) && record.outfit
       ? '出发前还顺手帮你换上了「' + record.outfit + '」~' : '';
     if (result.trip) {
-      message = `${who}带你从「${record.placeName}」回家啦，手账已经收好，和他聊聊最喜欢的那一幕吧。${changed}\n${args.action === 'go' ? result.message : result.trip.postcard}`;
+      const finish = result.leaving
+        ? `${who}帮你收好了「${record.placeName}」的手账，接下来还在外面，按下一段安排慢慢走吧。`
+        : `${who}带你从「${record.placeName}」回家啦，手账已经收好，和他聊聊最喜欢的那一幕吧。`;
+      message = `${finish}${changed}\n${args.action === 'go' ? result.message : result.trip.postcard}`;
     } else if (action === 'go') {
       message = record.companion
         ? `${who}拉着你一起出发去「${record.placeName}」啦，快回应他一声，一起慢慢逛吧！`
@@ -1613,8 +1619,8 @@ export class CompanionWorld implements World {
     } else {
       message = `${who}和你走到了「${record.placeName} · ${spot}」。一起看看眼前的风景，听听他的反应吧。\n${result.message}`;
     }
-    const prefix = action === 'go' && !record.companion ? '【朝暮温 · 漫游】' : '【朝暮温 · 同游】';
-    result.delivered = await this.pushInternalEvent(`companion.outing.${action}`, prefix + message, { tripId: record.id }, 'flush');
+    const prefix = record.companion ? '【朝暮温 · 同游】' : '【朝暮温 · 漫游】';
+    result.delivered = await this.pushInternalEvent(`companion.outing.${action}`, invitation ?? prefix + message, { tripId: record.id }, 'flush');
   }
 
   private async handleOutingPanelMethod(method: string, args: unknown[]) {
@@ -1696,6 +1702,83 @@ export class CompanionWorld implements World {
         const message = `主人顺手帮你挑了「${name}」收进袋子里啦~`;
         const delivered = p.notify !== false && await this.pushInternalEvent('companion.outing.keepsake', message, { tripId: session.id }, 'flush');
         return { ok: true, session, delivered, message };
+      }
+      case 'outing_pulse': {
+        const state = readOutingState(dir);
+        const { session } = state;
+        if (!session) return { ok: false, message: '现在没有进行中的漫游。' };
+        const now = new Date();
+        const pulse = buildManualOutingPulse(session, {
+          now, tz: this.tz(), weather: this.state.weather, visits: state.footprints[session.placeId]?.visitCount,
+          nextSegment: this.life.getTodayDashboardLive(now)?.nextSegment,
+        });
+        writeOutingState(dir, state);
+        const delivered = await this.pushInternalEvent('companion.outing.pulse', pulse.text, { tripId: session.id }, 'flush');
+        return { ok: true, session, delivered, message: delivered ? '已轻轻唤她继续逛啦～' : '已轻唤，宿主尚未确认送达。' };
+      }
+      case 'outing_ask_finish': {
+        const state = readOutingState(dir);
+        const { session } = state;
+        if (!session) return { ok: false, message: '现在没有进行中的漫游。' };
+        const finishMode = p.finishMode === 'continue' ? 'continue' : 'home';
+        const askText = trimText(p.askText, 600);
+        const nextPlaceName = trimText(p.nextPlaceName, 80)
+          || (trimText(p.nextPlaceId, 160) ? findOutingPlace(dir, trimText(p.nextPlaceId, 160))?.name : '') || '';
+        const placeInRoom = p.placeInRoom === true;
+        const spot = session.currentSpot || session.visited.at(-1)?.spot || '';
+        const at = Date.now();
+        if (askText && session.companion) {
+          (session.interactions ??= []).push({ id: randomUUID(), by: 'owner', kind: 'say', text: askText, spot, at });
+          writeOutingState(dir, state);
+        }
+        this.lastOutingInputAt = at;
+        const who = outingOwnerLabel(session.companion || this.currentProfile()?.name);
+        const roomArg = placeInRoom ? ', placeInRoom=true' : '';
+        const homeCall = `\`companion_outing(action="home", note="...", postcard="..."${roomArg})\``;
+        const nextSegment = this.life.getTodayDashboardLive(new Date(at))?.nextSegment;
+        const away = isNextSegmentAway(nextSegment);
+        let message: string;
+        if (finishMode === 'continue') {
+          const nextHint = nextPlaceName
+            ? `他提议接着去「${nextPlaceName}」继续逛。`
+            : '他想问问你要不要接着去别处逛逛（或看看接下来的安排）。';
+          message = `【朝暮温 · 准备转场】${who}准备和你从「${session.placeName}」离开啦。${askText ? `他对你说：「${askText}」` : ''}${nextHint}请先用 ${homeCall} 亲笔写下这一站的手账感言和明信片收好，再回应他要不要接着去下一站吧~`;
+        } else if (!session.companion) {
+          message = `【朝暮温 · ${away ? '准备离开' : '准备回家'}】主人提醒你差不多该从「${session.placeName}」收尾啦。${askText ? `他对你说：「${askText}」` : ''}请用 ${homeCall} 亲笔写下这趟的手账感言和明信片收好，顺便跟他分享一下最喜欢的那一幕吧~`;
+        } else if (away) {
+          message = `【朝暮温 · 准备离开】${who}准备和你从「${session.placeName}」离开去下一段安排啦。${askText ? `他对你说：「${askText}」` : ''}请用 ${homeCall} 亲笔写下这一站的手账感言和明信片收好，再和他聊聊最喜欢的那一幕吧~`;
+        } else {
+          message = `【朝暮温 · 准备回家】${who}准备带你从「${session.placeName}」回家啦。${askText ? `他对你说：「${askText}」` : ''}请用 ${homeCall} 亲笔写下这趟的手账感言和明信片收好，再和他聊聊最喜欢的那一幕吧~`;
+        }
+        const delivered = await this.pushInternalEvent('companion.outing.home', message, {
+          tripId: session.id, handoff: true, finishMode,
+        }, 'flush');
+        return {
+          ok: true,
+          session,
+          delivered,
+          message: delivered
+            ? (finishMode === 'continue' ? '已请她亲笔写好这站手账并回答要不要接着逛啦～' : '已请她亲笔写下这趟手账和明信片啦，稍等片刻就会收好～')
+            : '已发出请求，宿主尚未确认送达。',
+        };
+      }
+      case 'outing_join': {
+        const state = readOutingState(dir);
+        const { session } = state;
+        if (!session) return { ok: false, message: '现在没有进行中的漫游。' };
+        if (session.companion) return { ok: false, message: '你们已经在同行中啦。' };
+        session.companion = trimText(p.companion, 80) || this.currentProfile()?.name || '主人';
+        const text = trimText(p.text, 600);
+        const spot = session.currentSpot || session.visited.at(-1)?.spot || '';
+        const at = Date.now();
+        if (text) (session.interactions ??= []).push({ id: randomUUID(), by: 'owner', kind: 'say', text, spot, at });
+        writeOutingState(dir, state);
+        this.lastOutingInputAt = at;
+        const where = [session.placeName, spot].filter(Boolean).join(' · ');
+        const who = outingOwnerLabel(session.companion);
+        const message = `【朝暮温 · 中途汇合】${who}赶来「${where}」找你一起逛啦！${text ? `他对你说：「${text}」` : ''}快挥挥手接住他，接下来一起慢慢逛吧~`;
+        const delivered = await this.pushInternalEvent('companion.outing.interact', message, { tripId: session.id, joined: true }, 'flush');
+        return { ok: true, session, delivered, message: delivered ? '汇合啦，接下来一起慢慢逛吧～' : '已加入同行，宿主尚未确认送达。' };
       }
       case 'outing_interact': {
         const state = readOutingState(dir);
@@ -2590,7 +2673,8 @@ export class CompanionWorld implements World {
   ): void {
     if (outcome === 'delivered' && this.cfg().builtinOutingEnabled === true
       && events.some((event) => event.source === this.id && event.type.startsWith('companion.outing.'))) {
-      this.lastOutingInputAt = Date.now();
+      this.lastOutingEventAt = Date.now();
+      this.lastOutingInputAt = this.lastOutingEventAt;
     }
     const wake = events.find((event) => event.type === 'companion.proactive' && event.source === this.id);
     if (!wake) return;
@@ -2630,7 +2714,7 @@ export class CompanionWorld implements World {
       if (this.finalizeWake(now, direct, toolSpeech, hadTool)) this.save(true);
       if (this.cfg().builtinOutingEnabled === true && (direct || toolSpeech.length)) {
         const lastInputAt = Math.max(this.lastOutingInputAt, lastUser ?? 0, Date.parse(this.state.lastTalkAt ?? '') || 0);
-        recordOutingSpeech(this.dataDir, [...toolSpeech, direct], now.getTime(), lastInputAt);
+        recordOutingSpeech(this.dataDir, [...toolSpeech, direct], now.getTime(), lastInputAt, this.lastOutingEventAt);
       }
     }
     // musing/consolidate 这类内部 turn 不代表“刚聊完”，不能把主动开口一直往后推。
@@ -2765,7 +2849,7 @@ export class CompanionWorld implements World {
     this.save(false);
   }
 
-  private async tickOuting(now: Date): Promise<void> {
+  private async tickOuting(now: Date, nextSegment?: OutingToolContext['nextSegment']): Promise<void> {
     const cfg = this.cfg();
     if (this.state.sleeping || inWindow(localParts(now, this.tz()).minutes, cfg.quietStart, cfg.quietEnd)) return;
     const state = readOutingState(this.dataDir);
@@ -2773,6 +2857,7 @@ export class CompanionWorld implements World {
     if (!session) return;
     const pulse = evaluateOutingPulse(session, {
       now, tz: this.tz(), weather: this.state.weather, visits: state.footprints[session.placeId]?.visitCount,
+      nextSegment: nextSegment === undefined ? this.life.getTodayDashboardLive(now)?.nextSegment : nextSegment,
       lastUserAt: Math.max(this.probeLastUser(now.getTime()) ?? 0, Date.parse(this.state.lastTalkAt ?? '') || 0),
     });
     if (!pulse) return;
@@ -2780,7 +2865,7 @@ export class CompanionWorld implements World {
     // 等待投递期间可能已逛到别处或回家，不能用旧快照覆盖新行程。
     const current = readOutingState(this.dataDir);
     if (current.session?.id !== session.id) return;
-    current.session.lastPulseAt = now.getTime();
+    current.session.lastPulseAt = Math.max(current.session.lastPulseAt ?? 0, now.getTime());
     if (delivered) {
       (current.session.usedMoments ??= []).push(pulse.moment);
       if (pulse.returning) current.session.returnReminded = true;

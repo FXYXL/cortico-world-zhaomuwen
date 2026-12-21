@@ -337,7 +337,7 @@ test('面板地点、心愿、手账、旅拍与纪念墙串联，同一趟重�
   assert.equal(readMilestones(dir).length, 1);
 });
 
-test('普通回合捕获同游气泡与正文，清理标签、去重，独行、回家和中止不记录', async (t) => {
+test('普通回合捕获独行分享、同游气泡与正文，清理标签、去重，回家和中止不记录', async (t) => {
   const { world, rpc, dir, cfg } = setup(t);
   const tap = world.outputTap();
   const say = (script: string) => {
@@ -350,7 +350,8 @@ test('普通回合捕获同游气泡与正文，清理标签、去重，独行�
   assert.equal(existsSync(join(dir, 'outing', 'state.json')), false);
   await rpc('outing_go', { place: '海洋馆', notify: false });
   say('一个人');
-  assert.deepEqual(readOutingState(dir).session?.interactions, []);
+  say('【微笑】一个人');
+  assert.deepEqual(readOutingState(dir).session?.interactions?.map((i) => i.text), ['一个人']);
   await rpc('outing_home', { notify: false });
   await rpc('outing_go', { place: '海洋馆', companion: '小满', notify: false });
   await rpc('outing_wander', { spot: '水母厅', notify: false });
@@ -382,6 +383,44 @@ test('普通回合捕获同游气泡与正文，清理标签、去重，独行�
   say('回家啦');
   assert.deepEqual(readOutingState(dir).trips[0].interactions?.map((i) => i.text),
     ['你看！ 好像小伞。', '喜欢吗？', '蓝色的。', '再看一眼。', '一起走吧。']);
+});
+
+test('独行只在出发、逛站、旅拍、轻唤和已送达漫游事件后十分钟内收录，闲聊与回话不续期', async (t) => {
+  const { world, dir, rpc } = setup(t);
+  t.mock.timers.enable({ apis: ['Date'], now: Date.parse('2026-05-08T15:00:00+08:00') });
+  const move = (mins: number) => t.mock.timers.tick(mins * 60_000);
+  const reply = (delta: string) => {
+    world.outputTap().onEvent({ type: 'response.output_text.delta', delta });
+    world.onTurnEnded();
+  };
+  await rpc('outing_go', { place: '海洋馆', notify: false });
+  move(10);
+  reply('刚进门');
+  move(1);
+  const internal = world as unknown as { state: CompanionState };
+  internal.state.lastTalkAt = new Date().toISOString();
+  reply('普通聊天');
+  await rpc('outing_wander', { spot: '水母厅', notify: false });
+  reply('像小伞');
+  move(11);
+  const state = readOutingState(dir);
+  state.session!.photos.push({ id: 'a', at: Date.now(), spot: '水母厅', angle: '仰望' });
+  writeOutingState(dir, state);
+  reply('给你看照片');
+  move(11);
+  await rpc('outing_pulse');
+  reply('继续逛逛');
+  move(11);
+  const event = { source: world.id, type: 'companion.outing.pulse' };
+  world.onEventsSettled([event], 'discarded');
+  reply('未送达');
+  world.onEventsSettled([event], 'delivered');
+  reply('还想看鲸鱼');
+  move(11);
+  reply('聊点别的');
+  const entries = readOutingState(dir).session!.interactions!;
+  assert.deepEqual(entries.map((i) => i.text), ['刚进门', '像小伞', '给你看照片', '继续逛逛', '还想看鲸鱼']);
+  assert.ok(entries.slice(1).every((i) => i.by === 'companion' && i.kind === 'say' && i.spot === '水母厅'));
 });
 
 test('沉寂超过十二分钟不收系统轮，主人互动和本轮同游事件能恢复捕获', async (t) => {
@@ -616,6 +655,55 @@ test('自写明信片与自由拾物入册，最新一件自动摆进房间，�
   assert.doesNotMatch(solo.message, /已摆上|已自然归位/);
 });
 
+test('手动轻唤越过次数与冷却即时换景，中途汇合沿用原行程且开场白只记录一次', async (t) => {
+  const { world, rpc, dir } = setup(t);
+  const invoke = (method: string, args = {}) => rpc<OutingActionResult>(method, args);
+  const events: Array<{ type: string; text: string; meta: { joined?: boolean; tripId: string }; trigger: string }> = [];
+  Object.assign(world, { host: { async pushEvent(event: typeof events[number], options: { trigger: string }) {
+    events.push({ ...event, trigger: options.trigger });
+    return { cursor: events.length };
+  } } });
+  assert.equal((await invoke('outing_pulse')).ok, false);
+  assert.equal((await invoke('outing_join')).ok, false);
+  await invoke('outing_go', { place: '海洋馆', notify: false });
+  await invoke('outing_wander', { spot: '水母厅', notify: false });
+  const state = readOutingState(dir);
+  const session = state.session!;
+  session.pulseCount = 5;
+  session.lastPulseAt = Date.now();
+  writeOutingState(dir, state);
+  const first = await invoke('outing_pulse');
+  const second = await invoke('outing_pulse');
+  assert.ok(first.ok && first.delivered && second.delivered);
+  assert.equal(second.session?.pulseCount, 7);
+  assert.ok(second.session!.lastPulseAt! >= session.lastPulseAt);
+  assert.equal(second.session!.usedMoments!.length, session.usedMoments!.length + 2);
+  assert.notEqual(first.session?.usedMoments?.at(-1), second.session?.usedMoments?.at(-1));
+  assert.deepEqual(readOutingState(dir).session, second.session);
+  assert.ok(events.every((e) => e.type === 'companion.outing.pulse' && e.text.includes('途中轻唤')));
+  const joined = await invoke('outing_join', { companion: ' 小满 ', text: ' 我来啦！ ' });
+  assert.ok(joined.ok && joined.delivered);
+  assert.equal(joined.session?.companion, '小满');
+  assert.equal(joined.session?.id, session.id);
+  assert.equal(joined.session?.pulseCount, 7);
+  assert.match(events[2].text, /【朝暮温 · 中途汇合】.*小满.*深海海洋馆 · 水母厅.*「我来啦！」/);
+  assert.equal(events[2].type, 'companion.outing.interact');
+  assert.deepEqual(events[2].meta, { tripId: session.id, joined: true });
+  assert.match((await invoke('outing_join', { text: '重复' })).message, /已经在同行/);
+  assert.equal(events.length, 3);
+  assert.ok(events.every((e) => e.trigger === 'flush'));
+  const entries = readOutingState(dir).session!.interactions!;
+  assert.equal(entries.length, 1);
+  assert.deepEqual(entries[0], {
+    id: entries[0].id, at: entries[0].at, by: 'owner', kind: 'say', text: '我来啦！', spot: '水母厅',
+  });
+  await invoke('outing_home', { notify: false });
+  await invoke('outing_go', { place: '早市', notify: false });
+  const quiet = await invoke('outing_join');
+  assert.ok(quiet.session?.companion);
+  assert.deepEqual(quiet.session?.interactions, []);
+});
+
 test('世界捕获当前外出段，轻唤和返程以 debounce 投递，写回节拍并防止重复', async (t) => {
   const { world, cfg, rpc, dir } = setup(t);
   const now = new Date('2026-05-08T07:00:00Z');
@@ -648,9 +736,11 @@ test('世界捕获当前外出段，轻唤和返程以 debounce 投递，写回�
   await tick(40);
   assert.equal(readOutingState(dir).session?.pulseCount, 2);
   await tick(52);
+  assert.equal(readOutingState(dir).session?.pulseCount, 3);
+  await tick(55);
   await tick(70);
-  assert.equal(push.mock.callCount(), 3);
-  assert.match(push.mock.calls[2].arguments[1], /准备回家/);
+  assert.equal(push.mock.callCount(), 4);
+  assert.match(push.mock.calls[3].arguments[1], /准备回家/);
   assert.ok(readOutingState(dir).session?.returnReminded);
 });
 
@@ -788,6 +878,58 @@ async function scheduledOuting(t: TestContext, companion = '小满') {
   return { ...env, internal, plan, events, host, move };
 }
 
+test('下一段仍在外面时，自动收尾和默认结算都用离场口吻', async (t) => {
+  const { internal, world, events, move, rpc, dir, plan } = await scheduledOuting(t, '');
+  const next = plan.items.find((item) => item.start === '16:00')!;
+  next.location = '图书馆';
+  writeDayPlan(dir, plan);
+  move(25);
+  await (world as unknown as { tickOuting(now: Date): Promise<void> }).tickOuting(new Date());
+  assert.match(events[0].text, /离场提醒[\s\S]*图书馆/);
+  assert.equal(internal.life.getTodayDashboardLive()?.nextSegment?.location, '图书馆');
+  const result = await rpc<OutingActionResult>('outing_home');
+  assert.ok(result.leaving);
+  assert.match(events[1].text, /接下来还在外面/);
+  assert.doesNotMatch(result.message + events[1].text, /已回家|回家啦/);
+});
+
+test('转场询问先于旧安排补推，保留手账、实录和房间拾物，下一站由她确认', async (t) => {
+  const { dir, rpc, internal, plan, events, move } = await scheduledOuting(t);
+  await rpc('outing_wander', { spot: '石拱门', keepsake: '玻璃珠', notify: false });
+  move(30);
+  await internal.life.tick();
+  const result = await rpc<OutingActionResult>('outing_home', {
+    finishMode: 'continue', askText: '想看小鲸鱼吗？', nextPlaceId: 'aquarium',
+    note: '慢悠悠走', postcard: '下次再见', placeInRoom: true,
+  });
+  assert.ok(result.ok && result.delivered && result.leaving);
+  assert.equal(result.trip?.note, '慢悠悠走');
+  assert.equal(result.trip?.postcard, '下次再见');
+  assert.equal(readOutingState(dir).session, null);
+  assert.equal(readOutingState(dir).trips.length, 1);
+  assert.equal(readDayActual(dir, plan.date).done.length, 1);
+  assert.equal(readRoomState(dir).character.outing, undefined);
+  assert.ok(readOutingKeepsakes(dir)[0].roomPlacement);
+  assert.deepEqual(events.map((e) => e.type), ['companion.outing.home', 'companion.life.moment']);
+  assert.match(events[0].text, /^【朝暮温 · 准备转场】.*小满.*老街早市.*「想看小鲸鱼吗？」.*提议接着去「深海海洋馆」/);
+  assert.match(events[1].text, /这是之前的安排/);
+  assert.doesNotMatch(events.map((e) => e.text).join(''), /回家啦|回到家|刚回家/);
+});
+
+test('转场可让她决定下一站，工具也支持直接提议地点名与限长问话', async (t) => {
+  const { world, rpc, events } = await scheduledOuting(t);
+  await rpc('outing_home', { finishMode: 'continue' });
+  assert.match(events[0].text, /准备转场.*问问你要不要接着去别处逛逛/);
+  assert.doesNotMatch(events[0].text, /他对你说|他提议/);
+  const tool = world.tools().find((s) => s.name === 'companion_outing')!;
+  await tool.handler({ action: 'go', place: '海洋馆', companion: '小满' }, ctx);
+  const answer = await tool.handler({
+    action: 'home', finishMode: 'continue', nextPlaceName: '海边', askText: '呀'.repeat(601),
+  }, ctx);
+  assert.match(String(answer), /准备转场.*「呀{600}」.*「海边」/);
+  assert.equal(events.length, 1);
+});
+
 test('漫游保留现场状态和穿搭，连续跨段写盘合并，面板先通知回家再补推一次', async (t) => {
   const { dir, rpc, internal, plan, events, move } = await scheduledOuting(t);
   const { state, life } = internal;
@@ -901,3 +1043,20 @@ for (const condition of ['跨日', '生活引擎关闭', '关闭时段通知']) 
     assert.deepEqual(events.map((event) => event.type), ['companion.outing.home']);
   });
 }
+
+test('请她亲笔写手账收尾或转场时不抢先结账，发通知引导伴侣调用 home 亲笔收好', async (t) => {
+  const { dir, rpc, events } = await scheduledOuting(t);
+  const res = await rpc<OutingActionResult>('outing_ask_finish', {
+    finishMode: 'continue',
+    askText: '再去江边吹会儿风吗？',
+    nextPlaceId: 'aquarium',
+    placeInRoom: true,
+  });
+  assert.ok(res.ok && res.delivered && res.session);
+  assert.ok(readOutingState(dir).session, '请她亲笔写时不应提前清空活跃会话');
+  assert.equal(readOutingState(dir).trips.length, 0);
+  assert.equal(readOutingState(dir).session?.interactions?.at(-1)?.text, '再去江边吹会儿风吗？');
+  assert.equal(events.length, 1);
+  assert.equal(events[0].type, 'companion.outing.home');
+  assert.match(events[0].text, /准备转场.*「再去江边吹会儿风吗？」.*提议接着去「深海海洋馆」.*companion_outing\(action="home".*placeInRoom=true/);
+});

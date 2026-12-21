@@ -16,6 +16,7 @@ const tabs = [
 ] as const;
 type Tab = typeof tabs[number][0];
 type Mutation = 'outing_interact' | 'outing_go' | 'outing_wander' | 'outing_home' | 'outing_place_save' | 'outing_place_delete'
+  | 'outing_pulse' | 'outing_join' | 'outing_ask_finish'
   | 'outing_place_reset' | 'outing_trip_bind_photo' | 'outing_trip_star' | 'outing_trip_promote_milestone'
   | 'outing_nearby_collect' | 'outing_keepsake_collect' | 'outing_keepsake_set_sticker'
   | 'outing_trip_delete' | 'outing_keepsake_place_room' | 'outing_keepsake_remove_room'
@@ -110,7 +111,7 @@ export function OutingView({ ctx, dashboard, initialSubTab, initialDate, targetI
       const args = Array.isArray(payload) ? payload : [payload];
       const res = await ctx.invoke<Result>(method, args);
       if (res.ok === false) throw new Error(res.message || '记录已变化，请刷新后再试。');
-      if ((method === 'outing_interact' || method === 'outing_keepsake_collect') && res.session) {
+      if (res.session && ['outing_interact', 'outing_keepsake_collect', 'outing_pulse', 'outing_join', 'outing_ask_finish'].includes(method)) {
         const session = res.session;
         setData((previous) => previous && { ...previous, session });
         setNotice(res.message || '互动已记下。');
@@ -118,7 +119,9 @@ export function OutingView({ ctx, dashboard, initialSubTab, initialDate, targetI
       }
       if (res.trip) {
         switchTab('trips');
-        const message = res.trip.fulfilledWishIds.length ? '已回家，手账已收好，心愿也赴约了。' : '已回家，手账已收好。';
+        const message = success
+          ? res.delivered === false ? '已收好这站手账，伴侣暂未确认收到邀约。' : success
+          : (res.leaving ? '已收好这站手账' : '已回家，手账已收好') + (res.trip.fulfilledWishIds.length ? '，心愿也赴约了。' : '。');
         const placement = res.message?.split('\n').find((line) => line.includes('已摆上小房间架子') || line.startsWith('这次没能摆进小房间'));
         setNotice(message + (placement || ''));
       } else if (res.session) {

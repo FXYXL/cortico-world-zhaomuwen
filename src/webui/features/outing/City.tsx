@@ -1,10 +1,10 @@
 import { useEffect, useReducer, useRef, useState, type FormEvent } from 'react';
-import { Camera, Check, ChevronDown, Compass, Footprints, Heart, Home, Image, MapPin, Send, Sun, X } from 'lucide-react';
+import { Camera, Check, ChevronDown, Compass, Footprints, Handshake, Heart, Home, Image, MapPin, Send, Sparkles, Sun, X } from 'lucide-react';
 import { OUTING_THEME_LABELS } from '../../../outing/types.ts';
-import { actionBasketReducer, initialActionBasket, routeText } from './presentation.ts';
+import { actionBasketReducer, departureMode, initialActionBasket, routeText } from './presentation.ts';
 import { Nearby } from './Nearby.tsx';
 import { NearbyPhotos } from './NearbyPhotos.tsx';
-import type { OutingInteractInput, OutingSession } from '../../api/types.ts';
+import type { OutingHomeInput, OutingInteractInput, OutingSession } from '../../api/types.ts';
 import type { OutingProps } from './OutingView.tsx';
 import { DepartureControls, GiftMark, GiftTags, InteractionBubble, localMinute, OutingDialog, PagedGrid, phases, TripMeta, type Place } from './Shared.tsx';
 
@@ -36,17 +36,89 @@ type LiveProps = Pick<OutingProps, 'busy' | 'run'> & { session: OutingSession };
 
 type CurrentProps = LiveProps & Pick<OutingProps, 'ctx' | 'data' | 'builtins' | 'petName'>;
 
-function Conversation({ ctx, session, busy, run, petName, builtins, data }: CurrentProps) {
+function LiveMessages({ ctx, session, busy, run, petName, builtins, data }: CurrentProps) {
+  const messages = useRef<HTMLDivElement>(null);
+  const entries = [...(session.interactions ?? [])];
+  if (session.photos.length) {
+    const shown = new Set(entries.filter((entry) => entry.kind === 'photo').map((entry) => entry.galleryId));
+    for (const photo of session.photos) {
+      if (!photo.galleryId || shown.has(photo.galleryId)) continue;
+      entries.push({ ...photo, by: 'companion', kind: 'photo', text: photo.angle });
+      shown.add(photo.galleryId);
+    }
+    entries.sort((a, b) => a.at - b.at);
+  }
+  useEffect(() => {
+    if (messages.current) messages.current.scrollTop = messages.current.scrollHeight;
+  }, [entries.length]);
+
+  return <div className="cw-stack-sm cw-outing-messages" ref={messages} role="log" aria-label={session.companion ? '同行对话' : '沿途分享'}>
+    {!entries.length && !session.companion && <span>等她捎来路上的第一条分享吧。</span>}
+    {entries.map((entry) => <InteractionBubble ctx={ctx} live={{ session, busy, run, builtins, data }}
+      key={entry.id} entry={entry} owner={session.companion} petName={petName} />)}
+  </div>;
+}
+
+function Solo(props: CurrentProps) {
+  const { session, busy, run, data } = props;
+  const [joining, setJoining] = useState(false);
+  const [companion, setCompanion] = useState(() => departureMode(data.ownerName).companion);
+  const [text, setText] = useState('');
+  return (
+    <section className="cw-card cw-stack cw-outing-paper">
+      <div className="cw-outing-row">
+        <strong className="cw-outing-title"><Compass size={18} /> 独行实况 · {session.placeName}</strong>
+        <span className="cw-pill tone-ok">她正独自逛着</span>
+        <TripMeta trip={session} />
+      </div>
+      <section className="cw-stack-sm">
+        <strong>她的沿途动态</strong>
+        {!!session.visited.length && <ol className="cw-outing-timeline">
+          {[...session.visited].sort((a, b) => a.at - b.at).map((step) => (
+            <li key={step.spot}>
+              <strong>{localMinute(step.at)} · {step.spot}</strong>
+              {(step.note || step.moment) && <span className="cw-outing-note"> · {step.note || step.moment}</span>}
+            </li>
+          ))}
+        </ol>}
+        <GiftTags trip={session} />
+        <LiveMessages {...props} />
+      </section>
+      <div className="cw-chips cw-outing-rule">
+        <button className="cw-btn" disabled={busy} onClick={() => run('outing_pulse', [])}>
+          <Sparkles size={15} />轻轻唤她继续逛
+        </button>
+        <button className="cw-btn is-primary" disabled={busy} aria-expanded={joining} onClick={() => setJoining(!joining)}>
+          <Handshake size={15} />中途加入同行
+        </button>
+      </div>
+      {joining && <form className="cw-stack-sm cw-outing-station" onSubmit={(e) => {
+        e.preventDefault();
+        void run('outing_join', { companion, text });
+      }}>
+        <label>同行称呼<input className="cw-input" maxLength={80} value={companion} disabled={busy}
+          onChange={(e) => setCompanion(e.target.value)} /></label>
+        <label>开场白（可选）<textarea rows={2} className="cw-input" maxLength={600} value={text} disabled={busy}
+          placeholder="我也忙完啦，这就过来找你一起逛！" onChange={(e) => setText(e.target.value)} /></label>
+        <button className="cw-btn is-primary" disabled={busy}>去找她汇合</button>
+      </form>}
+      <div className="cw-chips">
+        <button className="cw-btn is-sm is-ghost" disabled={busy}
+          onClick={() => run('outing_ask_finish', { finishMode: 'home' })}>请她亲笔写手账收尾</button>
+        <button className="cw-btn is-sm is-ghost" disabled={busy}
+          onClick={() => run('outing_home', {})}>直接代她收好手账</button>
+      </div>
+    </section>
+  );
+}
+
+function Conversation(props: CurrentProps) {
+  const { busy, run } = props;
   const [{ open, action }, dispatch] = useReducer(actionBasketReducer, initialActionBasket);
   const basket = useRef<HTMLButtonElement>(null);
   const [text, setText] = useState('');
   const [custom, setCustom] = useState(savedActions);
   const [draft, setDraft] = useState<string>();
-  const messages = useRef<HTMLDivElement>(null);
-  const entries = session.interactions ?? [];
-  useEffect(() => {
-    if (messages.current) messages.current.scrollTop = messages.current.scrollHeight;
-  }, [entries.length]);
 
   function save(items: string[]) {
     setCustom(items);
@@ -79,10 +151,7 @@ function Conversation({ ctx, session, busy, run, petName, builtins, data }: Curr
   return (
     <section className="cw-stack-sm">
       <strong>同行互动</strong>
-      <div className="cw-stack-sm cw-outing-messages" ref={messages} role="log" aria-label="同行对话">
-        {entries.map((entry) => <InteractionBubble ctx={ctx} live={{ session, busy, run, builtins, data }}
-          key={entry.id} entry={entry} owner={session.companion} petName={petName} />)}
-      </div>
+      <LiveMessages {...props} />
       <form className="cw-stack-sm" onSubmit={send} onKeyDown={(e) => {
         if (!open || e.key !== 'Escape' || e.nativeEvent.isComposing) return;
         e.preventDefault();
@@ -164,7 +233,7 @@ function Suggestions({ options, value, change }: { options: string[]; value: str
   ))}</div>;
 }
 
-function Current(props: CurrentProps) {
+function Together(props: CurrentProps) {
   const { session, busy, run, data } = props;
   const { place, visited } = session;
   const remaining = place.spots.filter((s) => !visited.some((v) => v.spot === s));
@@ -177,6 +246,13 @@ function Current(props: CurrentProps) {
   const [postcard, setPostcard] = useState('');
   const [placeInRoom, setPlaceInRoom] = useState(false);
   const [reflection, setReflection] = useState('');
+  const [continuing, setContinuing] = useState(false);
+  const [askText, setAskText] = useState('');
+  const [nextPlaceId, setNextPlaceId] = useState('');
+  const [letCompanionWrite, setLetCompanionWrite] = useState(true);
+  const destinations = data.places.filter((p) => p.id !== session.placeId);
+  const destination = destinations.find((p) => p.id === nextPlaceId);
+  const journal = { note: reflection, postcard, placeInRoom };
   const pending = !!(spot.trim() || gift.trim() || angle.trim() || note.trim());
 
   async function wander(e: FormEvent) {
@@ -192,7 +268,7 @@ function Current(props: CurrentProps) {
   return (
     <section className="cw-card cw-stack cw-outing-paper">
       <div className="cw-outing-row">
-        <strong className="cw-outing-title"><Compass size={18} /> {session.companion ? '双人同游' : '漫游实况'} · {session.placeName}</strong>
+        <strong className="cw-outing-title"><Compass size={18} /> 双人同游 · {session.placeName}</strong>
         <TripMeta trip={session} />
       </div>
       <div className="cw-chips">
@@ -225,23 +301,64 @@ function Current(props: CurrentProps) {
           <button className="cw-btn" disabled={busy || !(spot.trim() || next)}><Footprints size={14} />逛下一处</button>
         </form>
       </div>
-      <div className="cw-outing-grid is-small cw-outing-rule">
-        <label>手账感言<textarea rows={2} className="cw-input" maxLength={300} placeholder="想把什么留给今天？" value={reflection}
-          onChange={(e) => setReflection(e.target.value)} /></label>
-        <label>自定义明信片寄语<textarea rows={2} className="cw-input" maxLength={600} placeholder="留空自动写一张明信片" value={postcard}
-          onChange={(e) => setPostcard(e.target.value)} /></label>
-      </div>
-      <div className="cw-outing-row">
+      <div className="cw-outing-row cw-outing-rule">
+        <label className="cw-chips">
+          <input type="checkbox" checked={letCompanionWrite} onChange={(e) => setLetCompanionWrite(e.target.checked)} />
+          请她亲笔写手账感言和明信片
+        </label>
         {!!data.roomsSummary.length && !!session.keepsakes.length && (
           <label className="cw-chips">
             <input type="checkbox" checked={placeInRoom} onChange={(e) => setPlaceInRoom(e.target.checked)} />
             把带回的新拾物直接摆进小房间（最后一件）
           </label>
         )}
-        {pending && <span>先逛下一处，收好这次的记录再回家。</span>}
-        <button className="cw-btn is-primary" disabled={busy || pending}
-          onClick={() => run('outing_home', { note: reflection, postcard, placeInRoom })}><Home size={14} />回家结算</button>
       </div>
+      {!letCompanionWrite && (
+        <div className="cw-outing-grid is-small">
+          <label>手账感言<textarea rows={2} className="cw-input" maxLength={300} placeholder="想把什么留给今天？" value={reflection}
+            onChange={(e) => setReflection(e.target.value)} /></label>
+          <label>自定义明信片寄语<textarea rows={2} className="cw-input" maxLength={600} placeholder="留空自动写一张明信片" value={postcard}
+            onChange={(e) => setPostcard(e.target.value)} /></label>
+        </div>
+      )}
+      <div className="cw-outing-row">
+        {pending && <span>先逛下一处，收好这次的记录再离开。</span>}
+        <div className="cw-chips">
+          <button className="cw-btn is-primary" disabled={busy || pending}
+            onClick={() => letCompanionWrite
+              ? run('outing_ask_finish', { finishMode: 'home', placeInRoom })
+              : run('outing_home', journal)}>
+            <Home size={14} />{letCompanionWrite ? '请她收尾回家' : '直接回家结算'}
+          </button>
+          <button className="cw-btn" disabled={busy || pending} aria-expanded={continuing}
+            onClick={() => setContinuing(!continuing)}><Compass size={14} />离开这站 · 问她接着逛</button>
+        </div>
+      </div>
+      {continuing && <form className="cw-stack-sm cw-outing-station" onSubmit={async (e) => {
+        e.preventDefault();
+        if (busy || pending) return;
+        const nextPayload = destination ? { nextPlaceId: destination.id, nextPlaceName: destination.name } : {};
+        if (letCompanionWrite) {
+          if (await run('outing_ask_finish', { finishMode: 'continue', askText, placeInRoom, ...nextPayload })) {
+            setAskText('');
+            setContinuing(false);
+          }
+          return;
+        }
+        const input: OutingHomeInput = { ...journal, finishMode: 'continue', askText, ...nextPayload };
+        void run('outing_home', input, '已收好这站手账，并问她要不要接着逛啦～');
+      }}>
+        <label>想对她说的话<textarea rows={2} className="cw-input" maxLength={600} value={askText} disabled={busy}
+          placeholder="这里逛得差不多啦，还想不想再去别处转转？" onChange={(e) => setAskText(e.target.value)} /></label>
+        <label>下一站意向<select className="cw-input" value={destination?.id ?? ''} disabled={busy}
+          onChange={(e) => setNextPlaceId(e.target.value)}>
+          <option value="">由她决定 / 看接下来的安排</option>
+          {destinations.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
+        </select></label>
+        <button className="cw-btn is-primary" disabled={busy || pending}>
+          {letCompanionWrite ? '请她写完这站手账并回答' : '直接收好这站并问她'}
+        </button>
+      </form>}
     </section>
   );
 }
@@ -271,6 +388,7 @@ export function City(props: OutingProps & { open: (id: string) => void }) {
     }
   }
   const { places, session, weather, timePhase } = data;
+  const Current = session?.companion ? Together : Solo;
   const matches = places.filter((p) => p.wished && p.hoursState !== 'closed' && p.fit >= 0 && weather.text);
   const visible = places.filter((p) => {
     const match = filter === 'all' || filter === p.theme || filter === p.weatherFit

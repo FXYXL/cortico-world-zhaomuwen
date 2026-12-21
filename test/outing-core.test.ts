@@ -7,7 +7,7 @@ import { COMPANION_CONFIG_GROUPS, companionDefaults } from '../src/config.ts';
 import { BUILTIN_OUTING_PLACES } from '../src/outing/presets.ts';
 import {
   buildOutingEnvLine, classifyWeatherForOuting, evaluateOutingPulse, evaluatePlaceHours, handleCompanionOutingTool,
-  isLoungewearOutfit, rankOutingPlaces, resolveOutingTimePhase, resolvePlaceSceneName, type OutingToolContext,
+  isLoungewearOutfit, isNextSegmentAway, rankOutingPlaces, resolveOutingTimePhase, resolvePlaceSceneName, type OutingToolContext,
 } from '../src/outing/service.ts';
 import {
   addOutingWish, bindOutingPhotoGalleryId, clearKeepsakeRoomPlacement, deleteCustomOutingPlace,
@@ -473,40 +473,93 @@ test('同一趟折返合并笔记与拾物，保留首访顺序和最新位置�
   assert.match(await call('wander', { spot: '窗' }), /^窗（本趟第 1 站 · 还没逛：南窗/);
 });
 
-test('途中轻唤按时段分配，近期聊天、互动、漫游、睡眠和免打扰优先', async (t) => {
+test('自由漫游按角落数决定步频和上限，逛完后只在静止三小时提醒收尾', async (t) => {
   const { dataDir, call } = setup(t);
   await call('go', { place: '海洋馆' });
   await call('wander', { spot: '海底' });
   const s = readOutingState(dataDir).session!;
   const at = (mins: number) => s.startedAt + mins * 60_000;
   const options = (minutes: number) => ({ now: new Date(at(minutes)) });
-  assert.equal(evaluateOutingPulse(s, options(29)), null);
-  assert.equal(evaluateOutingPulse(s, { ...options(30), lastUserAt: at(19) }), null);
-  assert.equal(evaluateOutingPulse(s, { ...options(30), sleeping: true }), null);
-  assert.equal(evaluateOutingPulse(s, { ...options(30), quiet: true }), null);
-  const first = evaluateOutingPulse(s, options(30))!;
+  assert.equal(evaluateOutingPulse(s, options(11)), null);
+  assert.equal(evaluateOutingPulse(s, { ...options(12), lastUserAt: at(8) }), null);
+  assert.equal(evaluateOutingPulse(s, { ...options(12), sleeping: true }), null);
+  assert.equal(evaluateOutingPulse(s, { ...options(12), quiet: true }), null);
+  const first = evaluateOutingPulse(s, { ...options(12), lastUserAt: at(7) })!;
   assert.equal(first.returning, false);
   assert.match(first.text, /深海海洋馆[\s\S]*已逛：海底隧道.*还没逛：水母厅/);
-  assert.equal(evaluateOutingPulse({ ...s, pulseCount: 1, lastPulseAt: at(30) }, options(59)), null);
-  assert.ok(evaluateOutingPulse({ ...s, pulseCount: 1, lastPulseAt: at(30) }, options(60)));
-  assert.equal(evaluateOutingPulse({ ...s, pulseCount: 2 }, options(100)), null);
-  assert.equal(evaluateOutingPulse({ ...s, pulseCount: 2 }, options(180))?.returning, true);
+  assert.equal(evaluateOutingPulse({ ...s, pulseCount: 1, lastPulseAt: at(15) }, options(26)), null);
+  assert.ok(evaluateOutingPulse({ ...s, pulseCount: 1, lastPulseAt: at(15) }, options(27)));
+  assert.ok(evaluateOutingPulse({ ...s, pulseCount: 3 }, options(100)));
+  assert.equal(evaluateOutingPulse({ ...s, pulseCount: 4 }, options(100)), null);
+  s.place.spots = s.place.spots.slice(0, 2);
+  assert.equal(evaluateOutingPulse(s, options(21)), null);
+  assert.ok(evaluateOutingPulse(s, options(22)));
+  assert.equal(evaluateOutingPulse({ ...s, pulseCount: 2 }, options(90)), null);
+  s.visited.push({ spot: '水母厅', at: at(10), note: '' });
+  assert.equal(evaluateOutingPulse(s, options(189)), null);
+  assert.equal(evaluateOutingPulse(s, options(190))?.returning, true);
   assert.equal(evaluateOutingPulse({ ...s, returnReminded: true }, options(200)), null);
+});
+
+test('日程轻唤按时长、角落和活动冷却排拍，返程只防三分钟内撞车', async (t) => {
+  const { dataDir, call } = setup(t);
+  await call('go', { place: '海洋馆' });
+  const s = readOutingState(dataDir).session!;
+  const at = (mins: number) => s.startedAt + mins * 60_000;
+  const pulse = (mins: number, user?: number) => evaluateOutingPulse(s, {
+    now: new Date(at(mins)), lastUserAt: user === undefined ? undefined : at(user),
+  });
   s.segmentEndMinutes = 960;
-  assert.equal(evaluateOutingPulse(s, options(19)), null);
-  assert.ok(evaluateOutingPulse(s, options(20)));
+  assert.equal(pulse(13), null);
+  assert.equal(pulse(14, 9), null);
+  assert.ok(pulse(14, 8));
   s.pulseCount = 1;
-  s.lastPulseAt = at(20);
-  assert.ok(evaluateOutingPulse(s, options(40)));
+  s.lastPulseAt = at(22);
+  assert.equal(pulse(27), null);
+  assert.ok(pulse(28));
   s.pulseCount = 2;
-  s.lastPulseAt = at(40);
-  assert.equal(evaluateOutingPulse(s, options(51)), null);
-  assert.equal(evaluateOutingPulse(s, options(52))?.returning, true);
-  s.visited[0].at = at(45);
-  assert.equal(evaluateOutingPulse(s, options(52)), null);
-  s.interactions = [{ by: 'owner', id: 'a', kind: 'say', text: '等我', at: at(55) }];
-  assert.equal(evaluateOutingPulse(s, options(61)), null);
-  assert.match(evaluateOutingPulse(s, options(67))!.text, /准备回家/);
+  assert.equal(pulse(39), null);
+  assert.ok(pulse(40));
+  s.pulseCount = 3;
+  assert.equal(pulse(52), null);
+  assert.equal(pulse(53, 51), null);
+  assert.match(pulse(53, 50)!.text, /返程提醒[\s\S]*准备回家/);
+  s.interactions = [{ by: 'owner', id: 'a', kind: 'say', text: '等我', at: at(54) }];
+  assert.equal(pulse(56), null);
+  assert.ok(pulse(57)?.returning);
+
+  s.interactions = [];
+  s.lastPulseAt = undefined;
+  s.pulseCount = 0;
+  s.segmentEndMinutes = 910;
+  assert.equal(pulse(4), null);
+  assert.ok(pulse(5));
+  assert.ok(pulse(10)?.returning);
+  s.segmentEndMinutes = 1020;
+  s.place.spots = s.place.spots.slice(0, 2);
+  assert.equal(pulse(37), null);
+  assert.ok(pulse(38));
+  s.pulseCount = 2;
+  assert.equal(pulse(111), null);
+  assert.ok(pulse(112)?.returning);
+});
+
+test('离场提醒识别外出分类及非居家地点，写明下一段时间、活动与地点', async (t) => {
+  const { dataDir, call } = setup(t);
+  await call('go', { place: '海洋馆' });
+  const s = readOutingState(dataDir).session!;
+  const nextSegment = { start: '16:00', end: '17:00', activity: '读诗', category: 'personal', location: '图书馆' };
+  assert.equal(isNextSegmentAway(null), false);
+  for (const location of ['  ', '家里', ' 窗边的椅子', '房间里', '床边', '小窝', '客厅沙发']) {
+    assert.equal(isNextSegmentAway({ ...nextSegment, location }), false);
+  }
+  assert.ok(isNextSegmentAway({ ...nextSegment, category: 'outing', location: '家门口' }));
+  assert.ok(isNextSegmentAway(nextSegment));
+  s.segmentEndMinutes = 960;
+  const pulse = evaluateOutingPulse(s, { now: new Date(s.startedAt + 53 * 60_000), nextSegment })!;
+  assert.ok(pulse.returning);
+  assert.match(pulse.text, /【朝暮温 · 离场提醒】[\s\S]*16:00–17:00「读诗」 · 图书馆.*深海海洋馆.*companion_outing\(action="home"\)/);
+  assert.doesNotMatch(pulse.text, /该准备回家/);
 });
 
 test('实景赴约回执列出未完成心愿、实景线索与取景点，光影去重且第五次到访变为老地方', async (t) => {

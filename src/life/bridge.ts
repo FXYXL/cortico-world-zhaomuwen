@@ -280,7 +280,7 @@ export class LifeService {
       date: p.date, start: current.start, end: current.end, activity: current.activity, category: current.category,
       reason: 'deferred_outing', tripId: trip.id, deferredOuting,
     }, cfg.lifeSegmentNotifyMode === 'debounce' ? 'debounce' : 'flush');
-    this.host.mind('trigger', `漫游回家后补推原定安排：${current.start}–${current.end} ${current.activity}`, { tripId: trip.id, date: p.date });
+    this.host.mind('trigger', `漫游结束后补推原定安排：${current.start}–${current.end} ${current.activity}`, { tripId: trip.id, date: p.date });
     return delivered;
   }
 

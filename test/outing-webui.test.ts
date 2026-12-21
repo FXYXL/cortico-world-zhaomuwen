@@ -1,10 +1,59 @@
 import assert from 'node:assert/strict';
+import { realpathSync } from 'node:fs';
 import test from 'node:test';
+import { fileURLToPath } from 'node:url';
+import { createElement } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { createServer } from 'vite';
+import { BUILTIN_OUTING_PLACES } from '../src/outing/presets.ts';
 import {
   actionBasketReducer, initialActionBasket,
   departureMode, editorHours, focusOutingDialog, giftCategories, mergePoiPhotos, interactionText, localDateTime, localMinute, mapOffset, mapPosition, mergeNearby, pageGroups, panCenter, postcardSummary,
   radarPosition, routeText, tripDay, tripTime,
 } from '../src/webui/features/outing/presentation.ts';
+
+test('城中实况按同行状态渲染，独行只读足迹和旅拍，汇合后开放面对面互动和续逛', async (t) => {
+  const root = realpathSync.native(fileURLToPath(new URL('..', import.meta.url)));
+  const server = await createServer({
+    root,
+    configFile: false, esbuild: { jsx: 'automatic' }, optimizeDeps: { noDiscovery: true },
+    ssr: { external: ['react', 'react-dom'] },
+    server: { middlewareMode: true, hmr: false, watch: null },
+  });
+  t.after(() => server.close());
+  const { City } = await server.ssrLoadModule('/src/webui/features/outing/City.tsx');
+  const place = BUILTIN_OUTING_PLACES.find((p) => p.id === 'aquarium')!;
+  const at = Date.now();
+  const render = (companion: string) => renderToStaticMarkup(createElement(City, {
+    builtins: { room: true }, petName: '小温',
+    data: {
+      places: [], roomsSummary: [{ id: 'main', name: '小屋' }], ownerName: '小满',
+      session: {
+        id: 'trip', place, placeName: place.name, companion, startedAt: at, timePhase: 'morning',
+        visited: [{ spot: '水母厅', note: '一片小伞', at }], keepsakes: [{ name: '蓝玻璃珠' }],
+        photos: [{ id: 'photo', galleryId: 'gallery', at, angle: '水母' }],
+        interactions: [
+          { id: 'a', kind: 'say', by: 'companion', at, text: '这里好漂亮' },
+          { id: 'b', kind: 'photo', by: 'companion', at, galleryId: 'gallery', text: '水母' },
+        ],
+      },
+    },
+  }));
+  const solo = render('');
+  const pair = render('小满');
+  for (const label of ['独行实况 · 深海海洋馆', '她正独自逛着', '她的沿途动态', '轻轻唤她继续逛', '中途加入同行', '请她亲笔写手账收尾', '直接代她收好手账']) {
+    assert.ok(solo.includes(label) && !pair.includes(label), label);
+  }
+  for (const label of ['双人同游', '随手拾起', '逛逛角落', '动作篮', '对她说一句', '夸夸这张', '请她亲笔写手账感言和明信片', '请她收尾回家', '离开这站 · 问她接着逛']) {
+    assert.ok(pair.includes(label) && !solo.includes(label), label);
+  }
+  for (const html of [solo, pair]) {
+    for (const label of ['水母厅', '一片小伞', '蓝玻璃珠', '这里好漂亮', '取消封面', '挂小房间']) {
+      assert.ok(html.includes(label), label);
+    }
+    assert.equal(html.match(/挂小房间/g)?.length, 1);
+  }
+});
 
 test('动作篮默认收起，选择后收起并保留胶囊，连续管理自定义动作时保持展开', () => {
   assert.deepEqual(initialActionBasket, { open: false, action: '' });

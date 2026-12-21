@@ -116,12 +116,12 @@ const EVENTS: EventDescribe[] = [
   },
   {
     type: 'companion.outing.interact',
-    description: { zh: '同游期间主人说了一句话或做了一个动作。', en: 'The owner spoke or acted during the outing.' },
+    description: { zh: '主人中途加入同行，或在同游时说话、做动作。', en: 'The owner joined, spoke or acted during the outing.' },
     trigger: 'flush',
   },
   {
     type: 'companion.outing.pulse',
-    description: { zh: '漫游途中轻唤或返程提醒。', en: 'A gentle cue to explore or return home.' },
+    description: { zh: '漫游途中自动或手动轻唤，或提醒离场、返程。', en: 'An automatic or manual cue to explore, leave or return home.' },
     trigger: 'debounce',
   },
   {

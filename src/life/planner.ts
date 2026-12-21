@@ -857,7 +857,7 @@ export function buildSegmentMomentText(input: {
     const { placeName, companion, originalHm, skipped } = input.deferredOuting;
     const lines = [
       `【朝暮温 · 时段补推 · 这是之前的安排 · ${input.nowHm}】`,
-      `【这是之前的安排】${companion ? '你们' : '你'}刚才在「${placeName}」漫游时（原定 ${originalHm} 切换），日程原本安排的是：${cur.start}–${cur.end}「${cur.activity}」（${cur.location}）${cur.detail ? '——' + cur.detail : ''}。现在已经回到家啦，这是出门前的原定安排，按你此刻刚回家的心情继续或自由调整都行，不用生硬照搬。`,
+      `【这是之前的安排】${companion ? '你们' : '你'}刚才在「${placeName}」漫游时（原定 ${originalHm} 切换），日程原本安排的是：${cur.start}–${cur.end}「${cur.activity}」（${cur.location}）${cur.detail ? '——' + cur.detail : ''}。这一站的手账已经收好啦，按你此刻的心情继续或自由调整都行，不用生硬照搬。`,
     ];
     if (skipped?.length) {
       lines.push('漫游期间略过的原定安排：' + skipped.map((s) => `${s.start}–${s.end}「${s.activity}」`).join('、') + '。');

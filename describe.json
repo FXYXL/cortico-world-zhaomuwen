@@ -1223,7 +1223,7 @@
     },
     {
       "name": "companion_outing",
-      "description": "城中漫游。places 按心愿、天气和营业推荐8处，all 看全部，place 看图鉴。go 默认只抵达，等聊天或轻唤再 wander 逛角落、拾物、记旅拍。明确要求时才用 steps 连逛或 autoHome。home 回家写手账。journal 看最近手账或按 id 读详情。wish 管想去清单。save_place 按名收录或更新自建地点。nearby 用 query 查附近实景，按名 go 自动收录，save 可收录本次列表。",
+      "description": "城中漫游。places 按心愿、天气和营业推荐8处，all 看全部，place 看图鉴。go 默认只抵达，等聊天或轻唤再 wander 逛角落、拾物、记旅拍。明确要求时才用 steps 连逛或 autoHome。home 收好手账，finishMode=continue 询问续逛。journal 看最近手账或按 id 读详情。wish 管想去清单。save_place 按名收录或更新自建地点。nearby 用 query 查附近实景，按名 go 自动收录，save 可收录本次列表。",
       "parameters": {
         "type": "object",
         "additionalProperties": false,
@@ -1260,8 +1260,7 @@
             "type": "boolean"
           },
           "customThemeLabel": {
-            "type": "string",
-            "description": "自定义主题名"
+            "type": "string"
           },
           "theme": {
             "type": "string",
@@ -1285,6 +1284,23 @@
           "autoHome": {
             "type": "boolean"
           },
+          "finishMode": {
+            "type": "string",
+            "enum": [
+              "home",
+              "continue"
+            ]
+          },
+          "askText": {
+            "type": "string",
+            "maxLength": 600
+          },
+          "nextPlaceId": {
+            "type": "string"
+          },
+          "nextPlaceName": {
+            "type": "string"
+          },
           "spot": {
             "type": "string",
             "description": "角落简称或现场新角落，留空选未逛处"
@@ -1298,12 +1314,10 @@
             "description": "拾物自由分类"
           },
           "emoji": {
-            "type": "string",
-            "description": "拾物图标"
+            "type": "string"
           },
           "postcard": {
-            "type": "string",
-            "description": "回家寄语"
+            "type": "string"
           },
           "placeInRoom": {
             "type": "boolean",
@@ -1323,8 +1337,7 @@
             "type": "string"
           },
           "starred": {
-            "type": "boolean",
-            "description": "回家时珍藏"
+            "type": "boolean"
           },
           "op": {
             "type": "string",
@@ -1337,8 +1350,7 @@
             "description": "wish 操作，有地点默认添加"
           },
           "id": {
-            "type": "string",
-            "description": "心愿或手账编号"
+            "type": "string"
           },
           "desc": {
             "type": "string",
@@ -1572,16 +1584,16 @@
     {
       "type": "companion.outing.interact",
       "description": {
-        "zh": "同游期间主人说了一句话或做了一个动作。",
-        "en": "The owner spoke or acted during the outing."
+        "zh": "主人中途加入同行，或在同游时说话、做动作。",
+        "en": "The owner joined, spoke or acted during the outing."
       },
       "trigger": "flush"
     },
     {
       "type": "companion.outing.pulse",
       "description": {
-        "zh": "漫游途中轻唤或返程提醒。",
-        "en": "A gentle cue to explore or return home."
+        "zh": "漫游途中自动或手动轻唤，或提醒离场、返程。",
+        "en": "An automatic or manual cue to explore, leave or return home."
       },
       "trigger": "debounce"
     },

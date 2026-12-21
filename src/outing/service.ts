@@ -20,6 +20,12 @@ import {
 type Weather = Partial<WeatherSnapshot> | null;
 type Args = Record<string, unknown>;
 type HookResult = void | Promise<void>;
+type NextSegment = { start: string; end: string; activity: string; category: string; location: string };
+
+export function isNextSegmentAway(nextSegment?: NextSegment | null): boolean {
+  const location = nextSegment?.location?.trim();
+  return nextSegment?.category === 'outing' || (!!location && !/^(?:家|房间|房间里|卧室|客厅|床|书桌|窗边|饭桌|阳台|家里|小窝|沙发)/.test(location));
+}
 
 export interface OutingToolContext extends Pick<NearbyOptions,
   'outingNearbyEnabled' | 'outingNearbyAnchor' | 'outingNearbyRadiusKm' | 'weatherCity' | 'amapKey' | 'fetchImpl'> {
@@ -30,10 +36,11 @@ export interface OutingToolContext extends Pick<NearbyOptions,
   builtinRoomEnabled?: boolean;
   lifeEngineEnabled?: boolean;
   segmentEndMinutes?: number;
+  nextSegment?: NextSegment | null;
   hooks?: {
     onGo?: (session: OutingSession) => HookResult;
     onWander?: (session: OutingSession, step: OutingVisitStep) => HookResult;
-    onHome?: (trip: OutingTrip, deferred?: OutingSession['deferredSegment']) => HookResult;
+    onHome?: (trip: OutingTrip, deferred: OutingSession['deferredSegment'], leaving: boolean, invitation?: string) => HookResult;
   };
 }
 
@@ -195,7 +202,8 @@ function nextMoment(session: OutingSession, phase: OutingTimePhase, rainy: boole
     session.companion ? '说着说着，脚步就慢到了同一个拍子。' : '没赶时间，沿着来路又慢悠悠走了一小段。',
     `从${spot}望出去，刚好能看见来时的路。`,
   ];
-  const line = fallback.find((m) => !usedMoments.includes(m)) ?? fallback[usedMoments.length % fallback.length];
+  const line = fallback.find((m) => !usedMoments.includes(m))
+    ?? fallback.reduce((oldest, m) => usedMoments.lastIndexOf(m) < usedMoments.lastIndexOf(oldest) ? m : oldest);
   return { moment: line, isFallbackMoment: true };
 }
 
@@ -362,6 +370,20 @@ function writePostcard(session: OutingSession, note: string, mood: string) {
   return `${stamp}\n${words}${view}${feeling}一个人慢慢走的时候，忽然很想让你也看见。`;
 }
 
+export function outingOwnerLabel(name?: string): string {
+  return name && name !== '主人' ? '主人（' + name + '）' : '主人';
+}
+
+function continueInvitation(dataDir: string, trip: OutingTrip, args: Args) {
+  const askText = clean(args.askText, 600);
+  const nextPlaceName = clean(args.nextPlaceName) || findOutingPlace(dataDir, clean(args.nextPlaceId, 160))?.name;
+  const question = nextPlaceName
+    ? `他提议接着去「${nextPlaceName}」继续逛，看看你接下来想不想去，想继续就出发，想歇会儿或回家也随时告诉他~`
+    : '问问你要不要接着去别处逛逛（或看看接下来的安排），想再去哪儿就挑个地方告诉他，想回家休息也行~';
+  return `【朝暮温 · 准备转场】${outingOwnerLabel(trip.companion)}和你准备从「${trip.placeName}」离开啦，这一站的手账已经收好。`
+    + (askText ? `他对你说：「${askText}」` : '') + question;
+}
+
 async function home(ctx: OutingToolContext, state: OutingState, args: Args, at: number): Promise<string> {
   if (!state.session) return '已经在家了。';
   collectSessionKeepsake(state.session, { ...args, name: args.keepsake });
@@ -383,9 +405,12 @@ async function home(ctx: OutingToolContext, state: OutingState, args: Args, at: 
     firstVisitedAt: prev?.firstVisitedAt ?? record.startedAt, lastVisitedAt: at,
   };
   writeOutingState(ctx.dataDir, { session: null, trips: [trip, ...state.trips], footprints: state.footprints });
-  await ctx.hooks?.onHome?.(trip, deferredSegment);
+  const invitation = args.finishMode === 'continue' ? continueInvitation(ctx.dataDir, trip, args) : undefined;
+  const leaving = !!invitation || isNextSegmentAway(ctx.nextSegment);
+  await ctx.hooks?.onHome?.(trip, deferredSegment, leaving, invitation);
   const lines = [
-    `已回家，手账已收好（${trip.id}）。${trip.fulfilledWishIds.length ? '想去清单已赴约。' : ''}`,
+    invitation,
+    `${leaving ? '已离开这一站' : '已回家'}，手账已收好（${trip.id}）。${trip.fulfilledWishIds.length ? '想去清单已赴约。' : ''}`,
     ctx.lifeEngineEnabled && '今日实录已自动记入，无需重复调 companion_life_log。',
     ctx.builtinRoomEnabled && '小房间已自然归位。',
     '明信片：' + postcard,
@@ -413,49 +438,76 @@ async function home(ctx: OutingToolContext, state: OutingState, args: Args, at: 
   return lines.filter(Boolean).join('\n');
 }
 
-export function evaluateOutingPulse(session: OutingSession, options: {
+interface OutingPulseOptions {
   now: Date;
   tz?: string;
   weather?: Weather;
+  nextSegment?: NextSegment | null;
   lastUserAt?: number | null;
   sleeping?: boolean;
   quiet?: boolean;
   visits?: number;
-}) {
+}
+
+export function evaluateOutingPulse(session: OutingSession, options: OutingPulseOptions) {
   if (session.returnReminded || options.sleeping || options.quiet) return null;
   const minute = 60_000;
   const now = options.now.getTime();
   const lastAction = Math.max(session.startedAt, session.interactions?.at(-1)?.at ?? 0,
     ...session.photos.map((photo) => photo.at), ...session.visited.map((step) => step.at));
   const lastPulse = session.lastPulseAt ?? 0;
-  if (now - Math.max(lastAction, options.lastUserAt ?? 0, lastPulse) < 12 * minute) return null;
-
+  const idle = (now - Math.max(lastAction, options.lastUserAt ?? 0, lastPulse)) / minute;
+  const spotCount = Math.max(1, session.place.spots.length);
   const count = session.pulseCount ?? 0;
   const tz = options.tz ?? 'Asia/Shanghai';
   let returning: boolean;
   if (session.segmentEndMinutes !== undefined) {
     const start = localParts(new Date(session.startedAt), tz).minutes;
-    const duration = session.segmentEndMinutes - start;
+    const duration = Math.max(15, session.segmentEndMinutes - start);
     const elapsed = (now - Math.floor(session.startedAt / minute) * minute) / minute;
-    returning = elapsed >= duration - 8;
-    const limit = duration >= 60 ? 2 : 1;
-    const due = Math.min(duration * (count + 1) / (limit + 1), duration - 20);
-    if (!returning && (count >= limit || elapsed < due || duration - elapsed < 20)) return null;
+    const returnLead = Math.min(8, Math.max(5, Math.round(duration * 0.12)));
+    const available = duration - returnLead;
+    returning = elapsed >= available;
+    const limit = Math.min(spotCount, Math.max(1, Math.floor(available / 15)), 5);
+    const stepInterval = available / (limit + 1);
+    const cooldownMin = Math.max(4, Math.min(10, Math.round(stepInterval * 0.45)));
+    if (!returning && (count >= limit || elapsed < stepInterval * (count + 1) || idle < cooldownMin)) return null;
   } else {
     returning = now - lastAction >= 180 * minute;
-    if (!returning && (count >= 2 || now - Math.max(lastPulse, lastAction) < 30 * minute)) return null;
+    const limit = Math.min(4, Math.max(2, spotCount));
+    const stepInterval = Math.max(12, Math.min(22, Math.round(60 / Math.max(2, spotCount))));
+    const cooldownMin = Math.max(5, Math.min(10, Math.round(stepInterval * 0.45)));
+    if (!returning && (count >= limit || !remaining(session).length || idle < cooldownMin
+      || now - Math.max(lastPulse, session.startedAt) < stepInterval * minute)) return null;
   }
+  if (returning && idle < 3) return null;
+  return buildOutingPulse(session, options, returning);
+}
 
-  const phase = resolveOutingTimePhase(localParts(options.now, tz).hour);
+export function buildManualOutingPulse(session: OutingSession, options: OutingPulseOptions) {
+  const pulse = buildOutingPulse(session, options, false);
+  session.lastPulseAt = options.now.getTime();
+  session.pulseCount = (session.pulseCount ?? 0) + 1;
+  (session.usedMoments ??= []).push(pulse.moment);
+  return pulse;
+}
+
+function buildOutingPulse(session: OutingSession, options: OutingPulseOptions, returning: boolean) {
+  const phase = resolveOutingTimePhase(localParts(options.now, options.tz ?? 'Asia/Shanghai').hour);
   const weather = classifyWeatherForOuting(options.weather);
   const { moment } = nextMoment(session, phase, weather.rainy, options.visits ?? 0);
   const seen = session.visited.map((step) => step.spot);
   const left = remaining(session);
+  const next = options.nextSegment;
+  const away = returning && next && isNextSegmentAway(next);
+  const closing = away
+    ? `下一段安排（${next.start}–${next.end}「${next.activity}」${next.location ? ' · ' + next.location : ''}）还在外面，准备从「${session.placeName}」离开吧；挑一句舍不得忘的话，用 companion_outing(action="home") 收好这一站的手账，再接着去下一站~`
+    : '该准备回家了，挑一句舍不得忘的话，用 companion_outing(action="home") 收好这一趟吧。';
   const text = [
-    `【朝暮温 · ${returning ? '返程提醒' : '途中轻唤'}】你还在「${session.placeName}」。`,
+    `【朝暮温 · ${away ? '离场提醒' : returning ? '返程提醒' : '途中轻唤'}】你还在「${session.placeName}」。`,
     `已逛：${seen.join('、') || '刚进门'}。还没逛：${left.join('、') || '都走过了'}。`,
     [PHASE_LABELS[phase], weather.text, moment].filter(Boolean).join(' · '),
-    returning ? '该准备回家了，挑一句舍不得忘的话，用 companion_outing(action="home") 收好这一趟吧。'
+    returning ? closing
       : `${session.companion ? '和' + session.companion + '商量一下，' : ''}想走走就用 wander 逛下一处，也可以拍张照，或随口发一句给对方。`,
   ].join('\n');
   return { returning, moment, text };

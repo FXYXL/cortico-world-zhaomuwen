@@ -36,6 +36,10 @@ export interface OutingNearbySaveRefInput extends OutingNearbyPhotoInput {
 }
 export type OutingNearbySaveRefResult = { ok: true; item: StudioRefItem; message: string } | { ok: false; message: string };
 export type OutingInteractInput = Partial<Pick<OutingInteraction, 'text' | 'action' | 'galleryId'>> & { kind?: Exclude<OutingInteraction['kind'], 'photo'> };
+export interface OutingJoinInput {
+  companion?: string;
+  text?: string;
+}
 export type OutingKeepsakeCollectInput = Pick<OutingKeepsakeSpec, 'name'> & Partial<OutingKeepsakeSpec> & { notify?: boolean };
 export type OutingPhotoBindingInput = ({ tripId: string } | { sessionId: string }) & (
   | { clearCover: true }
@@ -46,6 +50,10 @@ export type OutingPhotoBindingInput = ({ tripId: string } | { sessionId: string 
   | { galleryIds: string[] }
 );
 export interface OutingHomeInput {
+  finishMode?: 'home' | 'continue';
+  askText?: string;
+  nextPlaceId?: string;
+  nextPlaceName?: string;
   keepsake?: string;
   category?: string;
   emoji?: string;
@@ -99,6 +107,8 @@ export interface WebUiPanelContext {
   invoke(method: 'outing_remind_dress', args?: [OutingRemindDressInput]): Promise<OutingRemindDressResult>;
   invoke(method: 'outing_go', args: [OutingGoInput]): Promise<OutingActionResult>;
   invoke(method: 'outing_home', args?: [OutingHomeInput]): Promise<OutingActionResult>;
+  invoke(method: 'outing_pulse', args?: []): Promise<OutingActionResult>;
+  invoke(method: 'outing_join', args?: [OutingJoinInput]): Promise<OutingActionResult>;
   invoke(method: 'outing_trip_bind_photo', args: [OutingPhotoBindingInput]): Promise<{ ok: true }>;
   invoke(method: 'outing_interact', args: [OutingInteractInput]): Promise<OutingActionResult>;
   invoke(method: 'outing_keepsake_collect', args: [OutingKeepsakeCollectInput]): Promise<OutingActionResult>;
