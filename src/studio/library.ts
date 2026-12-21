@@ -20,6 +20,7 @@ import {
 } from 'node:fs';
 import { basename, extname, join, resolve, sep } from 'node:path';
 import { ensureDir, writeJsonAtomic } from '../store.ts';
+import { cleanPromptText } from './prompt-text.ts';
 import {
   STUDIO_CHIBI_POSES,
   STUDIO_LIBRARY_CATEGORIES,
@@ -153,7 +154,7 @@ function cleanLoras(raw: unknown): Record<string, StudioLoraBinding> {
     if (!arch || !val || typeof val !== 'object') continue;
     const obj = val as Record<string, unknown>;
     const file = cleanStr(obj.file, 160);
-    const trigger = cleanStr(obj.trigger, 800);
+    const trigger = cleanPromptText(obj.trigger);
     // 允许留空文件名、仅保存纯触发词（用于复用角色 LoRA 的特定服装/造型激活词）
     if (!file && !trigger) continue;
     const binding: StudioLoraBinding = { file };
@@ -357,7 +358,7 @@ export function scanStudioLibrary(dataDir: string): StudioLibrarySnapshot {
           tags: cleanList(meta.tags, 20, 24),
           seasons: cleanList(meta.seasons, 6, 12),
           occasions: cleanList(meta.occasions, 12, 20),
-          desc: cleanMultiline(meta.desc, 800),
+          desc: cleanPromptText(meta.desc),
           persona: cleanMultiline(meta.persona, 600),
           expressions: cleanMultiline(meta.expressions, 300),
           defaultOutfit: cleanStr(meta.defaultOutfit, 48),
@@ -556,7 +557,7 @@ export function upsertStudioEntry(
   setField('tags', cleanList(input.tags, 20, 24), input.tags !== undefined);
   setField('seasons', cleanList(input.seasons, 6, 12), input.seasons !== undefined);
   setField('occasions', cleanList(input.occasions, 12, 20), input.occasions !== undefined);
-  setField('desc', cleanMultiline(input.desc, 800), input.desc !== undefined);
+  setField('desc', cleanPromptText(input.desc), input.desc !== undefined);
   setField('persona', cleanMultiline(input.persona, 600), input.persona !== undefined);
   setField('expressions', cleanMultiline(input.expressions, 300), input.expressions !== undefined);
   setField('defaultOutfit', cleanStr(input.defaultOutfit, 48), input.defaultOutfit !== undefined);

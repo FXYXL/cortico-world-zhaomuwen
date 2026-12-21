@@ -25,6 +25,7 @@ export const MODULE_GROUPS: readonly ModuleGroupMeta[] = [
 export interface WorkspaceNavigateOptions {
   subTab?: string;
   date?: string;
+  targetId?: string;
 }
 
 export interface ModuleRuntimeProps {
@@ -36,6 +37,7 @@ export interface ModuleRuntimeProps {
   navigate: (moduleId: string, options?: WorkspaceNavigateOptions) => void;
   initialSubTab?: string;
   initialDate?: string;
+  targetId?: string;
   petDisplayName: string;
   resolvedTheme: 'light' | 'dark';
 }

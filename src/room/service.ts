@@ -6,6 +6,7 @@
 import { createHash } from 'node:crypto';
 import type { LifePlanItem } from '../life/types.ts';
 import { readMilestones } from '../life/milestones.ts';
+import { readOutingKeepsakes, readOutingState } from '../outing/store.ts';
 import type { JournalEntry } from '../store.ts';
 import {
   findGalleryRecord,
@@ -243,7 +244,7 @@ export function inferRoomPresence(input: {
   if (
     ch.manualSpot
     && ch.manualSetAt
-    && nowMs - ch.manualSetAt < MANUAL_SPOT_TTL_MS
+    && (ch.outing || nowMs - ch.manualSetAt < MANUAL_SPOT_TTL_MS)
   ) {
     const targetSpace = getRoomSpace(input.state, ch.manualRoomId);
     const targetSpots = targetSpace.spots.length > 0 ? targetSpace.spots : mainSpots;
@@ -392,6 +393,7 @@ export function inferRoomPresence(input: {
 
 export interface RoomContextInput {
   dataDir: string;
+  outingEnabled?: boolean;
   tz: string;
   now?: Date;
   sleeping: boolean;
@@ -533,12 +535,40 @@ function resolveCharacterSprite(
   return { source: 'none', pose, label: '未配置贴纸', dataUrl: '' };
 }
 
+export function summarizeRooms(spaces: RoomSpace[], occupiedRoomId: string) {
+  return spaces.map((sp) => ({
+    id: sp.id,
+    name: sp.name,
+    ...(sp.builtin ? { builtin: true } : {}),
+    layoutPreset: sp.layoutPreset,
+    keywords: sp.keywords,
+    theme: sp.theme,
+    isOccupied: sp.id === occupiedRoomId,
+    spotCount: sp.spots.length,
+    objectCount: sp.objects.filter((o) => !o.builtinKey).length,
+  }));
+}
+
+/** 漫游暂停或在小房间关闭期间回家时，不在快照里继续显示旧纸条。 */
+function roomViewState(dataDir: string, outingEnabled?: boolean) {
+  const state = readRoomState(dataDir);
+  const ch = state.character;
+  if (ch.outing && outingEnabled !== undefined
+    && (!outingEnabled || readOutingState(dataDir).session?.id !== ch.outing.sessionId)) {
+    delete ch.manualSpot;
+    delete ch.manualSetAt;
+    delete ch.manualStatus;
+    delete ch.outing;
+  }
+  return state;
+}
+
 /** 构造完整的小房间实时快照（供前端「小房间」页签直接渲染）。 */
 export function buildRoomSnapshot(input: RoomContextInput): RoomSnapshot {
   const now = input.now ?? new Date();
   const parts = localParts(now, input.tz);
   const hm = `${String(parts.hour).padStart(2, '0')}:${String(parts.minute).padStart(2, '0')}`;
-  const state = readRoomState(input.dataDir);
+  const state = roomViewState(input.dataDir, input.outingEnabled);
   const wardrobe = readWardrobeState(input.dataDir);
   const phase = resolveTimePhase(parts.hour);
   const w = resolveWeatherKind(input.weather);
@@ -623,18 +653,13 @@ export function buildRoomSnapshot(input: RoomContextInput): RoomSnapshot {
     }
   }
 
+  const souvenirIds = new Set(viewingRoom.objects.flatMap((obj) =>
+    obj.visible && obj.action.type === 'souvenir' ? [obj.action.keepsakeId] : []));
+  const souvenirIcons = input.outingEnabled && souvenirIds.size
+    ? Object.fromEntries(readOutingKeepsakes(input.dataDir).filter((k) => souvenirIds.has(k.id)).map((k) => [k.id, k.icon]))
+    : undefined;
   const latestJournal = input.journal[input.journal.length - 1] ?? null;
-  const roomsSummary = spaces.map((sp) => ({
-    id: sp.id,
-    name: sp.name,
-    ...(sp.builtin ? { builtin: true } : {}),
-    layoutPreset: sp.layoutPreset,
-    keywords: sp.keywords,
-    theme: sp.theme,
-    isOccupied: sp.id === occupiedRoomId,
-    spotCount: sp.spots.length,
-    objectCount: sp.objects.filter((o) => !o.builtinKey).length,
-  }));
+  const roomsSummary = summarizeRooms(spaces, occupiedRoomId);
 
   return {
     state,
@@ -677,6 +702,7 @@ export function buildRoomSnapshot(input: RoomContextInput): RoomSnapshot {
       openPromisesCount: input.openPromisesCount,
       unreadOwnerNotesCount: state.notes.filter((n) => n.by === 'owner').length,
       customAssetDataUrls,
+      ...(souvenirIcons && { souvenirIcons }),
     },
     availableCharacters,
     activeCharacterPoses,
@@ -757,8 +783,8 @@ export function buildRoomNowPreview(input: RoomContextInput): RoomNowPreview {
 }
 
 /** 给环境提示词注入的一行精简房间状态背景。 */
-export function buildRoomEnvLine(dataDir: string): string {
-  const state = readRoomState(dataDir);
+export function buildRoomEnvLine(dataDir: string, outingEnabled?: boolean): string {
+  const state = roomViewState(dataDir, outingEnabled);
   const spaces = listRoomSpaces(state);
   const mainSpots = resolveSpotsList(state);
   const ownerNote = state.notes.find((n) => n.by === 'owner');
@@ -791,6 +817,7 @@ export function handleRoomTool(
   dataDir: string,
   args: Record<string, unknown>,
   ctx: {
+    outingEnabled?: boolean;
     tz: string;
     sleeping: boolean;
     activity: string;
@@ -804,6 +831,7 @@ export function handleRoomTool(
   if (action === 'look') {
     const snap = buildRoomSnapshot({
       dataDir,
+      outingEnabled: ctx.outingEnabled,
       tz: ctx.tz,
       sleeping: ctx.sleeping,
       activity: ctx.activity,
@@ -929,6 +957,7 @@ export function handleRoomTool(
         ...prev.character,
         manualRoomId: finalRoomId === MAIN_ROOM_ID ? undefined : finalRoomId,
         manualSpot: matchedSpot!.id,
+        outing: undefined,
         manualPose: pose,
         manualStatus: note || undefined,
         manualSetAt: Date.now(),

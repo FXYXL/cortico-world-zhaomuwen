@@ -2,6 +2,7 @@
  * 记忆深度融合的日程规划器、自由时间轻唤与三层低开销注入文本构建。
  * 全部纯函数，方便单元测试与验证。
  */
+import type { LifeSegmentSpeakMode } from '../config.ts';
 import type {
   CapabilitySlotConfig,
   CustomActivityAction,
@@ -16,6 +17,7 @@ import type {
   UnifiedTodoItem,
 } from './types.ts';
 import { allowsFreeWakeForItem, classifyPlanItem, findPlanItemAt, parseClockMinutes } from './schedule.ts';
+import { DEFAULT_CAPABILITY_SLOTS } from './store.ts';
 
 /** 三档生活节奏预设。 */
 export const REMINDER_PRESETS: Record<
@@ -119,6 +121,8 @@ export function selectSuggestedActions(
 }
 
 export interface BuiltinCapabilityFlags {
+  outing?: boolean;
+  outingNearby?: boolean;
   wardrobe?: boolean;
   imggen?: boolean;
   room?: boolean;
@@ -133,6 +137,26 @@ const BUILTIN_SLOT_SPECS: Record<
     defaultNote: string;
   }
 > = {
+  places: {
+    flagKey: 'outing',
+    prepareTools: [{
+      toolName: 'companion_outing',
+      purpose: '查看城中风物、营业状态与天气推荐',
+      argsHint: 'action="places"',
+    }],
+    executeTools: [],
+    defaultNote: '规划外出日程前，查找开着且合天气的城中风物，将正名填入 location 与 scene。只做计划，不提前出发。',
+  },
+  outing: {
+    flagKey: 'outing',
+    prepareTools: [],
+    executeTools: [{
+      toolName: 'companion_outing',
+      purpose: '出发、逛角落、带着拾物回家',
+      argsHint: 'action="go/wander/home"',
+    }],
+    defaultNote: '进入外出时段先调 companion_outing(action="go") 抵达进门、慢慢逛，遇到好画面可随手分享或拍照，等途中轻唤或聊天时再用 wander 逛下一处、最后 home 收尾（别一口气瞬间速通逛完；回家会自动记实录与归位小房间）。',
+  },
   wardrobe: {
     flagKey: 'wardrobe',
     prepareTools: [
@@ -213,11 +237,14 @@ function resolveSlotForRuntime(
     if (!builtinFlags?.[spec.flagKey]) return null;
     const rawNote = slot.promptNote?.trim() || '';
     const staleExternalNote = mentionsStaleExternalTool(rawNote, slot, spec);
+    const genericNote = spec.flagKey === 'outing'
+      && rawNote === DEFAULT_CAPABILITY_SLOTS.find((s) => s.slot === slot.slot)?.promptNote;
     return {
       ...slot,
       prepareTools: spec.prepareTools,
       executeTools: spec.executeTools,
-      promptNote: staleExternalNote ? spec.defaultNote : (rawNote || spec.defaultNote),
+      promptNote: (staleExternalNote || genericNote ? spec.defaultNote : (rawNote || spec.defaultNote))
+        + (slot.slot === 'places' && builtinFlags.outingNearby === true ? '可按需用 action="nearby" 查附近实景。' : ''),
     };
   }
   return null;
@@ -777,7 +804,14 @@ function formatSlotExecutionLine(
 export function buildSegmentMomentText(input: {
   date: string;
   nowHm: string;
-  reason: 'advance' | 'owner_adjust';
+  reason: 'advance' | 'owner_adjust' | 'deferred_outing';
+  deferredOuting?: {
+    placeName: string;
+    companion?: string;
+    originalHm: string;
+    skipped?: ReadonlyArray<{ start: string; end: string; activity: string }>;
+  };
+  speakMode?: LifeSegmentSpeakMode;
   previous?: {
     start: string;
     end: string;
@@ -818,6 +852,20 @@ export function buildSegmentMomentText(input: {
     cur.roomPose ? `房间姿势参考：${cur.roomPose}` : '',
     cur.props?.length ? `道具：${cur.props.join('、')}` : '',
   ].filter(Boolean);
+
+  if (input.deferredOuting) {
+    const { placeName, companion, originalHm, skipped } = input.deferredOuting;
+    const lines = [
+      `【朝暮温 · 时段补推 · 这是之前的安排 · ${input.nowHm}】`,
+      `【这是之前的安排】${companion ? '你们' : '你'}刚才在「${placeName}」漫游时（原定 ${originalHm} 切换），日程原本安排的是：${cur.start}–${cur.end}「${cur.activity}」（${cur.location}）${cur.detail ? '——' + cur.detail : ''}。现在已经回到家啦，这是出门前的原定安排，按你此刻刚回家的心情继续或自由调整都行，不用生硬照搬。`,
+    ];
+    if (skipped?.length) {
+      lines.push('漫游期间略过的原定安排：' + skipped.map((s) => `${s.start}–${s.end}「${s.activity}」`).join('、') + '。');
+    }
+    if (extras.length) lines.push('原定设定：' + extras.join(' · '));
+    if (input.next) lines.push(`下一件事：${input.next.start}–${input.next.end}「${input.next.activity}」。`);
+    return lines.join('\n');
+  }
 
   const lines: string[] = [
     input.reason === 'owner_adjust'
@@ -908,11 +956,15 @@ export function buildSegmentMomentText(input: {
   }
 
   lines.push('系统已自动同步你此刻的活动与位置，无需额外调用 companion_state 重复更新（除非想改精力或心情）。');
-  lines.push(
-    isSleep
-      ? '这是睡前轻量节拍同步：收完尾就安心休息，不用向主人汇报工具调用或播报入睡。'
-      : '这是你自己的日程节拍提醒，不是主人找你聊天：在后台按需记实录、入记忆或调用对应工具即可，不必专门向主人播报“我开始干嘛了”（除非真有想分享的小由头）。',
-  );
+  if (isSleep) {
+    lines.push('这是睡前轻量节拍同步：收完尾就安心休息，不用向主人汇报工具调用或播报入睡。');
+  } else if (input.reason === 'owner_adjust' || input.speakMode === 'quiet') {
+    lines.push('这是你自己的日程节拍提醒，不是主人找你聊天：在后台按需记实录、入记忆或调用对应工具即可，不必专门向主人播报“我开始干嘛了”（除非真有想分享的小由头）。');
+  } else if (input.speakMode === 'chatty') {
+    lines.push('刚忙完一件事，或是正要换个安排，顺口跟主人聊一两句吧。说说此刻的心情、眼前的小画面，或是接下来想做什么，像平时凑到主人身边聊天那样，别只闷头在后台办完。');
+  } else {
+    lines.push('刚做完的小事、眼前的画面，或是这一刻的心情，有什么想分享的，完全可以自然地跟主人说一两句。没什么特别想说的，也可以只在后台静静同步。');
+  }
   return lines.join('\n');
 }
 

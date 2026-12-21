@@ -13,6 +13,55 @@ const obj = (properties: Record<string, unknown>, required: string[]): Record<st
 
 const REF_PURPOSE_ENUM = ['pose', 'outfit', 'composition', 'style', 'scene', 'general'];
 
+export function outingToolSpec(nearby: boolean): ToolSpec {
+  return {
+    name: 'companion_outing',
+    description: '城中漫游。places 按心愿、天气和营业推荐8处，all 看全部，place 看图鉴。go 默认只抵达，等聊天或轻唤再 wander 逛角落、拾物、记旅拍。明确要求时才用 steps 连逛或 autoHome。home 回家写手账。journal 看最近手账或按 id 读详情。wish 管想去清单。save_place 按名收录或更新自建地点。'
+      + (nearby ? 'nearby 用 query 查附近实景，按名 go 自动收录，save 可收录本次列表。' : ''),
+    parameters: obj(
+      {
+        action: { type: 'string', enum: ['places', 'go', 'wander', 'home', 'journal', 'wish', 'save_place', ...(nearby ? ['nearby'] : [])] },
+        ...(nearby && {
+          query: { type: 'string', description: '类型或关键词' },
+          area: { type: 'string', description: '临时城市或商圈' },
+          save: { type: 'boolean' },
+        }),
+        place: { type: 'string', description: '地点名或别名' },
+        all: { type: 'boolean' },
+        customThemeLabel: { type: 'string', description: '自定义主题名' },
+        theme: { type: 'string', enum: ['street', 'nature', 'culture', 'cozy', 'joy'] },
+        companion: { type: 'string', description: '同行者' },
+        steps: { type: 'integer', minimum: 1, maximum: 4 },
+        autoHome: { type: 'boolean' },
+        spot: { type: 'string', description: '角落简称或现场新角落，留空选未逛处' },
+        keepsake: { type: 'string', description: '图鉴拾物正名或现场小物' },
+        category: { type: 'string', description: '拾物自由分类' },
+        emoji: { type: 'string', description: '拾物图标' },
+        postcard: { type: 'string', description: '回家寄语' },
+        placeInRoom: { type: 'boolean', description: '最新拾物摆进小房间' },
+        photoAngle: { type: 'string', description: '记录取景，不生成图片' },
+        galleryId: { type: 'string' },
+        note: { type: 'string' },
+        mood: { type: 'string' },
+        starred: { type: 'boolean', description: '回家时珍藏' },
+        op: { type: 'string', enum: ['list', 'add', 'done', 'remove'], description: 'wish 操作，有地点默认添加' },
+        id: { type: 'string', description: '心愿或手账编号' },
+        desc: { type: 'string', description: '自建地点空间陈设' },
+        aliases: { type: 'array', items: { type: 'string' } },
+        spots: { type: 'array', items: { type: 'string' } },
+        moments: { type: 'array', items: { type: 'string' }, description: '现场小瞬间' },
+        photoAngles: { type: 'array', items: { type: 'string' } },
+        open: { type: 'string', description: '与 close 同填 HH:MM，可跨夜，默认全天' },
+        close: { type: 'string' },
+        weatherFit: { type: 'string', enum: ['indoor', 'outdoor', 'all'] },
+        sceneName: { type: 'string' },
+      },
+      ['action'],
+    ),
+    tags: ['read', 'write'],
+  };
+}
+
 export const TOOL_SPECS: ToolSpec[] = [
   {
     name: 'companion_state',
@@ -403,12 +452,14 @@ export const TOOL_SPECS: ToolSpec[] = [
         to: { type: 'string', description: 'resend 目标：local/private:<QQ>/group:<群>' },
         caption: { type: 'string' },
         file: { type: 'string', description: 'resend 文件名或 refs_add 源图（log:.../路径/相册）' },
-        limit: { type: 'integer', minimum: 1, maximum: 50 },
+        query: { type: 'string', description: 'loras/list 关键词筛选' },
+        limit: { type: 'integer', minimum: 1, maximum: 100 },
       },
       [],
     ),
     tags: ['read', 'write'],
   },
+  outingToolSpec(true),
   {
     name: 'companion_room',
     description: '2D 小房间（多房间）：look 看房间/角落/姿态/挂画/纸条；move 换角落与姿态；note 留纸条；lamp 调暖灯；frame 换挂画。',
@@ -447,4 +498,5 @@ export const TOOL_SUMMARIES: Record<string, string> = {
   companion_wardrobe: '查看内置衣柜与素材库、换装或收录新服饰与人设图。',
   companion_draw: '使用内置生图工坊画图、存相册、管理参考图或发往 QQ。',
   companion_room: '查看或同步 2D 温馨小房间位置、暖灯、墙上挂画与桌上小纸条。',
+  companion_outing: '探索城中风物，记录漫游手账、旅拍、拾物与想去清单。',
 };

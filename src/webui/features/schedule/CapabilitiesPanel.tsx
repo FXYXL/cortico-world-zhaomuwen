@@ -64,7 +64,7 @@ const WINDOW_LABELS: Record<TimeWindowTag, string> = {
 interface CapabilitiesPanelProps {
   petName?: string;
   capabilities: LifeCapabilitiesConfig;
-  builtinFlags?: { wardrobe?: boolean; imggen?: boolean; room?: boolean };
+  builtinFlags?: { wardrobe?: boolean; imggen?: boolean; room?: boolean; outing?: boolean };
   saving: boolean;
   onSave: (next: LifeCapabilitiesConfig) => Promise<void>;
 }
@@ -72,7 +72,7 @@ interface CapabilitiesPanelProps {
 const BUILTIN_SLOT_PREVIEWS: Record<
   string,
   {
-    flagKey: 'wardrobe' | 'imggen' | 'room';
+    flagKey: 'wardrobe' | 'imggen' | 'room' | 'outing';
     settingName: string;
     prepareDesc: string;
     executeDesc: string;
@@ -80,6 +80,22 @@ const BUILTIN_SLOT_PREVIEWS: Record<
     defaultNote: string;
   }
 > = {
+  places: {
+    flagKey: 'outing',
+    settingName: '内置漫游与外出',
+    prepareDesc: 'companion_outing(action="places") · 查看地点、营业状态和天气推荐',
+    executeDesc: '仅用于规划，实际出发由外出槽位接管',
+    builtinToolNames: ['companion_outing'],
+    defaultNote: '规划外出前查找营业中且适合当前天气的地点，将正名填入 location 与 scene，暂不出发。',
+  },
+  outing: {
+    flagKey: 'outing',
+    settingName: '内置漫游与外出',
+    prepareDesc: '规划时可配合地点槽位选址',
+    executeDesc: 'companion_outing(action="go/wander/home") · 出发、探索角落与回家结算',
+    builtinToolNames: ['companion_outing'],
+    defaultNote: '到外出时段或自由时间可按 go → wander → home 漫游。go 可设 steps（1–4）和 autoHome。',
+  },
   wardrobe: {
     flagKey: 'wardrobe',
     settingName: '内置衣柜与素材库',
@@ -648,7 +664,7 @@ export function CapabilitiesPanel({ petName = '她', capabilities, builtinFlags,
           {dirty ? (
             <b style={{ color: 'var(--cw-accent)' }}>你有未保存的口子修改，改完记得点右侧保存~</b>
           ) : (
-            <>每个标准能力槽位同时只允许单一来源生效（<b>关闭 / 外部插件工具 / 未来内置模块</b>），以后收编进本插件时一键切换内置，零冲突。</>
+            <>每个标准能力槽位可单独选择<b>关闭、外部插件工具或可用的内置模块</b>，同时只生效一个来源。</>
           )}
         </span>
         <button
@@ -1006,6 +1022,9 @@ export function CapabilitiesPanel({ petName = '她', capabilities, builtinFlags,
                         onChange={(e) => {
                           const nextMode = e.target.value as CapabilityProviderMode;
                           const patch: Partial<CapabilitySlotConfig> = { provider: nextMode };
+                          if (nextMode === 'external' && builtinPreview?.flagKey === 'outing' && slot.promptNote === builtinPreview.defaultNote) {
+                            patch.promptNote = '';
+                          }
                           if (nextMode === 'builtin' && builtinPreview) {
                             const builtinLower = new Set(builtinPreview.builtinToolNames.map((n) => n.toLowerCase()));
                             const externalNames = [...slot.prepareTools, ...slot.executeTools]
@@ -1180,7 +1199,7 @@ export function CapabilitiesPanel({ petName = '她', capabilities, builtinFlags,
                                 color: 'var(--cw-ink)',
                               }}
                             >
-                              尚未在「配置 → 内置能力」开启「{builtinPreview.settingName}」：开启前左侧不显示工坊面板，也不会向{petName}下发内置工具。
+                              请先在「配置 → 内置能力」开启「{builtinPreview.settingName}」。开启前左侧隐藏对应页签，也不会向{petName}下发内置工具。
                             </div>
                           )}
                           {builtinPreview && (

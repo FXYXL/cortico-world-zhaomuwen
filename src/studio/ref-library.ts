@@ -7,6 +7,7 @@ import { existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from '
 import { join, resolve, sep } from 'node:path';
 import { ensureDir, writeJsonAtomic } from '../store.ts';
 import { sniffStudioImage, studioRootDir } from './library.ts';
+import { cleanPromptText } from './prompt-text.ts';
 import {
   STUDIO_REF_PURPOSE_LABELS,
   STUDIO_REF_PURPOSES,
@@ -85,7 +86,7 @@ function normalizeRefItem(raw: unknown): StudioRefItem | null {
     id,
     title,
     purpose: normalizeRefPurpose(o.purpose),
-    desc: cleanStr(o.desc, 400),
+    desc: cleanPromptText(o.desc),
     tags: cleanTags(o.tags),
     filename,
     ext,
@@ -195,7 +196,7 @@ export function addCustomRef(
     id,
     title,
     purpose: normalizeRefPurpose(input.purpose),
-    desc: cleanStr(input.desc, 400),
+    desc: cleanPromptText(input.desc),
     tags: cleanTags(input.tags),
     filename,
     ext,
@@ -234,7 +235,7 @@ export function updateCustomRef(
     ...target,
     title: nextTitle,
     purpose: patch.purpose !== undefined ? normalizeRefPurpose(patch.purpose) : target.purpose,
-    desc: patch.desc !== undefined ? cleanStr(patch.desc, 400) : target.desc,
+    desc: patch.desc !== undefined ? cleanPromptText(patch.desc) : target.desc,
     tags: patch.tags !== undefined ? cleanTags(patch.tags) : target.tags,
     updatedAt: Date.now(),
   };

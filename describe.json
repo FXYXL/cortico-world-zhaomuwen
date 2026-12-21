@@ -1203,10 +1203,14 @@
             "type": "string",
             "description": "resend 文件名或 refs_add 源图（log:.../路径/相册）"
           },
+          "query": {
+            "type": "string",
+            "description": "loras/list 关键词筛选"
+          },
           "limit": {
             "type": "integer",
             "minimum": 1,
-            "maximum": 50
+            "maximum": 100
           }
         },
         "required": []
@@ -1216,6 +1220,183 @@
         "write"
       ],
       "summary": "使用内置生图工坊画图、存相册、管理参考图或发往 QQ。"
+    },
+    {
+      "name": "companion_outing",
+      "description": "城中漫游。places 按心愿、天气和营业推荐8处，all 看全部，place 看图鉴。go 默认只抵达，等聊天或轻唤再 wander 逛角落、拾物、记旅拍。明确要求时才用 steps 连逛或 autoHome。home 回家写手账。journal 看最近手账或按 id 读详情。wish 管想去清单。save_place 按名收录或更新自建地点。nearby 用 query 查附近实景，按名 go 自动收录，save 可收录本次列表。",
+      "parameters": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "action": {
+            "type": "string",
+            "enum": [
+              "places",
+              "go",
+              "wander",
+              "home",
+              "journal",
+              "wish",
+              "save_place",
+              "nearby"
+            ]
+          },
+          "query": {
+            "type": "string",
+            "description": "类型或关键词"
+          },
+          "area": {
+            "type": "string",
+            "description": "临时城市或商圈"
+          },
+          "save": {
+            "type": "boolean"
+          },
+          "place": {
+            "type": "string",
+            "description": "地点名或别名"
+          },
+          "all": {
+            "type": "boolean"
+          },
+          "customThemeLabel": {
+            "type": "string",
+            "description": "自定义主题名"
+          },
+          "theme": {
+            "type": "string",
+            "enum": [
+              "street",
+              "nature",
+              "culture",
+              "cozy",
+              "joy"
+            ]
+          },
+          "companion": {
+            "type": "string",
+            "description": "同行者"
+          },
+          "steps": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 4
+          },
+          "autoHome": {
+            "type": "boolean"
+          },
+          "spot": {
+            "type": "string",
+            "description": "角落简称或现场新角落，留空选未逛处"
+          },
+          "keepsake": {
+            "type": "string",
+            "description": "图鉴拾物正名或现场小物"
+          },
+          "category": {
+            "type": "string",
+            "description": "拾物自由分类"
+          },
+          "emoji": {
+            "type": "string",
+            "description": "拾物图标"
+          },
+          "postcard": {
+            "type": "string",
+            "description": "回家寄语"
+          },
+          "placeInRoom": {
+            "type": "boolean",
+            "description": "最新拾物摆进小房间"
+          },
+          "photoAngle": {
+            "type": "string",
+            "description": "记录取景，不生成图片"
+          },
+          "galleryId": {
+            "type": "string"
+          },
+          "note": {
+            "type": "string"
+          },
+          "mood": {
+            "type": "string"
+          },
+          "starred": {
+            "type": "boolean",
+            "description": "回家时珍藏"
+          },
+          "op": {
+            "type": "string",
+            "enum": [
+              "list",
+              "add",
+              "done",
+              "remove"
+            ],
+            "description": "wish 操作，有地点默认添加"
+          },
+          "id": {
+            "type": "string",
+            "description": "心愿或手账编号"
+          },
+          "desc": {
+            "type": "string",
+            "description": "自建地点空间陈设"
+          },
+          "aliases": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "spots": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "moments": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "现场小瞬间"
+          },
+          "photoAngles": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "open": {
+            "type": "string",
+            "description": "与 close 同填 HH:MM，可跨夜，默认全天"
+          },
+          "close": {
+            "type": "string"
+          },
+          "weatherFit": {
+            "type": "string",
+            "enum": [
+              "indoor",
+              "outdoor",
+              "all"
+            ]
+          },
+          "sceneName": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "action"
+        ]
+      },
+      "tags": [
+        "read",
+        "write"
+      ],
+      "summary": "探索城中风物，记录漫游手账、旅拍、拾物与想去清单。"
     },
     {
       "name": "companion_room",
@@ -1355,6 +1536,54 @@
         "en": "Invitation asking the character to create or append a note to a shared milestone card."
       },
       "trigger": "flush"
+    },
+    {
+      "type": "companion.outing.dress",
+      "description": {
+        "zh": "主人提醒伴侣出发前挑选外出服。",
+        "en": "The owner asked the companion to dress for an outing."
+      },
+      "trigger": "flush"
+    },
+    {
+      "type": "companion.outing.go",
+      "description": {
+        "zh": "主人从面板发起漫游邀约。",
+        "en": "The owner invited the companion on an outing."
+      },
+      "trigger": "flush"
+    },
+    {
+      "type": "companion.outing.wander",
+      "description": {
+        "zh": "主人从面板带伴侣走到新的角落。",
+        "en": "The owner selected a stop on the outing."
+      },
+      "trigger": "flush"
+    },
+    {
+      "type": "companion.outing.home",
+      "description": {
+        "zh": "主人从面板结束漫游并收好手账。",
+        "en": "The owner finished the outing and saved the journal."
+      },
+      "trigger": "flush"
+    },
+    {
+      "type": "companion.outing.interact",
+      "description": {
+        "zh": "同游期间主人说了一句话或做了一个动作。",
+        "en": "The owner spoke or acted during the outing."
+      },
+      "trigger": "flush"
+    },
+    {
+      "type": "companion.outing.pulse",
+      "description": {
+        "zh": "漫游途中轻唤或返程提醒。",
+        "en": "A gentle cue to explore or return home."
+      },
+      "trigger": "debounce"
     },
     {
       "type": "companion.studio.draw_done",

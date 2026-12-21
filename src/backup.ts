@@ -9,6 +9,7 @@ import {
   listRoomSpaces, MAX_TOTAL_ROOMS, normalizeRoomState, readRoomState, roomAssetsDir, roomStatePath, writeRoomState,
 } from './room/store.ts';
 import type { RoomSpace } from './room/types.ts';
+import { portableOutingPlaces, readOutingPlacesFile, writeOutingPlacesFile } from './outing/store.ts';
 import { writeJsonAtomic } from './store.ts';
 import { readLoraCatalog, studioLoraCatalogPath, writeLoraCatalog, type StudioLoraCatalog } from './studio/comfy-lora-meta.ts';
 import { readImggenSettings, studioSettingsPath, writeImggenSettings } from './studio/imggen-store.ts';
@@ -23,14 +24,14 @@ export type * from './backup-types.ts';
 const BACKUP_ID = /^backup-[a-zA-Z0-9_-]+$/;
 const META = 'backup-meta.json';
 const MODULES: AssetBundleModule[] = [
-  'imggen_profiles', 'style_presets', 'prompt_vocab', 'wardrobe_library', 'custom_refs', 'room_layout',
+  'imggen_profiles', 'style_presets', 'prompt_vocab', 'wardrobe_library', 'custom_refs', 'room_layout', 'outing_places',
 ];
 const LIBRARY_LIMIT = 8 * 1024 * 1024;
 
 function safeName(name: string): string {
   if (typeof name !== 'string' || !name || name !== name.trim() || name.startsWith('.') || name.endsWith('.')
     || /[\\/:*?"<>|\x00-\x1f]/.test(name) || /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(\.|$)/i.test(name)
-    || name.toLowerCase() === 'imggen-secrets.json') {
+    || /^(imggen|nearby)-secrets\.json(?:\.tmp-.*)?$/i.test(name)) {
     throw new Error('非法资产文件名或条目 ID');
   }
   return name;
@@ -63,6 +64,8 @@ function copyTree(source: string, target: string) {
     for (const entry of readdirSync(from, { withFileTypes: true })) {
       const src = join(from, entry.name);
       const rel = relative(source, src).split(sep).join('/').toLowerCase();
+      // 本机快照保留已提交的独立密钥，跳过写入中的临时文件。
+      if (rel.startsWith('outing/nearby-secrets.json.tmp-')) continue;
       if (rel === META || rel === 'backups' || rel === 'studio/.thumbs' || rel === 'studio/gallery') continue;
       const dst = checked(to, join(to, entry.name));
       if (entry.isDirectory()) {
@@ -188,7 +191,7 @@ function exportImages(dataDir: string, dir: string, names: Iterable<string>, lim
 
 function portableProfile(profile: StudioProfile): StudioProfile {
   // 设置读取器已按白名单提取档案字段。自定义请求头和请求体中也可能有手填的凭据。
-  const sensitive = /(?:authorization|cookie|api[-_]?key|secret|token|password|credential|^key$)/i;
+  const sensitive = /(?:authorization|cookie|(?:api|amap)[-_]?key|secret|token|password|credential|^key$)/i;
   function stripCredentials(raw: string) {
     if (!sensitive.test(raw)) return raw;
     try {
@@ -251,9 +254,25 @@ export function exportAssetBundle(dataDir: string, rawModules: AssetBundleModule
     const items = readCustomRefs(dataDir);
     data.custom_refs = { items, files: exportImages(dataDir, studioRefsDir(dataDir), items.map((item) => item.filename)) };
   }
+  if (modules.includes('outing_places')) {
+    checked(dataDir, join(dataDir, 'outing', 'places.json'));
+    data.outing_places = portableOutingPlaces(readOutingPlacesFile(dataDir));
+  }
   if (modules.includes('room_layout')) {
     checked(dataDir, roomStatePath(dataDir));
     const state = readRoomState(dataDir);
+    // 离房纸条与拾物属于本机手账，不能随布局迁移。
+    if (state.character.outing) {
+      delete state.character.outing;
+      delete state.character.manualSpot;
+      delete state.character.manualSetAt;
+      delete state.character.manualStatus;
+    }
+    for (const room of listRoomSpaces(state)) {
+      const objects = room.objects.filter((o) => o.action.type !== 'souvenir');
+      if (room.builtin) state.objects = objects;
+      else room.objects = objects;
+    }
     data.room_layout = { state, files: exportImages(dataDir, roomAssetsDir(dataDir), roomImageNames(listRoomSpaces(state))) };
   }
   return { version: 1, kind: 'zhaomuwen-asset-bundle', exportedAt: new Date().toISOString(), modules, data };
@@ -514,6 +533,29 @@ export function importAssetBundle(
     }
     writeAssetImages(dataDir, roomAssetsDir(dataDir), data.room_layout.files, LIBRARY_LIMIT);
     summary.room_layout = counts;
+  }
+
+  if (data.outing_places) {
+    checkJson(dataDir, join(dataDir, 'outing', 'places.json'));
+    const incoming = portableOutingPlaces(data.outing_places);
+    const current = readOutingPlacesFile(dataDir);
+    const counts: Counts = { added: 0, updated: 0, skipped: 0 };
+    const custom = new Map(current.custom.map((place) => [place.id, place]));
+    for (const place of incoming.custom) {
+      if (custom.has(place.id)) counts.updated++;
+      else counts.added++;
+      custom.set(place.id, place);
+    }
+    const overrides = { ...current.overrides };
+    for (const [id, patch] of Object.entries(incoming.overrides)) {
+      const prev = overrides[id];
+      if (prev) counts.updated++;
+      else counts.added++;
+      overrides[id] = { ...prev, ...patch };
+      if (patch.timeVibes) overrides[id].timeVibes = { ...prev?.timeVibes, ...patch.timeVibes };
+    }
+    writeOutingPlacesFile(dataDir, mode === 'overwrite' ? incoming : { custom: [...custom.values()], overrides });
+    summary.outing_places = counts;
   }
 
   return { ok: true, mode, backupId: backup.id, summary };

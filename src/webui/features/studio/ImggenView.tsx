@@ -165,7 +165,7 @@ export function ImggenView({ ctx, petDisplayName, initialSubTab }: ModuleRuntime
   const [batchCount, setBatchCount] = useState(1);
   const [sendQqAfterDraw, setSendQqAfterDraw] = useState<boolean>(false);
   const [qqCaption, setQqCaption] = useState<string>('');
-  const [localNegative, setLocalNegative] = useState<string>('');
+  const [negative, setNegative] = useState<string>('');
   const [localSeed, setLocalSeed] = useState<string>('');
   const [extraLorasText, setExtraLorasText] = useState<string>('');
   const [redrawSourceFile, setRedrawSourceFile] = useState<string>('');
@@ -743,7 +743,7 @@ export function ImggenView({ ctx, petDisplayName, initialSubTab }: ModuleRuntime
     setExtraLorasText(rec.extraLoras?.join(', ') ?? '');
     setLocalSeed(String(rec.seed ?? ''));
     setExtraRefs([]);
-    setLocalNegative('');
+    setNegative('');
     setPreviewPrompt(null);
     setRedrawSourceFile('');
     setRedrawSourcePreview('');
@@ -774,7 +774,7 @@ export function ImggenView({ ctx, petDisplayName, initialSubTab }: ModuleRuntime
       ...(selectedStyleId ? { style: selectedStyleId } : {}),
       size: size.trim() || undefined,
       count: 1,
-      ...(isLocalProfile && localNegative.trim() ? { negative: localNegative.trim() } : {}),
+      ...(negative.trim() ? { negative: negative.trim() } : {}),
       ...(parsedSeed !== undefined ? { seed: parsedSeed } : {}),
       ...(isLocalProfile && extraLorasText.trim() ? { extraLoras: extraLorasText.trim() } : {}),
       ...(activeSupportsRedraw && redrawSourceFile ? { sourceFile: redrawSourceFile, denoise: redrawDenoise } : {}),
@@ -1367,6 +1367,19 @@ export function ImggenView({ ctx, petDisplayName, initialSubTab }: ModuleRuntime
               />
             </label>
 
+            <label className="cw-stack-sm" style={{ gap: 4 }}>
+              <span style={{ fontSize: 12, fontWeight: 600 }}>
+                {isLocalProfile ? '单次追加负面词（会拼在档案默认负面词后）' : '负面词（会在云端提示词末尾标明需要避免的内容）'}
+              </span>
+              <textarea
+                className="cw-input"
+                rows={2}
+                placeholder={isLocalProfile ? '留空则仅用档案默认负面词' : '可选，填写不希望画面中出现的内容'}
+                value={negative}
+                onChange={(e) => setNegative(e.target.value)}
+              />
+            </label>
+
             {/* 共享素材库联动选择 */}
             <div className="cw-stack-sm" style={{ gap: 8, padding: '10px 12px', borderRadius: 'var(--cw-radius-sm)', background: 'var(--cw-surface-muted)' }}>
               <div style={{ fontSize: 12, fontWeight: 600, color: 'var(--cw-ink-2)' }}>
@@ -1605,8 +1618,8 @@ export function ImggenView({ ctx, petDisplayName, initialSubTab }: ModuleRuntime
                                     <option key={opt.value} value={opt.value}>{opt.label}</option>
                                   ))}
                                 </select>
-                                <input
-                                  type="text"
+                                <textarea
+                                  rows={2}
                                   className="cw-input"
                                   style={{ flex: 1, minWidth: 160, fontSize: 12, padding: '3px 8px' }}
                                   placeholder="可选补充说明（如：参考单手托腮坐姿、只抄配色）"
@@ -1777,19 +1790,6 @@ export function ImggenView({ ctx, petDisplayName, initialSubTab }: ModuleRuntime
                 <div style={{ fontSize: 12, fontWeight: 600, color: 'var(--cw-ink-2)' }}>
                   本地 ComfyUI 可选参数（角色/服饰 LoRA 会按当前架构自动联动，这里仅做单次微调或重绘）
                 </div>
-                <div>
-                  <label className="cw-stack-sm" style={{ gap: 3, minWidth: 0 }}>
-                    <span style={{ fontSize: 11.5, color: 'var(--cw-ink-3)' }}>单次追加负面词（会拼在档案默认负面词后）</span>
-                    <input
-                      type="text"
-                      className="cw-input"
-                      placeholder="留空则仅用档案默认负面词"
-                      value={localNegative}
-                      onChange={(e) => setLocalNegative(e.target.value)}
-                    />
-                  </label>
-                </div>
-
                 {/* 临时叠加画风 LoRA 独立一行，下拉框固定宽度避免被超长文件名撑爆 */}
                 <label className="cw-stack-sm" style={{ gap: 3 }}>
                   <span style={{ fontSize: 11.5, color: 'var(--cw-ink-3)' }}>
@@ -2063,6 +2063,7 @@ export function ImggenView({ ctx, petDisplayName, initialSubTab }: ModuleRuntime
                   borderRadius: 'var(--cw-radius-sm)',
                   background: 'var(--cw-surface-muted)',
                   whiteSpace: 'pre-wrap',
+                  overflowWrap: 'anywhere',
                   fontSize: 12,
                   lineHeight: 1.55,
                   color: 'var(--cw-ink-2)',
@@ -2070,8 +2071,8 @@ export function ImggenView({ ctx, petDisplayName, initialSubTab }: ModuleRuntime
               >
                 {previewPrompt.prompt}
               </pre>
-              {previewPrompt.negative && (
-                <div style={{ fontSize: 11.5, color: 'var(--cw-ink-3)' }}>
+              {previewPrompt.backend === 'comfyui' && previewPrompt.negative && (
+                <div style={{ fontSize: 11.5, color: 'var(--cw-ink-3)', whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>
                   <b>负面词：</b>{previewPrompt.negative}
                 </div>
               )}

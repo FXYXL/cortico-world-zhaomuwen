@@ -5,6 +5,7 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { writeJsonAtomic } from '../store.ts';
+import { cleanPromptText } from './prompt-text.ts';
 import { studioRootDir } from './library.ts';
 import {
   PRESET_GROUPS,
@@ -82,27 +83,27 @@ function normalizeGroup(raw: unknown, fallback: StudioPresetItem[]): StudioPrese
   if (!Array.isArray(raw)) return fallback;
   const out: StudioPresetItem[] = [];
   const seen = new Set<string>();
-  for (const item of raw.slice(0, 60)) {
+  for (const item of raw.slice(0, 200)) {
     if (!item || typeof item !== 'object') continue;
     const obj = item as Record<string, unknown>;
-    const name = cleanStr(obj.name, 32);
+    const name = cleanStr(obj.name, 80);
     if (!name) continue;
     let id = cleanStr(obj.id, 32).replace(/[^\w-]/g, '') || name;
     while (seen.has(id)) id = `${id}_1`;
     seen.add(id);
     const aliases = Array.isArray(obj.aliases)
-      ? obj.aliases.map((a) => cleanStr(a, 24)).filter(Boolean)
+      ? obj.aliases.map((a) => cleanStr(a, 64)).filter(Boolean)
       : typeof obj.aliases === 'string'
-        ? obj.aliases.split(/[,，、\s]+/).map((a) => cleanStr(a, 24)).filter(Boolean)
+        ? obj.aliases.split(/[,，、\s]+/).map((a) => cleanStr(a, 64)).filter(Boolean)
         : [];
     out.push({
       id,
       name,
-      ...(cleanStr(obj.text, 240) ? { text: cleanStr(obj.text, 240) } : {}),
-      ...(cleanStr(obj.scene, 48) ? { scene: cleanStr(obj.scene, 48) } : {}),
-      ...(cleanStr(obj.outfit, 48) ? { outfit: cleanStr(obj.outfit, 48) } : {}),
-      ...(cleanStr(obj.light, 32) ? { light: cleanStr(obj.light, 32) } : {}),
-      ...(cleanStr(obj.desc, 240) ? { desc: cleanStr(obj.desc, 240) } : {}),
+      ...(cleanPromptText(obj.text) ? { text: cleanPromptText(obj.text) } : {}),
+      ...(cleanStr(obj.scene, 120) ? { scene: cleanStr(obj.scene, 120) } : {}),
+      ...(cleanStr(obj.outfit, 120) ? { outfit: cleanStr(obj.outfit, 120) } : {}),
+      ...(cleanStr(obj.light, 120) ? { light: cleanStr(obj.light, 120) } : {}),
+      ...(cleanPromptText(obj.desc) ? { desc: cleanPromptText(obj.desc) } : {}),
       ...(aliases.length ? { aliases } : {}),
     });
   }

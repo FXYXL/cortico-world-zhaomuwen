@@ -304,7 +304,12 @@ export interface UpcomingMilestone {
   label: string;
 }
 
+export type CalendarOutingItem = import('../outing/types.ts').OutingTrip;
+
 export interface CalendarDaySummary {
+  outingCount?: number;
+  outingPlaces?: string[];
+  outingCompanions?: string[];
   date: string;
   dayTypeName: string;
   dayTypeId: string;

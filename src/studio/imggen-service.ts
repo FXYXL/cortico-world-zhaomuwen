@@ -60,6 +60,7 @@ import {
 } from './library.ts';
 import type { StudioLibraryCategory, StudioLibraryEntry } from './types.ts';
 import { formatPresetsSummary, readStudioPresets } from './presets.ts';
+import { cleanPromptText } from './prompt-text.ts';
 import { deliverImagesToQq } from './qq-sender.ts';
 import {
   addCustomRef,
@@ -81,6 +82,7 @@ export interface StudioDrawBlob {
 }
 
 export interface StudioDrawRuntimeHooks {
+  onImagesSaved?: (records: StudioGalleryRecord[], ctx: { source: 'tool' | 'panel'; prompt: string }) => void;
   queue?: StudioComfyQueue;
   /** 后台异步本地生图完成或失败后的事件回推钩子（用于推送 companion.studio.draw_done 通知角色）。 */
   onAsyncDone?: (payload: {
@@ -115,8 +117,9 @@ export interface StudioDrawRequest {
   size?: string;
   aspectRatio?: string;
   count?: number;
-  /** 本地 ComfyUI 可选参数：额外叠加 LoRA（画风/光影等）、负面词、种子、采样参数覆盖。 */
+  /** 本地 ComfyUI 可选参数：额外叠加 LoRA（画风/光影等）。 */
   extraLoras?: ComfyLoraItem[];
+  /** 云端作为避免项写入画面描述，本地追加到档案负面词。 */
   negative?: string;
   seed?: number;
   steps?: number;
@@ -183,7 +186,7 @@ export function parseExtraLoras(raw: unknown): ComfyLoraItem[] {
       const file = cleanStr(m?.[1], 200);
       if (!file) continue;
       const strength = m?.[2] ? Number(m[2]) : undefined;
-      const trigger = cleanStr(m?.[3], 800) || undefined;
+      const trigger = cleanPromptText(m?.[3]) || undefined;
       out.push({
         file,
         ...(strength !== undefined && Number.isFinite(strength) ? { strength } : {}),
@@ -194,7 +197,7 @@ export function parseExtraLoras(raw: unknown): ComfyLoraItem[] {
       const file = cleanStr(o.file ?? o.name, 200);
       if (!file) continue;
       const strength = typeof o.strength === 'number' && Number.isFinite(o.strength) ? o.strength : undefined;
-      const trigger = cleanStr(o.trigger, 800) || undefined;
+      const trigger = cleanPromptText(o.trigger) || undefined;
       out.push({ file, ...(strength !== undefined ? { strength } : {}), ...(trigger ? { trigger } : {}) });
     }
     if (out.length >= 6) break;
@@ -484,7 +487,7 @@ function resolveUnifiedExtraRefs(
     const raw = inputs[i];
     if (!raw || typeof raw !== 'object') continue;
     const explicitPurpose = raw.purpose ? normalizeRefPurpose(raw.purpose) : undefined;
-    const explicitNote = cleanStr(raw.note, 400);
+    const explicitNote = cleanPromptText(raw.note);
     const explicitLabel = cleanStr(raw.label, 80);
 
     // 1. 前端上传 dataUrl
@@ -620,7 +623,7 @@ export function parseToolExtraRefs(raw: unknown): StudioExtraRefInput[] {
       const source = cleanStr(o.source ?? o.ref ?? o.file ?? o.id ?? o.title, 260);
       if (!source) continue;
       const purpose = o.purpose ? normalizeRefPurpose(o.purpose) : undefined;
-      const note = cleanStr(o.note ?? o.desc, 400) || undefined;
+      const note = cleanPromptText(o.note ?? o.desc) || undefined;
       const label = cleanStr(o.label ?? o.title, 80) || undefined;
       out.push({ source, ...(purpose ? { purpose } : {}), ...(note ? { note } : {}), ...(label ? { label } : {}) });
     }
@@ -642,7 +645,7 @@ function resolveLocalPromptMode(profile: StudioProfile): 'direct' | 'append_desc
 
 /** 提取本地档案给模型看的精简写词风格指引。 */
 function resolveLocalPromptGuide(profile: StudioProfile): string {
-  const custom = cleanStr(profile.comfyPromptGuide, 260);
+  const custom = cleanPromptText(profile.comfyPromptGuide);
   if (custom) return custom;
   return COMFY_ARCH_PRESETS[normalizeComfyArch(profile.comfyArch)].defaultPromptGuide;
 }
@@ -708,6 +711,8 @@ export function previewStudioDrawPrompt(
   const styleMissing = cleanStr(req.style, 48) && !stylePreset ? [`画风「${cleanStr(req.style, 48)}」`] : [];
 
   const previewExtra = resolveUnifiedExtraRefs(dataDir, req, { materialize: false });
+  const prompt = cleanPromptText(req.prompt);
+  const negative = cleanPromptText(req.negative);
   const hasInitPreview = Boolean(req.initImageDataUrl || req.sourceFile?.trim()) && profileSupportsRedraw(profile);
 
   if (profile.backend === 'comfyui') {
@@ -720,7 +725,7 @@ export function previewStudioDrawPrompt(
       library,
       presets,
       profile: enrichedProfile,
-      prompt: cleanStr(req.prompt, 1200),
+      prompt,
       characters: req.characters,
       outfits: req.outfits,
       scene: req.scene,
@@ -737,7 +742,7 @@ export function previewStudioDrawPrompt(
       hasInitImage: hasInitPreview,
       maxRefs: profile.maxRefs ?? 4,
       extraLoras: enrichLorasWithTriggers(dataDir, req.extraLoras, settings.comfyLaunchCommand),
-      negative: req.negative,
+      negative,
     });
     return {
       backend: 'comfyui' as const,
@@ -767,7 +772,8 @@ export function previewStudioDrawPrompt(
     dataDir,
     library,
     presets,
-    prompt: cleanStr(req.prompt, 1200),
+    prompt,
+    negative,
     characters: req.characters,
     outfits: req.outfits,
     scene: req.scene,
@@ -787,6 +793,7 @@ export function previewStudioDrawPrompt(
   return {
     backend: 'cloud' as const,
     prompt: composed.prompt,
+    ...(negative ? { negative } : {}),
     stylePreset: stylePreset?.name,
     refs: composed.refs.map((r) => ({
       category: r.category,
@@ -942,7 +949,17 @@ export async function executeStudioDraw(
   req: StudioDrawRequest,
   hooks?: StudioDrawRuntimeHooks,
 ): Promise<StudioDrawResponse> {
-  const rawPrompt = cleanStr(req.prompt, 1200);
+  const rawPrompt = cleanPromptText(req.prompt);
+
+  function notifySaved(items: { record: StudioGalleryRecord }[]) {
+    try {
+      hooks?.onImagesSaved?.(items.map(({ record }) => record), { source: req.source ?? 'tool', prompt: rawPrompt });
+    } catch {
+      // 相册已经落盘，附加联动失败不影响出图和后续发送。
+    }
+  }
+
+  const negative = cleanPromptText(req.negative);
   if (!rawPrompt) {
     return { ok: false, message: '缺少画面描述 prompt。', records: [], composedPrompt: '', qqNote: '' };
   }
@@ -1054,7 +1071,7 @@ export async function executeStudioDraw(
       hasInitImage: Boolean(initImage),
       maxRefs: profile.maxRefs ?? 4,
       extraLoras: enrichLorasWithTriggers(dataDir, req.extraLoras, settings.comfyLaunchCommand),
-      negative: req.negative,
+      negative,
     });
     if (styleMissing.length) composed.missing.push(...styleMissing);
     if (resolvedExtra.missing.length) composed.missing.push(...resolvedExtra.missing);
@@ -1125,6 +1142,7 @@ export async function executeStudioDraw(
         );
         savedItems.push({ record, absPath, bytes: img.bytes, mime: img.mime });
       }
+      notifySaved(savedItems);
 
       let qqNote = '';
       if (shouldSendQq && settings.qq.mode !== 'off') {
@@ -1299,6 +1317,7 @@ export async function executeStudioDraw(
     library,
     presets,
     prompt: rawPrompt,
+    negative,
     characters: req.characters,
     outfits: req.outfits,
     scene: req.scene,
@@ -1366,6 +1385,7 @@ export async function executeStudioDraw(
       );
       savedItems.push({ record, absPath, bytes: img.bytes, mime: img.mime });
     }
+    notifySaved(savedItems);
 
     let qqNote = '';
     if (shouldSendQq && settings.qq.mode !== 'off') {
@@ -1534,7 +1554,7 @@ export function collectGalleryToLibrary(
     const entry = upsertStudioEntry(dataDir, {
       category: input.category,
       name,
-      desc: cleanStr(input.desc, 600) || rec.prompt.slice(0, 300),
+      desc: cleanPromptText(input.desc) || cleanPromptText(rec.prompt),
       tags: input.tags,
     }, 'merge');
     entryId = entry.id;
@@ -1645,7 +1665,7 @@ export async function handleImggenTool(
       const saved = addCustomRef(dataDir, {
         title,
         purpose: args.purpose,
-        desc: cleanStr(args.desc ?? args.description ?? args.note, 400),
+        desc: cleanPromptText(args.desc ?? args.description ?? args.note),
         tags: (args.tags as string[] | string | undefined),
         bytes: resolved.bytes,
         source: resolved.sourceKind === 'gallery' ? 'gallery' : 'companion',
@@ -1704,7 +1724,29 @@ export async function handleImggenTool(
     return res.note;
   }
 
-  if (action === 'loras') {
+  if (action === 'loras' || action === 'list') {
+    const fallback = action === 'loras' ? 25 : 10;
+    const requested = Math.round(Number(args.limit ?? fallback));
+    const limit = Number.isFinite(requested) ? Math.max(1, Math.min(100, requested)) : fallback;
+    const words = cleanStr(args.query, 200).toLowerCase().split(/\s+/).filter(Boolean);
+    const matches = (fields: (string | undefined)[]) => {
+      if (!words.length) return true;
+      const haystack = fields.join(' ').toLowerCase();
+      return words.every((word) => haystack.includes(word));
+    };
+    if (action === 'list') {
+      const records = readGalleryRecords(dataDir)
+        .filter((r) => (!r.category || r.category === 'photo') && matches([r.filename, r.prompt, r.scene, ...r.outfits]))
+        .slice(0, limit);
+      if (!records.length) return words.length ? '未匹配到照片，换个关键词试试吧。' : '工坊相册里还没有生成过常规照片。';
+      const lines = [`【工坊相册 · 最近 ${records.length} 张】`];
+      for (const r of records) {
+        const tags = [r.outfits.length ? `穿着:${r.outfits.join('/')}` : '', r.scene ? `场景:${r.scene}` : ''].filter(Boolean);
+        lines.push(`- ${r.filename}（${r.date}${tags.length ? ` · ${tags.join(' ')}` : ''}）：${r.prompt.slice(0, 50)}`);
+      }
+      return lines.join('\n');
+    }
+
     const settings = readImggenSettings(dataDir);
     const profile = pickProfile(settings, cleanStr(args.profile ?? args.profileId, 48) || undefined);
     const comfyProfile = profile.backend === 'comfyui'
@@ -1714,14 +1756,17 @@ export async function handleImggenTool(
     const arch = comfyProfile ? normalizeComfyArch(comfyProfile.comfyArch) : 'custom';
     const probe = await probeComfyServer(url);
     if (!probe.online) return `本机 ComfyUI 未在线（${url}），无法读取 LoRA 列表。`;
-    const matched = probe.loras.filter((file) => {
+    const compatible = probe.loras.filter((file) => {
       const a = inferLoraArchFromName(file);
       return !a || arch === 'custom' || a === arch;
     });
-    const list = (matched.length ? matched : probe.loras).slice(0, 35);
-    const metaMap = resolveLoraTriggersBatch(dataDir, list, settings.comfyLaunchCommand);
+    const metaMap = resolveLoraTriggersBatch(dataDir, compatible, settings.comfyLaunchCommand);
+    const matched = compatible.filter((file) => matches([file, metaMap[file]?.trigger, metaMap[file]?.note]));
+    const list = matched.slice(0, limit);
+    const header = `【本机 ComfyUI 可用 LoRA · 匹配架构：${comfyArchLabel(arch)}，命中 ${matched.length}/${compatible.length} 个（展示前 ${list.length} 个）】`;
+    if (!list.length) return header + (words.length ? '\n未匹配到 LoRA，换个关键词试试吧。' : '\n当前架构暂无兼容的 LoRA。');
     return [
-      `【本机 ComfyUI 可用 LoRA（当前匹配架构：${comfyArchLabel(arch)}，共 ${list.length}/${probe.loras.length} 个）】`,
+      header,
       ...list.map((f) => {
         const m = metaMap[f];
         const extras = [
@@ -1732,21 +1777,9 @@ export async function handleImggenTool(
         return `- ${f}${extras.length ? `（${extras.join(' · ')}）` : ''}`;
       }),
       '提示：人物与服饰的专属 LoRA 会由衣柜/素材库自动联动；若想叠加画风或光影 LoRA，在 draw 时传 loras=["文件名:0.75"] 即可，已知激活词会自动拼入提示词无需手抄。',
+      '若传入与人物/服饰/档案默认同名的 LoRA（如调权重 文件名:0.55），会自动覆盖默认权重而不会重复叠加。',
+      ...(matched.length > list.length ? [`还有 ${matched.length - list.length} 个未展示，可用 query 缩小范围或调大 limit。`] : []),
     ].join('\n');
-  }
-
-  if (action === 'list') {
-    const limit = Math.max(1, Math.min(30, Math.round(Number(args.limit ?? 10)) || 10));
-    const records = readGalleryRecords(dataDir)
-      .filter((r) => !r.category || r.category === 'photo')
-      .slice(0, limit);
-    if (records.length === 0) return '工坊相册里还没有生成过常规照片。';
-    const lines = [`【工坊相册 · 最近 ${records.length} 张】`];
-    for (const r of records) {
-      const tags = [r.outfits.length ? `穿着:${r.outfits.join('/')}` : '', r.scene ? `场景:${r.scene}` : ''].filter(Boolean);
-      lines.push(`- ${r.filename}（${r.date}${tags.length ? ` · ${tags.join(' ')}` : ''}）：${r.prompt.slice(0, 50)}`);
-    }
-    return lines.join('\n');
   }
 
   if (action === 'resend') {
@@ -1790,7 +1823,7 @@ export async function handleImggenTool(
     const res = await executeStudioDraw(
       dataDir,
       {
-        prompt: cleanStr(args.prompt, 1200),
+        prompt: cleanPromptText(args.prompt),
         profileId: cleanStr(args.profile ?? args.profileId, 48) || undefined,
         characters: cleanStrArr(args.characters),
         outfits: parsedOutfits,
@@ -1806,7 +1839,7 @@ export async function handleImggenTool(
         size: cleanStr(args.size, 32) || undefined,
         count: typeof args.count === 'number' ? args.count : undefined,
         extraLoras: parseExtraLoras(args.loras),
-        negative: cleanStr(args.negative, 600) || undefined,
+        negative: cleanPromptText(args.negative) || undefined,
         seed: typeof args.seed === 'number' ? args.seed : undefined,
         denoise: typeof args.denoise === 'number' ? args.denoise : undefined,
         isRedraw: action === 'redraw',

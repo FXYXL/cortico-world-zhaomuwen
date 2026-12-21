@@ -9,7 +9,9 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, unlinkSync,
 import { basename, join, resolve, sep } from 'node:path';
 import { ensureDir, writeJsonAtomic } from '../store.ts';
 import { sniffStudioImage, studioRootDir } from './library.ts';
+import { cleanPromptText } from './prompt-text.ts';
 import { removeGalleryThumbs } from './thumbs.ts';
+import { summarizeApiGraph, type ComfyApiGraph } from './comfy-workflow.ts';
 import type {
   CloudRefMode,
   CloudRequestStyle,
@@ -187,7 +189,7 @@ function normalizeDefaultLoras(raw: unknown): ComfyLoraItem[] | undefined {
     const strength = typeof o.strength === 'number' && Number.isFinite(o.strength)
       ? Math.max(-2, Math.min(3, Math.round(o.strength * 100) / 100))
       : undefined;
-    const trigger = cleanStr(o.trigger, 800) || undefined;
+    const trigger = cleanPromptText(o.trigger) || undefined;
     out.push({ file, ...(strength !== undefined ? { strength } : {}), ...(trigger ? { trigger } : {}) });
     if (out.length >= 8) break;
   }
@@ -209,6 +211,11 @@ function normalizeProfile(raw: unknown, idx: number): StudioProfile | null {
   const refMode: CloudRefMode = VALID_REF_MODES.includes(o.refMode as CloudRefMode)
     ? (o.refMode as CloudRefMode)
     : 'auto';
+  const comfyPositivePrefix = cleanPromptText(o.comfyPositivePrefix);
+  const comfyPositiveSuffix = cleanPromptText(o.comfyPositiveSuffix);
+  const comfyNegative = cleanPromptText(o.comfyNegative);
+  const comfyPromptGuide = cleanPromptText(o.comfyPromptGuide);
+  const comfyDefaultLoras = normalizeDefaultLoras(o.comfyDefaultLoras);
 
   return {
     id,
@@ -239,20 +246,20 @@ function normalizeProfile(raw: unknown, idx: number): StudioProfile | null {
     ...(cleanStr(o.comfySampler, 48) ? { comfySampler: cleanStr(o.comfySampler, 48) } : {}),
     ...(cleanStr(o.comfyScheduler, 48) ? { comfyScheduler: cleanStr(o.comfyScheduler, 48) } : {}),
     ...(typeof o.comfyShift === 'number' && Number.isFinite(o.comfyShift) ? { comfyShift: Math.max(0, Math.min(30, Math.round(o.comfyShift * 100) / 100)) } : {}),
-    ...(cleanMultiline(o.comfyPositivePrefix, 600) ? { comfyPositivePrefix: cleanMultiline(o.comfyPositivePrefix, 600) } : {}),
-    ...(cleanMultiline(o.comfyPositiveSuffix, 600) ? { comfyPositiveSuffix: cleanMultiline(o.comfyPositiveSuffix, 600) } : {}),
+    ...(comfyPositivePrefix ? { comfyPositivePrefix } : {}),
+    ...(comfyPositiveSuffix ? { comfyPositiveSuffix } : {}),
     ...(o.comfyPromptOrder === 'prefix_first' || o.comfyPromptOrder === 'trigger_first'
       ? { comfyPromptOrder: o.comfyPromptOrder as ComfyPromptOrder }
       : {}),
     ...(normalizeLoraOrder(o.comfyLoraOrder) ? { comfyLoraOrder: normalizeLoraOrder(o.comfyLoraOrder) } : {}),
-    ...(cleanMultiline(o.comfyNegative, 800) ? { comfyNegative: cleanMultiline(o.comfyNegative, 800) } : {}),
+    ...(comfyNegative ? { comfyNegative } : {}),
     ...(typeof o.comfyUseRefs === 'boolean' ? { comfyUseRefs: o.comfyUseRefs } : {}),
     ...(typeof o.comfyAllowRedraw === 'boolean' ? { comfyAllowRedraw: o.comfyAllowRedraw } : {}),
     ...(o.comfyPromptMode === 'direct' || o.comfyPromptMode === 'append_desc'
       ? { comfyPromptMode: o.comfyPromptMode }
       : {}),
-    ...(cleanMultiline(o.comfyPromptGuide, 400) ? { comfyPromptGuide: cleanMultiline(o.comfyPromptGuide, 400) } : {}),
-    ...(normalizeDefaultLoras(o.comfyDefaultLoras) ? { comfyDefaultLoras: normalizeDefaultLoras(o.comfyDefaultLoras) } : {}),
+    ...(comfyPromptGuide ? { comfyPromptGuide } : {}),
+    ...(comfyDefaultLoras ? { comfyDefaultLoras } : {}),
   };
 }
 
@@ -291,7 +298,7 @@ function normalizeStylePresets(raw: unknown): StudioStylePreset[] {
         if (!arch || !binding || typeof binding !== 'object') continue;
         const b = binding as Record<string, unknown>;
         const file = cleanStr(b.file, 200);
-        const trigger = cleanStr(b.trigger, 200);
+        const trigger = cleanPromptText(b.trigger);
         if (!file && !trigger) continue;
         const sNum = Number(b.strength);
         loras[arch] = {
@@ -305,8 +312,8 @@ function normalizeStylePresets(raw: unknown): StudioStylePreset[] {
     const charOverrideNum = charOverrideRaw === '' || charOverrideRaw === null || charOverrideRaw === undefined
       ? NaN
       : Number(charOverrideRaw);
-    const note = cleanStr(o.note, 160);
-    const promptHint = cleanStr(o.promptHint, 320);
+    const note = cleanPromptText(o.note);
+    const promptHint = cleanPromptText(o.promptHint);
     out.push({
       id,
       name,
@@ -796,14 +803,7 @@ export function listSavedComfyWorkflows(dataDir: string): Array<Omit<StudioComfy
         name: cleanStr(raw.name, 80) || raw.id,
         arch: (cleanStr(raw.arch, 24) as ComfyArchKind) || 'custom',
         updatedAt: typeof raw.updatedAt === 'number' ? raw.updatedAt : Date.now(),
-        summary: raw.summary ?? {
-          nodeCount: Object.keys(raw.graph).length,
-          loras: [],
-          hasPositive: false,
-          hasNegative: false,
-          hasImageInput: false,
-          placeholders: [],
-        },
+        summary: raw.summary?.imageSlotCount === undefined ? summarizeApiGraph(raw.graph as ComfyApiGraph) : raw.summary,
       });
     } catch {
       // 跳过损坏的工作流文件
@@ -821,7 +821,9 @@ export function readSavedComfyWorkflow(dataDir: string, id: string): StudioComfy
   if (!existsSync(file)) return null;
   try {
     const raw = JSON.parse(readFileSync(file, 'utf8')) as StudioComfyWorkflowItem;
-    return raw && raw.graph && typeof raw.graph === 'object' ? raw : null;
+    if (!raw?.graph || typeof raw.graph !== 'object') return null;
+    if (raw.summary?.imageSlotCount === undefined) raw.summary = summarizeApiGraph(raw.graph as ComfyApiGraph);
+    return raw;
   } catch {
     return null;
   }

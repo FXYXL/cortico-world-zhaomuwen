@@ -29,6 +29,7 @@ import { GalleryPickerModal } from '../../components/GalleryPickerModal';
 import { PaginationBar } from '../../components/PaginationBar';
 import { getThumbCache, runWithConcurrency, setThumbCache } from '../../utils/viewCache';
 import { collectMilestoneNotes, MilestoneDetailModal } from './MilestoneDetailModal';
+import { matchesMilestoneKind } from './milestoneFilter.ts';
 
 const KIND_LABELS: Record<MilestoneKind, string> = {
   anniversary: '每年纪念日',
@@ -209,8 +210,8 @@ export function MilestoneWall({
     setEditingId(card.id);
     setDateInput(card.date);
     setTitleInput(card.title);
-    setKindInput(card.kind);
-    setRepeatInput(card.repeatYearly);
+    setKindInput(card.kind === 'moment' && card.repeatYearly ? 'anniversary' : card.kind);
+    setRepeatInput(card.kind === 'anniversary' || card.repeatYearly);
     setThemeInput(card.theme);
     setUserNoteInput(card.userNote || '');
     setRememberInput(Boolean(card.memoryId));
@@ -369,7 +370,7 @@ export function MilestoneWall({
 
   const filtered = useMemo(() => {
     if (kindFilter === 'all') return items;
-    return items.filter((item) => item.kind === kindFilter);
+    return items.filter((item) => matchesMilestoneKind(item, kindFilter));
   }, [items, kindFilter]);
 
   const totalPages = Math.max(1, Math.ceil(filtered.length / pageSize));
@@ -401,7 +402,7 @@ export function MilestoneWall({
               >
                 {k === 'all' ? '全部' : KIND_LABELS[k]}
                 <span className="cw-chip-count">
-                  {k === 'all' ? items.length : items.filter((i) => i.kind === k).length}
+                  {k === 'all' ? items.length : items.filter((item) => matchesMilestoneKind(item, k)).length}
                 </span>
               </button>
             ))}
@@ -516,8 +517,7 @@ export function MilestoneWall({
                 onChange={(e) => {
                   const next = e.target.value as MilestoneKind;
                   setKindInput(next);
-                  if (next === 'anniversary') setRepeatInput(true);
-                  if (next === 'countdown') setRepeatInput(false);
+                  setRepeatInput(next === 'anniversary');
                 }}
               >
                 <option value="anniversary">每年纪念日（自动算周年）</option>
@@ -597,7 +597,11 @@ export function MilestoneWall({
                 <input
                   type="checkbox"
                   checked={repeatInput}
-                  onChange={(e) => setRepeatInput(e.target.checked)}
+                  onChange={(e) => {
+                    const yearly = e.target.checked;
+                    setRepeatInput(yearly);
+                    if (kindInput !== 'countdown') setKindInput(yearly ? 'anniversary' : 'moment');
+                  }}
                 />
                 每年同月同日循环亮起
               </label>

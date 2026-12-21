@@ -728,11 +728,18 @@ function mapWidgetsWithObjectInfo(
   return fallbackWidgetsMap(type, vals);
 }
 
+const IMAGE_SLOT = /\{\{\s*(?:image(?:_([1-8]))?|ref([1-8]))\s*\}\}/g;
+
+function imageSlots(value: string): number[] {
+  return Array.from(value.matchAll(IMAGE_SLOT), (m) => Number(m[1] ?? m[2] ?? 1));
+}
+
 /** 扫描 API 图生成可读摘要（节点数、LoRA、正负提示词、图片槽位与已有占位符）。 */
 export function summarizeApiGraph(graph: ComfyApiGraph): StudioComfyWorkflowSummary {
   const nodes = Object.values(graph);
   const loras: string[] = [];
-  let hasImageInput = false;
+  let loadCount = 0;
+  let hasQwenEncoder = false;
   const posIds = new Set<string>();
   const negIds = new Set<string>();
   const placeholders = new Set<string>();
@@ -748,11 +755,9 @@ export function summarizeApiGraph(graph: ComfyApiGraph): StudioComfyWorkflowSumm
     if ((cls === 'LoraLoaderModelOnly' || cls === 'LoraLoader') && typeof ins.lora_name === 'string' && ins.lora_name) {
       loras.push(ins.lora_name);
     }
-    if (cls === 'LoadImage') hasImageInput = true;
+    if (cls === 'LoadImage') loadCount++;
     if (cls === 'TextEncodeQwenImage21' || cls === 'TextEncodeQwenImageEdit' || cls === 'TextEncodeQwenImageEditPlus') {
-      posIds.add('__qwen__');
-      negIds.add('__qwen__');
-      hasImageInput = true;
+      hasQwenEncoder = true;
     }
     if (/^(KSampler|CFGGuider|SamplerCustom)/i.test(cls)) {
       if (Array.isArray(ins.positive) && typeof ins.positive[0] === 'string') posIds.add(ins.positive[0]);
@@ -760,12 +765,16 @@ export function summarizeApiGraph(graph: ComfyApiGraph): StudioComfyWorkflowSumm
     }
   }
 
+  // 显式编号按上传顺序取图，跳号时仍需准备到最大编号。
+  const slots = imageSlots(rawText);
+  const imageSlotCount = slots.length ? Math.max(...slots) : Math.min(8, loadCount);
   return {
     nodeCount: nodes.length,
     loras,
-    hasPositive: posIds.size > 0 || placeholders.has('prompt'),
-    hasNegative: negIds.size > 0 || placeholders.has('negative'),
-    hasImageInput: hasImageInput || placeholders.has('image') || placeholders.has('image_1'),
+    hasPositive: hasQwenEncoder || posIds.size > 0 || placeholders.has('prompt'),
+    hasNegative: hasQwenEncoder || negIds.size > 0 || placeholders.has('negative'),
+    hasImageInput: hasQwenEncoder || imageSlotCount > 0,
+    imageSlotCount,
     placeholders: [...placeholders],
   };
 }
@@ -1046,11 +1055,10 @@ export function renderCustomComfyWorkflow(input: RenderCustomWorkflowInput): Com
     lora: firstLora?.file ?? '',
     lora_strength: firstLora?.strength ?? 0.9,
     image: imgs[0] ?? '',
-    image_1: imgs[0] ?? '',
-    image_2: imgs[1] ?? '',
-    image_3: imgs[2] ?? '',
-    image_4: imgs[3] ?? '',
   };
+  for (let i = 1; i <= 8; i++) {
+    vars['image_' + i] = vars['ref' + i] = imgs[i - 1] ?? '';
+  }
 
   const rawJson = JSON.stringify(input.template);
   const hasPlaceholder = (name: string) => new RegExp(`\\{\\{\\s*${name}\\s*\\}\\}`).test(rawJson);
@@ -1058,7 +1066,7 @@ export function renderCustomComfyWorkflow(input: RenderCustomWorkflowInput): Com
   const hadNegPh = hasPlaceholder('negative');
   const hadSeedPh = hasPlaceholder('seed');
   const hadWidthPh = hasPlaceholder('width');
-  const hadImagePh = hasPlaceholder('image') || hasPlaceholder('image_1');
+  const hadImagePh = imageSlots(rawJson).length > 0;
 
   const esc = (s: string): string => JSON.stringify(s).slice(1, -1);
   const replaced = rawJson.replace(/\{\{\s*(\w+)\s*\}\}/g, (match, key: string) => {
@@ -1109,7 +1117,26 @@ export function renderCustomComfyWorkflow(input: RenderCustomWorkflowInput): Com
     }
   }
 
-  if (!hadImagePh && imgs.length > 0) {
+  if (hadImagePh) {
+    // 从原模板判断缺图，保留工作流中固定的文件名与其他输入。
+    const removed = new Set<string>();
+    for (const [id, node] of Object.entries(input.template)) {
+      if (node.class_type !== 'LoadImage' || typeof node.inputs.image !== 'string') continue;
+      if (imageSlots(node.inputs.image).some((slot) => !imgs[slot - 1]?.trim())) {
+        removed.add(id);
+        delete graph[id];
+      }
+    }
+    if (removed.size) {
+      for (const { inputs } of Object.values(graph)) {
+        for (const [key, link] of Object.entries(inputs)) {
+          if (Array.isArray(link) && link.length === 2 && Number.isInteger(link[1]) && removed.has(String(link[0]))) {
+            delete inputs[key];
+          }
+        }
+      }
+    }
+  } else if (imgs.length > 0) {
     const loadNodes = Object.values(graph).filter((n) => n.class_type === 'LoadImage');
     loadNodes.forEach((n, idx) => {
       if (imgs[idx]) n.inputs.image = imgs[idx];
@@ -1161,6 +1188,10 @@ export function mergeTriggerWords(...groups: Array<string | undefined>): string[
   return out;
 }
 
+export function comfyLoraKey(file: string) {
+  return file.replace(/\\/g, '/').toLowerCase();
+}
+
 /** 合并并去重多来源 LoRA（素材库绑定 + 档案常驻默认 + 单次自由叠加），同文件触发词自动去重拼接而非覆盖。 */
 export function mergeComfyLoras(
   groups: ReadonlyArray<ReadonlyArray<ComfyLoraItem>>,
@@ -1181,9 +1212,10 @@ export function mergeComfyLoras(
         ? Math.max(-2, Math.min(3, item.strength))
         : 0.9;
       const trigger = String(item.trigger ?? '').trim();
-      const prev = map.get(file);
+      const key = comfyLoraKey(file);
+      const prev = map.get(key);
       const mergedTriggers = mergeTriggerWords(prev?.trigger, trigger).join(', ');
-      map.set(file, {
+      map.set(key, {
         file,
         strength,
         trigger: mergedTriggers,

@@ -7,6 +7,7 @@ import { closeSync, existsSync, openSync, readFileSync, readSync, statSync } fro
 import { dirname, join, resolve } from 'node:path';
 import { writeJsonAtomic } from '../store.ts';
 import { studioRootDir } from './library.ts';
+import { cleanPromptText } from './prompt-text.ts';
 
 export interface StudioLoraCatalogEntry {
   trigger?: string;
@@ -37,8 +38,8 @@ export function readLoraCatalog(dataDir: string): StudioLoraCatalog {
       const name = cleanStr(k, 200);
       if (!name || !v || typeof v !== 'object') continue;
       const o = v as Record<string, unknown>;
-      const trigger = cleanStr(o.trigger, 800) || undefined;
-      const note = cleanStr(o.note, 200) || undefined;
+      const trigger = cleanPromptText(o.trigger) || undefined;
+      const note = cleanPromptText(o.note) || undefined;
       const strength = typeof o.strength === 'number' && Number.isFinite(o.strength)
         ? Math.max(-2, Math.min(3, Math.round(o.strength * 100) / 100))
         : undefined;
@@ -62,8 +63,8 @@ export function writeLoraCatalog(dataDir: string, raw: unknown): StudioLoraCatal
       const name = cleanStr(k, 200);
       if (!name || !v || typeof v !== 'object') continue;
       const o = v as Record<string, unknown>;
-      const trigger = cleanStr(o.trigger, 800) || undefined;
-      const note = cleanStr(o.note, 200) || undefined;
+      const trigger = cleanPromptText(o.trigger) || undefined;
+      const note = cleanPromptText(o.note) || undefined;
       const strength = typeof o.strength === 'number' && Number.isFinite(o.strength)
         ? Math.max(-2, Math.min(3, Math.round(o.strength * 100) / 100))
         : undefined;
@@ -200,9 +201,9 @@ export function inspectLoraTriggerFromDisk(fullPath: string): string {
             : typeof j.trigger_word === 'string'
               ? [j.trigger_word]
               : [];
-        const clean = words.map((w) => cleanStr(w, 120)).filter(Boolean);
+        const clean = words.map(cleanPromptText).filter(Boolean);
         if (clean.length > 0) {
-          trigger = clean.slice(0, 4).join(', ');
+          trigger = [...new Set(clean)].join(', ');
           break;
         }
       } catch {
@@ -221,7 +222,7 @@ export function inspectLoraTriggerFromDisk(fullPath: string): string {
           readSync(fd, headBuf, 0, headLen, 8);
           const parsed = JSON.parse(headBuf.toString('utf8')) as { __metadata__?: Record<string, unknown> };
           const meta = parsed?.__metadata__ ?? {};
-          const explicit = cleanStr(meta.trigger_word ?? meta.trigger_words ?? meta['modelspec.trigger_phrase'], 200);
+          const explicit = cleanPromptText(meta.trigger_word ?? meta.trigger_words ?? meta['modelspec.trigger_phrase']);
           if (explicit) {
             trigger = explicit;
           } else if (typeof meta.ss_tag_frequency === 'string') {
@@ -230,7 +231,7 @@ export function inspectLoraTriggerFromDisk(fullPath: string): string {
               const allTags = Object.values(freqObj).flatMap((bucket) => Object.keys(bucket ?? {}));
               // 仅当整个训练集标签表只有一个核心激活词时自动采纳，避免把普通通用词（如 1girl/solo）误当触发词
               if (allTags.length === 1 && allTags[0].trim()) {
-                trigger = cleanStr(allTags[0], 120);
+                trigger = cleanPromptText(allTags[0]);
               }
             } catch {
               // 忽略
@@ -253,12 +254,12 @@ export function inspectLoraTriggerFromDisk(fullPath: string): string {
 export function resolveLocalLoraMetadata(
   dataDir: string,
   loraFile: string,
-  opts?: { launchCommand?: string; loraDirs?: string[] },
+  opts?: { launchCommand?: string; loraDirs?: string[]; catalog?: StudioLoraCatalog },
 ): { trigger: string; strength?: number; note?: string; source: 'catalog' | 'auto' | 'none' } {
   const file = cleanStr(loraFile, 200);
   if (!file) return { trigger: '', source: 'none' };
 
-  const catalog = readLoraCatalog(dataDir);
+  const catalog = opts?.catalog ?? readLoraCatalog(dataDir);
   const hit = catalog[file];
   if (hit && (hit.trigger || hit.strength !== undefined || hit.note)) {
     if (hit.trigger) {
@@ -296,9 +297,10 @@ export function resolveLoraTriggersBatch(
   launchCommand?: string,
 ): Record<string, { trigger: string; strength?: number; note?: string; source: 'catalog' | 'auto' | 'none' }> {
   const dirs = discoverComfyLoraDirs(launchCommand);
+  const catalog = readLoraCatalog(dataDir);
   const out: Record<string, { trigger: string; strength?: number; note?: string; source: 'catalog' | 'auto' | 'none' }> = {};
   for (const f of files) {
-    const meta = resolveLocalLoraMetadata(dataDir, f, { loraDirs: dirs });
+    const meta = resolveLocalLoraMetadata(dataDir, f, { loraDirs: dirs, catalog });
     if (meta.trigger || meta.note || meta.strength !== undefined) {
       out[f] = meta;
     }

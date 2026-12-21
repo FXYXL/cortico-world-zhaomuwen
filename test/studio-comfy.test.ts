@@ -11,6 +11,8 @@ import {
   parseComfySize,
   parseImportedComfyWorkflow,
   renderCustomComfyWorkflow,
+  summarizeApiGraph,
+  type ComfyApiGraph,
 } from '../src/studio/comfy-workflow.ts';
 import { writeLoraCatalog, resolveLocalLoraMetadata } from '../src/studio/comfy-lora-meta.ts';
 import { probeComfyServer } from '../src/studio/comfy-provider.ts';
@@ -35,6 +37,7 @@ import {
 import type { StudioProfile } from '../src/studio/imggen-types.ts';
 import { addStudioEntryImage, scanStudioLibrary, upsertStudioEntry } from '../src/studio/library.ts';
 import { readStudioPresets } from '../src/studio/presets.ts';
+import { TOOL_SPECS } from '../src/tools.ts';
 
 /** 1x1 合法最小 PNG（用于测试上传与取图）。 */
 const TINY_PNG = Buffer.from(
@@ -266,6 +269,80 @@ test('自定义工作流 JSON 解析（UI 转 API / Subgraph 提示 / 无占位�
   const loraNode = Object.values(rendered).find((n) => n.class_type === 'LoraLoaderModelOnly');
   assert.ok(loraNode);
   assert.equal(loraNode.inputs.lora_name, 'my_style.safetensors');
+});
+
+test('自定义工作流可混用八组参考图别名，清除缺图节点和下游连接并保留固定图', () => {
+  const loader = (image: string) => ({ class_type: 'LoadImage', inputs: { image } });
+  const template: ComfyApiGraph = {
+    main: loader('{{image}}'), fixed: loader('fixed.png'),
+    edit: { class_type: 'Edit', inputs: {
+      base: ['main', 0], mask: [2, 1], ref: ['8', 0], other: ['copy2', 0], fixed: ['fixed', 0], strength: 0.7,
+    } },
+  };
+  const images = Array.from({ length: 8 }, (_, i) => `ref-${i + 1}.png`);
+  for (let i = 1; i <= 8; i++) {
+    template[i] = loader(`{{ ref${i} }}`);
+    template['copy' + i] = loader(`{{image_${i}}}`);
+  }
+  const render = (graph: ComfyApiGraph, uploadedImages: string[]) => renderCustomComfyWorkflow({
+    template: graph, uploadedImages, prompt: '', negative: '', width: 768, height: 768, count: 1,
+    seed: 1, steps: 10, cfg: 1, sampler: 'euler', scheduler: 'normal', denoise: 1, loras: [], arch: 'custom',
+  });
+  assert.equal(summarizeApiGraph(template).imageSlotCount, 8);
+  const sparse = summarizeApiGraph({ a: { class_type: 'Edit', inputs: { photo: '{{ref8}}' } } });
+  assert.equal(sparse.hasImageInput, true);
+  assert.equal(sparse.imageSlotCount, 8);
+  const all = render(template, images);
+  assert.equal(all.main.inputs.image, images[0]);
+  for (let i = 1; i <= 8; i++) {
+    assert.equal(all[i].inputs.image, images[i - 1]);
+    assert.equal(all['copy' + i].inputs.image, images[i - 1]);
+  }
+  const partial = render(template, ['one.png', ' ', 'three.png']);
+  assert.deepEqual(Object.keys(partial).sort(), ['1', '3', 'copy1', 'copy3', 'edit', 'fixed', 'main']);
+  assert.deepEqual(partial.edit.inputs, { base: ['main', 0], fixed: ['fixed', 0], strength: 0.7 });
+  assert.equal(partial['3'].inputs.image, 'three.png');
+  assert.equal(partial.fixed.inputs.image, 'fixed.png');
+  assert.deepEqual(Object.keys(render(template, [])).sort(), ['edit', 'fixed']);
+  assert.equal(template['8'].inputs.image, '{{ ref8 }}');
+  const native = { a: loader('a.png'), b: loader('b.png'), c: loader('c.png') };
+  assert.equal(summarizeApiGraph(native).imageSlotCount, 3);
+  assert.deepEqual(Object.values(render(native, images.slice(0, 2))).map((n) => n.inputs.image), [...images.slice(0, 2), 'c.png']);
+});
+
+test('LoRA 查询先过滤架构，跨文件、激活词与备注匹配全部关键词，再限制条数', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'studio-loras-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const profile = makeComfyProfile({});
+  writeImggenSettings(dir, { activeProfileId: profile.id, profiles: [profile] });
+  const files = Array.from({ length: 101 }, (_, i) => `Light_${i}.safetensors`);
+  files.push('anima_light.safetensors');
+  writeLoraCatalog(dir, {
+    [files[99]]: { trigger: 'BlueSky', note: '雨后柔光' },
+    [files[100]]: { trigger: 'BlueSky', note: '日光' },
+    [files[101]]: { trigger: 'BlueSky', note: '雨后柔光' },
+  });
+  t.mock.method(globalThis, 'fetch', async (url) => Response.json(String(url).endsWith('/object_info')
+    ? { LoraLoader: { input: { required: { lora_name: [files] } } } } : {}));
+  const search = async (query?: string, limit?: number) => String(await handleImggenTool(dir, { action: 'loras', query, limit }));
+  const result = await search();
+  assert.match(result, /匹配架构：.*命中 101\/101 个（展示前 25 个）/);
+  assert.equal(result.match(/^- /gm)?.length, 25);
+  assert.match(result, /还有 76 个未展示.*query.*limit/);
+  assert.equal((await search('', 300)).match(/^- /gm)?.length, 100);
+  assert.equal((await search('bluesky', 0)).match(/^- /gm)?.length, 1);
+  const hit = await search('LIGHT   blueSky 雨后', 1);
+  assert.match(hit, /命中 1\/101 个/);
+  assert.match(hit, /Light_99.*BlueSky.*雨后柔光/);
+  assert.doesNotMatch(hit, /anima_light|未展示/);
+  assert.match(await search('不存在'), /未匹配.*换个关键词/);
+  files.splice(0, 101);
+  assert.match(await search(), /暂无兼容/);
+  const schema = TOOL_SPECS.find((s) => s.name === 'companion_draw')!.parameters as {
+    properties: { limit: { maximum: number }; query: { type: string } };
+  };
+  assert.equal(schema.properties.limit.maximum, 100);
+  assert.equal(schema.properties.query.type, 'string');
 });
 
 test('三层 LoRA 合并过滤与素材库自动联动拼词', (t) => {
@@ -501,7 +578,7 @@ test('Mock ComfyUI 服务端到端：探测、自定义工作流 CRUD、后台�
         UNETLoader: { input: { required: { unet_name: [['qwen_image_2.1_turbo_int8_convrot.safetensors']] } } },
         CLIPLoader: { input: { required: { clip_name: [['qwen3vl_8b_int8_convrot.safetensors']], type: [['qwen_image', 'krea2']] } } },
         VAELoader: { input: { required: { vae_name: [['qwen_image_2.1_vae_bf16.safetensors']] } } },
-        LoraLoader: { input: { required: { lora_name: [['anima_lora_gemini_catgirl_1024_v1.safetensors']] } } },
+        LoraLoader: { input: { required: { lora_name: [['anima_lora_gemini_catgirl_1024_v1.safetensors', 'qwen_image_light.safetensors']] } } },
         KSampler: { input: { required: { sampler_name: [['euler', 'er_sde']], scheduler: [['simple', 'normal']] } } },
         TextEncodeQwenImage21: { input: { required: {} } },
       }));
@@ -571,7 +648,7 @@ test('Mock ComfyUI 服务端到端：探测、自定义工作流 CRUD、后台�
   const savedWf = saveComfyWorkflow(dir, {
     name: '测试工作流',
     arch: 'qwen',
-    summary: { nodeCount: 1, loras: [], hasPositive: true, hasNegative: false, hasImageInput: false, placeholders: ['prompt'] },
+    summary: { nodeCount: 1, loras: [], hasPositive: true, hasNegative: false, hasImageInput: false, imageSlotCount: 0, placeholders: ['prompt'] },
     graph: { '1': { class_type: 'SaveImage', inputs: { filename_prefix: '{{prompt}}' } } },
   });
   assert.equal(listSavedComfyWorkflows(dir).length, 1);
@@ -636,7 +713,11 @@ test('Mock ComfyUI 服务端到端：探测、自定义工作流 CRUD、后台�
 
   // 5. 工具查询本机 LoRA 清单
   const lorasOut = await handleImggenTool(dir, { action: 'loras' }, { queue });
-  assert.match(String(lorasOut), /anima_lora_gemini_catgirl_1024_v1\.safetensors/);
+  assert.match(String(lorasOut), /qwen_image_light\.safetensors/);
+  assert.doesNotMatch(String(lorasOut), /anima_lora_gemini_catgirl_1024_v1\.safetensors/);
+  const gallery = String(await handleImggenTool(dir, { action: 'list', query: '窗边 猫猫' }));
+  assert.ok(gallery.includes(records[0].filename));
+  assert.ok(!gallery.includes(redrawRes.records[0].filename));
 });
 
 test('比例尺寸解析与架构步长对齐：3:4 / 9:16 / 16:9 产出正确方向像素尺寸', () => {

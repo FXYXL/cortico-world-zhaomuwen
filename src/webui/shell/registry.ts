@@ -10,6 +10,7 @@ import {
   CalendarDays,
   Camera,
   CheckSquare,
+  Compass,
   Heart,
   Home,
   Shirt,
@@ -22,6 +23,7 @@ import { JournalView } from '../features/journal/JournalView';
 import { MemoryView } from '../features/memory/MemoryView';
 import { MindView } from '../features/mind/MindView';
 import { NowView } from '../features/now/NowView';
+import { OutingView } from '../features/outing/OutingView';
 import { RoomView } from '../features/room/RoomView';
 import { ScheduleView } from '../features/schedule/ScheduleView';
 import { ImggenView } from '../features/studio/ImggenView';
@@ -49,6 +51,16 @@ export const WORKSPACE_MODULES: readonly WorkspaceModule[] = [
     enabled: (d) => d?.builtins?.room === true,
     badge: (d) => (d?.roomUnreadNotesCount ? d.roomUnreadNotesCount : null),
     Component: RoomView,
+  },
+  {
+    id: 'outing',
+    title: '漫游',
+    subtitle: '城中小景、晨昏外出、旅拍手账、拾物陈列与想去清单',
+    group: 'daily',
+    icon: Compass,
+    layout: 'wide',
+    enabled: (d) => d?.builtins?.outing === true,
+    Component: OutingView,
   },
   {
     id: 'schedule',

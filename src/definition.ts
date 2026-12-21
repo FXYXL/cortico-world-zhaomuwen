@@ -95,6 +95,36 @@ const EVENTS: EventDescribe[] = [
     trigger: 'flush',
   },
   {
+    type: 'companion.outing.dress',
+    description: { zh: '主人提醒伴侣出发前挑选外出服。', en: 'The owner asked the companion to dress for an outing.' },
+    trigger: 'flush',
+  },
+  {
+    type: 'companion.outing.go',
+    description: { zh: '主人从面板发起漫游邀约。', en: 'The owner invited the companion on an outing.' },
+    trigger: 'flush',
+  },
+  {
+    type: 'companion.outing.wander',
+    description: { zh: '主人从面板带伴侣走到新的角落。', en: 'The owner selected a stop on the outing.' },
+    trigger: 'flush',
+  },
+  {
+    type: 'companion.outing.home',
+    description: { zh: '主人从面板结束漫游并收好手账。', en: 'The owner finished the outing and saved the journal.' },
+    trigger: 'flush',
+  },
+  {
+    type: 'companion.outing.interact',
+    description: { zh: '同游期间主人说了一句话或做了一个动作。', en: 'The owner spoke or acted during the outing.' },
+    trigger: 'flush',
+  },
+  {
+    type: 'companion.outing.pulse',
+    description: { zh: '漫游途中轻唤或返程提醒。', en: 'A gentle cue to explore or return home.' },
+    trigger: 'debounce',
+  },
+  {
     type: 'companion.studio.draw_done',
     description: {
       zh: '本地 ComfyUI 后台生图完成或失败通知：附带成图供角色审看，满意后可自行决定发往桌面端本地聊天或 QQ。',

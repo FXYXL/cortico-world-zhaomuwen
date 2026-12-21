@@ -64,6 +64,7 @@ import type {
 import { AiStickerModal } from '../../components/AiStickerModal';
 import { GalleryPickerModal } from '../../components/GalleryPickerModal';
 import type { ModuleRuntimeProps } from '../../shell/types';
+import { KeepsakeMemory, SouvenirBadge } from '../outing/KeepsakeMemory';
 import { BUILTIN_ROOM_PROPS, RoomPropSvg, type BuiltinRoomPropMeta } from './RoomPropCatalog';
 import { RoomSceneSvg } from './RoomSceneSvg';
 import { LAYOUT_PRESET_LABELS, RoomSpaceModal } from './RoomSpaceModal';
@@ -161,6 +162,7 @@ export function RoomView({
   const viewingRoomIdRef = useRef<string | undefined>(undefined);
   const [spaceModal, setSpaceModal] = useState<'create' | 'manage' | null>(null);
   const [immersiveOpen, setImmersiveOpen] = useState<boolean>(false);
+  const [souvenirId, setSouvenirId] = useState('');
   const [stageZoom, setStageZoom] = useState<number>(1);
   const [stagePan, setStagePan] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
   const [panDrag, setPanDrag] = useState<{ startX: number; startY: number; origX: number; origY: number } | null>(null);
@@ -225,7 +227,7 @@ export function RoomView({
   }, [load]);
 
   useEffect(() => {
-    if (!immersiveOpen) return;
+    if (!immersiveOpen || souvenirId) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         setImmersiveOpen(false);
@@ -235,7 +237,7 @@ export function RoomView({
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [immersiveOpen]);
+  }, [immersiveOpen, souvenirId]);
 
   const loadGalleryChoices = useCallback(async () => {
     try {
@@ -666,6 +668,10 @@ export function RoomView({
     if (!snap) return;
     const act = obj.action;
     switch (act.type) {
+      case 'souvenir':
+        if (dashboard?.builtins?.outing) setSouvenirId(act.keepsakeId);
+        else showToast('在「配置 → 内置能力」开启漫游与外出，即可翻看拾物记忆。');
+        return;
       case 'navigate':
         navigate(act.target, act.subTab ? { subTab: act.subTab } : undefined);
         return;
@@ -1402,6 +1408,7 @@ export function RoomView({
                   <select
                     className="cw-select"
                     value={editingObj.action.type}
+                    disabled={editingObj.action.type === 'souvenir'}
                     onChange={(e) => {
                       const t = e.target.value as RoomAction['type'];
                       let nextAct: RoomAction;
@@ -1416,6 +1423,7 @@ export function RoomView({
                       setEditingObj({ ...editingObj, action: nextAct });
                     }}
                   >
+                    {editingObj.action.type === 'souvenir' && <option value="souvenir">查看拾物记忆（已关联拾物架）</option>}
                     <option value="navigate">跳转到工作台指定页签</option>
                     <option value="send_cue">发一条轻提示给{petName}（可联动外接插件）</option>
                     <option value="open_url">打开外部网页 / 歌单链接</option>
@@ -2047,7 +2055,9 @@ export function RoomView({
                   gap: 3,
                 }}
               >
-                {builtinPropId ? (
+                {obj.action.type === 'souvenir' && !customImg ? (
+                  <SouvenirBadge label={obj.label} icon={snap.links.souvenirIcons?.[obj.action.keepsakeId]} />
+                ) : builtinPropId ? (
                   <div style={{ filter: 'drop-shadow(0 5px 8px rgba(40, 30, 20, 0.24))' }}>
                     <RoomPropSvg propId={builtinPropId} size={74} />
                   </div>
@@ -2671,7 +2681,9 @@ export function RoomView({
                         gap: 3,
                       }}
                     >
-                      {builtinPropId ? (
+                      {obj.action.type === 'souvenir' && !customImg ? (
+                        <SouvenirBadge label={obj.label} icon={snap.links.souvenirIcons?.[obj.action.keepsakeId]} />
+                      ) : builtinPropId ? (
                         <div style={{ filter: 'drop-shadow(0 5px 8px rgba(40, 30, 20, 0.24))' }}>
                           <RoomPropSvg propId={builtinPropId} size={86} />
                         </div>
@@ -2778,6 +2790,21 @@ export function RoomView({
           onDelete={handleDeleteSpace}
           onReorder={handleReorderSpaces}
         />
+      )}
+
+      {souvenirId && (
+        <KeepsakeMemory ctx={ctx} id={souvenirId} close={() => setSouvenirId('')}
+          openTrip={(targetId) => navigate('outing', { subTab: 'trips', targetId })}
+          visitShelf={() => navigate('outing', { subTab: 'keepsakes' })}
+          ai={dashboard?.builtins?.imggen === true}
+          saveSticker={async (dataUrl) => {
+            await ctx.invoke('outing_keepsake_set_sticker', [{ keepsakeId: souvenirId, dataUrl }]);
+            await Promise.all([load(), refreshDashboard()]);
+          }}
+          onRemoved={async () => {
+            if (editingObj?.action.type === 'souvenir' && editingObj.action.keepsakeId === souvenirId) setEditingObj(null);
+            await Promise.all([load(), refreshDashboard()]);
+          }} />
       )}
 
       {/* 相框大图灯箱 */}

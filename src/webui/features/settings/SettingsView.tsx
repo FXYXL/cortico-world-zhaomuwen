@@ -2,7 +2,7 @@
  * 朝暮温-夕拾温 · 配置中心面板（独立 settings 页签）。
  * 与工作台共用温润杂志风设计令牌与浅/深色主题。
  */
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Archive,
   Blocks,
@@ -19,10 +19,10 @@ import {
   Sparkles,
   Sun,
 } from 'lucide-react';
-import { toErrorMessage } from '../../api/client';
-import type { SettingFieldItem, ThemeMode, WebUiPanelContext } from '../../api/types';
-import { useTheme } from '../../theme/useTheme';
-import { MigrationSection } from './MigrationSection';
+import { toErrorMessage } from '../../api/client.ts';
+import type { OutingNearbySecretStatus, SettingFieldItem, ThemeMode, WebUiPanelContext } from '../../api/types.ts';
+import { useTheme } from '../../theme/useTheme.ts';
+import { MigrationSection } from './MigrationSection.tsx';
 
 interface SectionDef {
   id: string;
@@ -45,7 +45,7 @@ const SECTIONS: SectionDef[] = [
     icon: Sun,
     keys: ['displayName', 'lifeEngineEnabled', 'lifePlanTime', 'lifeReminderPreset', 'lifeFreeSlots', 'proactiveEnabled'],
     more: [
-      'lifeSegmentNotifyMode', 'lifeFreeBusyCall', 'lifeJournalReminderEnabled', 'lifeJournalReminderTime',
+      'lifeSegmentNotifyMode', 'lifeSegmentSpeakMode', 'lifeFreeBusyCall', 'lifeJournalReminderEnabled', 'lifeJournalReminderTime',
       'lifeJournalReminderPrompt', 'lifeJournalMaxChars', 'lifeJournalContextChars',
       'idleActivitiesEnabled', 'proactiveDailyCap', 'quietStart', 'quietEnd',
       'styleNote', 'agendaEnabled', 'sleepStart', 'sleepEnd', 'energyDecayPerHour',
@@ -57,7 +57,10 @@ const SECTIONS: SectionDef[] = [
     id: 'builtins',
     name: '内置能力',
     icon: Blocks,
-    keys: ['builtinWardrobeEnabled', 'builtinImggenEnabled', 'builtinRoomEnabled', 'roomShowInNow'],
+    keys: [
+      'builtinWardrobeEnabled', 'builtinImggenEnabled', 'builtinRoomEnabled', 'roomShowInNow',
+      'builtinOutingEnabled', 'outingNearbyEnabled', 'outingNearbyAnchor', 'outingNearbyRadiusKm',
+    ],
     more: [
       'wardrobeListIncludeTags',
       'wardrobeListIncludeSeasonsOccasions',
@@ -118,6 +121,12 @@ const ENUM_LABELS: Record<string, string> = {
   recent: '最新感悟优先',
 };
 
+const SEGMENT_SPEAK_LABELS: Record<string, string> = {
+  natural: '自然随心',
+  chatty: '主动冒泡',
+  quiet: '静默后台',
+};
+
 const TIME_KEYS = new Set(['quietStart', 'quietEnd', 'sleepStart', 'sleepEnd', 'lifePlanTime']);
 
 const THEME_LABELS: Record<ThemeMode, string> = {
@@ -146,6 +155,58 @@ function validateField(field: SettingFieldItem, value: unknown): string {
 
 interface SettingsViewProps {
   ctx: WebUiPanelContext;
+}
+
+const AMAP_LABEL = '高德地图 Web 服务 Key（可选，国内更稳更快）';
+
+function AmapKeyRow({ ctx }: SettingsViewProps) {
+  const [status, setStatus] = useState<OutingNearbySecretStatus>();
+  const [key, setKey] = useState('');
+  const [busy, setBusy] = useState(true);
+  const [error, setError] = useState('');
+
+  useEffect(() => {
+    let active = true;
+    ctx.invoke<OutingNearbySecretStatus>('outing_nearby_secret_status')
+      .then((value) => { if (active) setStatus(value); })
+      .catch(() => { if (active) setError('暂时无法读取密钥状态。'); })
+      .finally(() => { if (active) setBusy(false); });
+    return () => { active = false; };
+  }, [ctx]);
+
+  async function save(value: string) {
+    setBusy(true);
+    setError('');
+    try {
+      setStatus(await ctx.invoke<OutingNearbySecretStatus>('outing_nearby_secret_set', [{ key: value }]));
+      setKey('');
+    } catch {
+      setError('密钥更新失败，请稍后重试。');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <div className="cw-setting-row">
+      <div className="cw-setting-copy">
+        <label className="cw-setting-label" htmlFor="cw-amap-key">{AMAP_LABEL}</label>
+        <div className="cw-setting-desc">密钥单独保存在本机。不填时自动使用免费的 OpenStreetMap 多源查询。</div>
+        <div className="cw-setting-desc" role="status">
+          {busy ? '同步中…' : status?.configured ? '已保存 ' + status.masked : status && '未配置'}
+        </div>
+        {error && <div role="alert">{error}</div>}
+      </div>
+      <div className="cw-setting-control" style={{ flexWrap: 'wrap' }}>
+        <input id="cw-amap-key" type="password" className="cw-input" autoComplete="new-password"
+          placeholder="输入 Web 服务 Key" value={key} disabled={busy} onChange={(e) => setKey(e.target.value)} />
+        <button type="button" className="cw-btn is-sm is-primary" disabled={busy || !key.trim()}
+          onClick={() => void save(key.trim())}>保存</button>
+        <button type="button" className="cw-btn is-sm" disabled={busy || !status?.configured}
+          onClick={() => void save('')}>清除</button>
+      </div>
+    </div>
+  );
 }
 
 export function SettingsView({ ctx }: SettingsViewProps) {
@@ -309,21 +370,24 @@ export function SettingsView({ ctx }: SettingsViewProps) {
         const f = fields.get(k);
         if (!f) return false;
         const text = `${sec.name} ${k} ${f.schema.title} ${f.schema.description || ''}`.toLowerCase();
-        return text.includes(q);
+        return text.includes(q) || (k === 'outingNearbyEnabled' && AMAP_LABEL.toLowerCase().includes(q));
       });
       if (matched.length > 0) out.push({ section: sec, keys: matched });
     }
     return out;
   }, [query, categoryKeys, fields]);
 
+  const outingEnabled = draft.get('builtinOutingEnabled') ?? fields.get('builtinOutingEnabled')?.value;
   const renderRow = (field: SettingFieldItem) => {
+    if (field.key.startsWith('outingNearby') && outingEnabled !== true) return null;
     const value = draft.has(field.key) ? draft.get(field.key) : field.value;
     const s = field.schema;
+    const enumLabels = field.key === 'lifeSegmentSpeakMode' ? SEGMENT_SPEAK_LABELS : ENUM_LABELS;
     const inputId = `cw-set-${field.key}`;
     const isNumeric = s.type === 'number' || s.type === 'integer';
     const isDirty = draft.has(field.key);
 
-    return (
+    const row = (
       <div key={field.key} className="cw-setting-row">
         <div className="cw-setting-copy">
           <label className="cw-setting-label" htmlFor={inputId}>
@@ -352,7 +416,7 @@ export function SettingsView({ ctx }: SettingsViewProps) {
               {Array.from(new Set([...s.enum, value].filter((v) => v !== null && v !== undefined))).map(
                 (opt) => (
                   <option key={String(opt)} value={String(opt)}>
-                    {ENUM_LABELS[String(opt)] || String(opt)}
+                    {enumLabels[String(opt)] || String(opt)}
                   </option>
                 ),
               )}
@@ -423,6 +487,9 @@ export function SettingsView({ ctx }: SettingsViewProps) {
         </div>
       </div>
     );
+    return field.key === 'outingNearbyEnabled'
+      ? <Fragment key={field.key}>{row}<AmapKeyRow ctx={ctx} /></Fragment>
+      : row;
   };
 
   const ThemeIcon = mode === 'system' ? Monitor : mode === 'dark' ? Moon : Sun;

@@ -7,7 +7,9 @@ import { createHash, randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { isDeepStrictEqual } from 'node:util';
 import { ensureDir, readJson, writeJsonAtomic } from '../store.ts';
+import { readOutingKeepsakes, writeOutingKeepsakes } from '../outing/store.ts';
 import { isValidChibiPose } from '../studio/library.ts';
 import type { StudioChibiPose } from '../studio/types.ts';
 import type {
@@ -430,6 +432,10 @@ function sanitizeAction(raw: unknown, fallback: RoomAction): RoomAction {
   if (!raw || typeof raw !== 'object') return fallback;
   const r = raw as Record<string, unknown>;
   switch (r.type) {
+    case 'souvenir': {
+      const keepsakeId = cleanStr(r.keepsakeId, 100);
+      return keepsakeId ? { type: 'souvenir', keepsakeId } : fallback;
+    }
     case 'navigate': {
       const target = cleanStr(r.target, 32);
       if (!target) return fallback;
@@ -729,6 +735,11 @@ export function normalizeRoomState(raw: unknown): RoomState {
   const rawManualSpot = cleanStr(ch.manualSpot, 32).toLowerCase();
   const rawManualPose = cleanStr(ch.manualPose, 32).toLowerCase();
   const hasValidManualSpot = Boolean(rawManualSpot && validSpotIds.has(rawManualSpot));
+  const outing = ch.outing as RoomState['character']['outing'];
+  // 用户重新落位或改写纸条后，原行程不再拥有该状态。
+  const outingActive = outing && cleanStr(outing.sessionId, 64) && rawManualSpot === 'away'
+    && !targetRoom && !rawManualPose && Number.isFinite(outing.at) && outing.at === ch.manualSetAt
+    && cleanStr(outing.status, 80) && outing.status === ch.manualStatus;
 
   return {
     theme: VALID_THEMES.has(r.theme as RoomTheme) ? (r.theme as RoomTheme) : base.theme,
@@ -744,6 +755,7 @@ export function normalizeRoomState(raw: unknown): RoomState {
       presetId: VALID_PRESETS.has(ch.presetId as RoomPresetCharacter) ? (ch.presetId as RoomPresetCharacter) : 'cat',
       ...(hasValidManualSpot && resolvedManualRoomId !== MAIN_ROOM_ID ? { manualRoomId: resolvedManualRoomId } : {}),
       ...(hasValidManualSpot ? { manualSpot: rawManualSpot } : {}),
+      ...(outingActive ? { outing: { sessionId: outing.sessionId, status: outing.status, at: outing.at } } : {}),
       ...(rawManualPose && isValidChibiPose(rawManualPose) ? { manualPose: rawManualPose } : {}),
       ...(cleanStr(ch.manualStatus, 80) ? { manualStatus: cleanStr(ch.manualStatus, 80) } : {}),
       ...(Number.isFinite(Number(ch.manualSetAt)) && Number(ch.manualSetAt) > 0
@@ -771,19 +783,54 @@ export function readRoomState(dataDir: string): RoomState {
   return normalizeRoomState(raw);
 }
 
-export function writeRoomState(dataDir: string, next: RoomState): RoomState {
+function souvenirPlacements(state: RoomState) {
+  const placements = new Map<string, { roomId: string; objectId: string; label: string }>();
+  for (const room of listRoomSpaces(state)) {
+    for (const obj of room.objects) {
+      if (obj.action.type === 'souvenir') {
+        placements.set(obj.action.keepsakeId, { roomId: room.id, objectId: obj.id, label: obj.label });
+      }
+    }
+  }
+  return placements;
+}
+
+/** 漫游关闭期间也能装修房间，重新查看拾物架时以实际摆件为准。 */
+export function reconcileRoomKeepsakes(dataDir: string, state: RoomState) {
+  const placements = souvenirPlacements(state);
+  const items = readOutingKeepsakes(dataDir);
+  let changed = false;
+  for (const item of items) {
+    const curr = placements.get(item.id);
+    if (!isDeepStrictEqual(item.roomPlacement, curr)) {
+      changed = true;
+      item.roomPlacement = curr;
+    }
+  }
+  if (changed) writeOutingKeepsakes(dataDir, items);
+  return items;
+}
+
+function saveRoomState(dataDir: string, next: RoomState, before?: ReturnType<typeof souvenirPlacements>) {
   const clean = normalizeRoomState({ ...next, updatedAt: Date.now() });
   ensureDir(roomRootDir(dataDir));
   writeJsonAtomic(roomStatePath(dataDir), clean);
+  if (before && !isDeepStrictEqual(before, souvenirPlacements(clean))) reconcileRoomKeepsakes(dataDir, clean);
   return clean;
+}
+
+export function writeRoomState(dataDir: string, next: RoomState, syncKeepsakes = true): RoomState {
+  return saveRoomState(dataDir, next, syncKeepsakes ? souvenirPlacements(readRoomState(dataDir)) : undefined);
 }
 
 export function updateRoomState(
   dataDir: string,
   updater: (prev: RoomState) => RoomState,
+  syncKeepsakes = true,
 ): RoomState {
   const prev = readRoomState(dataDir);
-  return writeRoomState(dataDir, updater(prev));
+  const before = syncKeepsakes ? souvenirPlacements(prev) : undefined;
+  return saveRoomState(dataDir, updater(prev), before);
 }
 
 /** 新建一间自定义房间（支持选择 SVG 户型壳、配色主题、房间关键词与可选自定义日/夜底图）。 */
@@ -842,6 +889,7 @@ export function updateRoomSpace(
   dataDir: string,
   roomId: string,
   patch: Partial<Omit<RoomSpace, 'id' | 'builtin'>>,
+  syncKeepsakes = true,
 ): { state: RoomState; room: RoomSpace } {
   const next = updateRoomState(dataDir, (prev) =>
     applySpacePatch(prev, roomId || MAIN_ROOM_ID, (cur) => ({
@@ -857,12 +905,13 @@ export function updateRoomSpace(
       ...(patch.objects !== undefined ? { objects: patch.objects } : {}),
       ...(patch.spots !== undefined ? { spots: patch.spots } : {}),
     })),
+    syncKeepsakes,
   );
   return { state: next, room: getRoomSpace(next, roomId || MAIN_ROOM_ID) };
 }
 
 /** 删除一间用户自建房间（主房不可删除；若角色当时手动停留在该房则自动切回自动跟随）。 */
-export function deleteRoomSpace(dataDir: string, roomId: string): RoomState {
+export function deleteRoomSpace(dataDir: string, roomId: string, syncKeepsakes = true): RoomState {
   if (!roomId || roomId === MAIN_ROOM_ID) {
     throw new Error('主房间不可删除');
   }
@@ -885,7 +934,7 @@ export function deleteRoomSpace(dataDir: string, roomId: string): RoomState {
           }
         : {}),
     };
-  });
+  }, syncKeepsakes);
 }
 
 /** 调整自建房间门牌顺序（主房固定首位）。 */

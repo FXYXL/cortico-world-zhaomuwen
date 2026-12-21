@@ -2,14 +2,16 @@
  * 生活引擎与 CompanionWorld 的衔接服务。
  * 统一协调日程、实录、动态日型、三轨待办、能力槽位、全景日历与记忆系统闭环。
  */
-import type { CompanionConfig } from '../config.ts';
+import { isLifeSegmentSpeakMode, type CompanionConfig } from '../config.ts';
 import type { MemoryStore } from '../memory-store.ts';
 import type { CompanionState } from '../state.ts';
 import { moodLabel } from '../state.ts';
 import { readJournal, type Profile } from '../store.ts';
-import { hmToMinutes, localDate, localParts } from '../time.ts';
+import { hmToMinutes, localDate, localParts, minutesToHm } from '../time.ts';
 import { isRain, weatherText, type WeatherSnapshot } from '../weather.ts';
 import { buildCalendarDayDetail, buildCalendarMonth } from './calendar.ts';
+import { readOutingState, writeOutingState } from '../outing/store.ts';
+import type { DeferredOutingSegment, OutingTrip } from '../outing/types.ts';
 import { buildMonthMemoryBook, type MonthBookFormat } from './month-book.ts';
 import { getChineseCalendarDay } from './chinese-calendar.ts';
 import { computeDynamicDayTypeWeights, pickDynamicDayType } from './day-types.ts';
@@ -94,6 +96,7 @@ import type {
 
 export interface LifeServiceHost {
   dataDir: string;
+  getActiveOuting?: () => Pick<OutingTrip, 'id' | 'placeName' | 'companion'> | null;
   tz: () => string;
   cfg: () => CompanionConfig;
   persistCfg: (patch: Partial<CompanionConfig>) => void;
@@ -116,6 +119,18 @@ function extractDueDate(raw: unknown): string | undefined {
   if (!match) return undefined;
   const candidate = `${match[1]}-${match[2].padStart(2, '0')}-${match[3].padStart(2, '0')}`;
   return isValidDateKey(candidate) ? candidate : undefined;
+}
+
+/** 补齐两次观察之间跨过的整段安排，包括服务暂停期间错过的时段。 */
+function skippedBefore(deferred: DeferredOutingSegment, current: LifePlanItem, items: LifePlanItem[]) {
+  const skipped = [...deferred.skipped];
+  const previous = deferred.current;
+  if (previous.start >= current.start) return skipped;
+  for (const { start, end, activity } of [previous, ...items.filter((item) =>
+    item.start >= previous.end && item.end <= current.start)]) {
+    skipped.push({ start, end, activity });
+  }
+  return skipped;
 }
 
 export class LifeService {
@@ -186,6 +201,7 @@ export class LifeService {
       date: plan.date,
       nowHm,
       reason,
+      speakMode: this.host.cfg().lifeSegmentSpeakMode ?? 'natural',
       previous: prevCandidate,
       previousAlreadyLogged,
       current: cur,
@@ -220,6 +236,51 @@ export class LifeService {
         : `自然进入新时段：${cur.start}–${cur.end} ${cur.activity}`,
       { date: plan.date },
     );
+    return delivered;
+  }
+
+  private deferOutingSegment(id: string, plan: DayPlan, now: Date, current: LifePlanItem, previous: LifePlanItem | null) {
+    const state = readOutingState(this.host.dataDir);
+    if (state.session?.id !== id) return false;
+    const prior = state.session.deferredSegment;
+    state.session.deferredSegment = {
+      date: plan.date, triggeredAt: now.getTime(), nowHm: minutesToHm(this.nowParts(now).minutes),
+      current, previous, skipped: prior?.date === plan.date ? skippedBefore(prior, current, plan.items) : [],
+    };
+    writeOutingState(this.host.dataDir, state);
+    return true;
+  }
+
+  async flushDeferredOutingSegment(
+    deferred: DeferredOutingSegment | undefined,
+    trip: Pick<OutingTrip, 'id' | 'placeName' | 'companion'>,
+    now = new Date(),
+    homeNotice?: Promise<void>,
+  ): Promise<boolean> {
+    const cfg = this.host.cfg();
+    if (!deferred || cfg.lifeEngineEnabled !== true || cfg.lifeSegmentNotifyMode === 'off') return false;
+    const p = this.nowParts(now);
+    if (deferred.date !== p.date) return false;
+    const plan = readDayPlan(this.host.dataDir, p.date);
+    const items = plan && plan.source !== 'pending' ? plan.items : [];
+    const hit = findPlanItemAt(items, p.minutes);
+    const latest = p.minutes >= (parseClockMinutes(deferred.current.end) ?? 1440) ? hit?.item : undefined;
+    const current = latest ?? deferred.current;
+    const skipped = latest ? skippedBefore(deferred, current, items) : deferred.skipped;
+    const next = hit ? items[hit.index + 1] : items.find((item) => (parseClockMinutes(item.start) ?? 0) > p.minutes);
+    const deferredOuting = { placeName: trip.placeName, companion: trip.companion, originalHm: current.start, skipped };
+    // 回家可能恰好早于下一次时钟检查，先对齐现场日程，避免紧跟一条自然切换。
+    this.syncSegmentKeyQuietly(plan, now);
+    if (homeNotice) await homeNotice;
+    const text = buildSegmentMomentText({
+      date: p.date, nowHm: minutesToHm(p.minutes), reason: 'deferred_outing', deferredOuting,
+      current, next, capabilities: readCapabilities(this.host.dataDir),
+    });
+    const delivered = await this.host.pushInternalEvent('companion.life.moment', text, {
+      date: p.date, start: current.start, end: current.end, activity: current.activity, category: current.category,
+      reason: 'deferred_outing', tripId: trip.id, deferredOuting,
+    }, cfg.lifeSegmentNotifyMode === 'debounce' ? 'debounce' : 'flush');
+    this.host.mind('trigger', `漫游回家后补推原定安排：${current.start}–${current.end} ${current.activity}`, { tripId: trip.id, date: p.date });
     return delivered;
   }
 
@@ -295,7 +356,7 @@ export class LifeService {
   }
 
   /** 将当天已落盘的新日程同步回 CompanionState（不再被旧 agendaEnabled 开关拦住手动/模型日程）。 */
-  syncStateFromPlan(state: CompanionState, now = new Date()): void {
+  syncStateFromPlan(state: CompanionState, now = new Date(), outingActive?: boolean): void {
     const cfg = this.host.cfg();
     if (!cfg.lifeEngineEnabled) return;
     const p = this.nowParts(now);
@@ -315,6 +376,7 @@ export class LifeService {
         automatic: plan.source === 'template' ? true : undefined,
       }));
 
+    if (outingActive ?? this.host.getActiveOuting?.()) return;
     const restUntil = Date.parse(state.restUntil ?? '');
     if (Number.isFinite(restUntil) && now.getTime() < restUntil) return;
 
@@ -474,6 +536,8 @@ export class LifeService {
       wardrobe: cfg.builtinWardrobeEnabled === true,
       imggen: cfg.builtinImggenEnabled === true,
       room: cfg.builtinRoomEnabled === true,
+      outing: cfg.builtinOutingEnabled === true,
+      outingNearby: cfg.builtinOutingEnabled === true && cfg.outingNearbyEnabled === true,
     };
   }
 
@@ -496,7 +560,7 @@ export class LifeService {
       parts.push(buildImggenEnvLine(this.host.dataDir));
     }
     if (cfg.builtinRoomEnabled) {
-      parts.push(buildRoomEnvLine(this.host.dataDir));
+      parts.push(buildRoomEnvLine(this.host.dataDir, cfg.builtinOutingEnabled === true));
     }
     return parts.join('\n');
   }
@@ -678,10 +742,13 @@ export class LifeService {
         const prevIsSleep = classifyPlanItem(prevItem, caps.categories) === 'asleep';
         // 连续两段都是睡觉时不打扰；从清醒切入入睡轻推一次，进入任意非睡眠段按配置推送
         if (notifyMode !== 'off' && cur && !(curIsSleep && prevIsSleep)) {
-          await this.pushSegmentMoment(todayPlan, now, 'advance', {
-            previous: prevItem,
-            trigger: notifyMode === 'debounce' ? 'debounce' : 'flush',
-          });
+          const outing = this.host.getActiveOuting?.();
+          if (!outing || !this.deferOutingSegment(outing.id, todayPlan, now, cur, prevItem)) {
+            await this.pushSegmentMoment(todayPlan, now, 'advance', {
+              previous: prevItem,
+              trigger: notifyMode === 'debounce' ? 'debounce' : 'flush',
+            });
+          }
         }
       }
     }
@@ -1383,6 +1450,9 @@ export class LifeService {
   // ==================== 前端面板 RPC 处理 ====================
 
   async handlePanelMethod(method: string, args: unknown[]): Promise<unknown | undefined> {
+    const calendarOutings = () => this.host.cfg().builtinOutingEnabled === true
+      ? readOutingState(this.host.dataDir).trips
+      : undefined;
     const list = Array.isArray(args) ? args : [];
     const now = new Date();
     const p = this.nowParts(now);
@@ -1417,6 +1487,7 @@ export class LifeService {
           lifeFreeSlots: cfg.lifeFreeSlots,
           lifeFreeBusyCall: cfg.lifeFreeBusyCall,
           lifeSegmentNotifyMode: cfg.lifeSegmentNotifyMode ?? 'flush',
+          lifeSegmentSpeakMode: cfg.lifeSegmentSpeakMode ?? 'natural',
         },
         presets: REMINDER_PRESETS,
       };
@@ -1749,6 +1820,9 @@ export class LifeService {
       ) {
         patch.lifeSegmentNotifyMode = payload.lifeSegmentNotifyMode;
       }
+      if (isLifeSegmentSpeakMode(payload.lifeSegmentSpeakMode)) {
+        patch.lifeSegmentSpeakMode = payload.lifeSegmentSpeakMode;
+      }
       this.host.persistCfg(patch);
       const cfg = this.host.cfg();
       return {
@@ -1759,6 +1833,7 @@ export class LifeService {
           lifeFreeSlots: cfg.lifeFreeSlots,
           lifeFreeBusyCall: cfg.lifeFreeBusyCall,
           lifeSegmentNotifyMode: cfg.lifeSegmentNotifyMode ?? 'flush',
+          lifeSegmentSpeakMode: cfg.lifeSegmentSpeakMode ?? 'natural',
         },
       };
     }
@@ -1769,6 +1844,7 @@ export class LifeService {
       // 异步补拉未缓存年份的法定放假/调休，不阻塞本次响应
       void ensureStatutoryYear(this.host.dataDir, year).catch(() => {});
       return buildCalendarMonth(month, {
+        outings: calendarOutings(),
         dataDir: this.host.dataDir,
         tz: this.host.tz(),
         today: p.date,
@@ -1788,6 +1864,7 @@ export class LifeService {
       const date = cleanStr(list[0], 10) || p.date;
       const year = Number(date.slice(0, 4)) || Number(p.date.slice(0, 4));
       return buildCalendarDayDetail(date, {
+        outings: calendarOutings(),
         dataDir: this.host.dataDir,
         tz: this.host.tz(),
         today: p.date,
@@ -1816,6 +1893,7 @@ export class LifeService {
       const opts = (list[2] && typeof list[2] === 'object' ? list[2] : {}) as Record<string, unknown>;
       const profile = this.host.currentProfile();
       return buildMonthMemoryBook({
+        outings: calendarOutings(),
         dataDir: this.host.dataDir,
         month,
         tz: this.host.tz(),

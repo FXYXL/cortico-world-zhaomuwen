@@ -19,13 +19,35 @@ import {
   createSnapshotBackup, exportAssetBundle, importAssetBundle, listSnapshotBackups, restoreSnapshotBackup,
   type AssetBundleMode, type AssetBundleModule,
 } from './backup.ts';
-import { COMPANION_CONFIG_GROUPS, type CompanionConfig, type SelfBeliefsOrder } from './config.ts';
+import { COMPANION_CONFIG_GROUPS, isLifeSegmentSpeakMode, type CompanionConfig, type SelfBeliefsOrder } from './config.ts';
 import {
   advance, agendaLine, createInitialState, currentItem, generateAgenda, isSleeping, moodLabel,
   upcomingItem, type AgendaItem, type CompanionState, type PendingTrigger,
 } from './state.ts';
 import { buildContextBreakdown, buildContextText, buildProactiveText, contextSignature, contextTransientKey } from './context.ts';
-import { TOOL_SPECS } from './tools.ts';
+import { outingToolSpec, TOOL_SPECS } from './tools.ts';
+import {
+  attachOutingDrawPhotos, buildOutingEnvLine, classifyWeatherForOuting, collectSessionKeepsake, evaluateOutingPulse,
+  handleCompanionOutingTool, isLoungewearEntry, isLoungewearOutfit, rankOutingPlaces,
+  resolveOutingTimePhase, resolvePlaceSceneName, searchOutingNearby, type OutingToolContext,
+} from './outing/service.ts';
+import {
+  clearNearbyCache, collectNearbyPlace, fetchAmapPoiPhotos, fetchAmapStaticMap, fetchNearbyPhotoDataUrl, findCachedNearbyPlace, NEARBY_DISABLED,
+} from './outing/nearby.ts';
+import { BUILTIN_OUTING_PLACES } from './outing/presets.ts';
+import { parseClockMinutes } from './life/schedule.ts';
+import type { DeferredOutingSegment, OutingActionResult, OutingNearbyMapInput, OutingOverviewPayload } from './outing/types.ts';
+import {
+  addOutingWish, bindOutingPhotoGalleryId, deleteCustomOutingPlace, deleteOutingTrip, findOutingPlace,
+  getOutingAmapKeyStatus, listOutingPlaces, markOutingWishDone, outingPlaceFields, readOutingKeepsakes, readOutingState,
+  readOutingNearbySecrets, recordOutingSpeech, saveOutingAmapKey, syncActiveSessionOutfit,
+  readOutingWishes, removeOutingWish, resetAllPlaceOverrides, resetBuiltinPlaceOverride,
+  saveBuiltinPlaceOverride, saveCustomOutingPlace, toggleOutingTripStar, writeOutingState,
+} from './outing/store.ts';
+import {
+  applyKeepsakeSticker, getKeepsakeMemoryDetail, placeKeepsakeInRoom, removeKeepsakeFromRoom,
+  syncRoomOnOutingGo, syncRoomOnOutingHome, syncRoomOnOutingWander,
+} from './outing/room-bridge.ts';
 import { evaluate, reasonFor } from './proactive.ts';
 import { SnapshotPusher } from './snapshot.ts';
 import { detectEmotion, relatedWords } from './emotion.ts';
@@ -49,6 +71,8 @@ import {
 import { formatLocal, hmToMinutes, humanSpan, inWindow, localParts, startOfLocalDayMs, type LocalParts } from './time.ts';
 import { buildLocalHolidaysForYear } from './life/chinese-calendar.ts';
 import { LifeService } from './life/bridge.ts';
+import { appendDayActual } from './life/store.ts';
+import { readMilestones, upsertMilestone } from './life/milestones.ts';
 import {
   addStudioEntryImage,
   isValidChibiPose,
@@ -72,6 +96,8 @@ import {
   buildRoomNowPreview,
   buildRoomSnapshot,
   handleRoomTool,
+  inferRoomPresence,
+  summarizeRooms,
 } from './room/service.ts';
 import {
   addRoomNote,
@@ -79,9 +105,12 @@ import {
   createRoomSpace,
   deleteRoomNote,
   deleteRoomSpace,
+  listRoomSpaces,
   markRoomNotesRead,
   readBuiltinPresetSpriteDataUrl,
+  readRoomAssetDataUrl,
   readRoomState,
+  reconcileRoomKeepsakes,
   reorderRoomSpaces,
   resolveBuiltinPresetSpritePath,
   saveRoomAsset,
@@ -264,6 +293,11 @@ export function imageHasContent(path: string): boolean {
   }
 }
 
+interface OutingPanelAction {
+  result: OutingActionResult;
+  deferred?: DeferredOutingSegment;
+}
+
 interface IdleHistory {
   day?: string;
   at?: number;
@@ -282,6 +316,15 @@ function clampNumber(n: number, lo: number, hi: number): number {
 
 function trimText(v: unknown, limit = 200): string {
   return typeof v === 'string' ? v.replace(/\s+/g, ' ').trim().slice(0, limit) : '';
+}
+
+function requestsOutingPhoto(input: string) {
+  if (/别拍|不(?:要|想|用|必)?拍|先不拍/.test(input)) return false;
+  return /拍(?:一?张|几张|个|一组)?(?:照|合影|合照|自拍|相片|旅拍)|合个?影|来一?张(?:合照|自拍)|(?:帮|给)(?:我们|咱们|我|你|她)拍一?张/.test(input);
+}
+
+function outingOwnerLabel(name?: string): string {
+  return name && name !== '主人' ? '主人（' + name + '）' : '主人';
 }
 
 function ignoredModelKeys(keys?: string[]): Set<string> {
@@ -380,10 +423,10 @@ export class CompanionWorld implements World {
   private preparingIdle = false;
   /** 最近一次 proactive push 的回执跟踪：区分“唤醒”与“真的产出可见正文”。 */
   private wakeTracking: { at: string; lastAt: string; reason: string } | null = null;
-  private wakeText = '';
-  private wakeHadTool = false;
-  /** 本轮 proactive 里的工具调用名与参数，用来识别 pet_say 这类 speak 工具。 */
-  private wakeTools: Array<{ id: string; name: string; args: string }> = [];
+  /** 主动回执与同游共用本轮输出，仅缓存可见话语工具的参数。 */
+  private turnSpeechText = '';
+  private turnTools: Array<{ id: string; name: string; args: string }> = [];
+  private lastOutingInputAt = 0;
   private wakeReason = '';
   private pendingReviewIds: string[] = [];
   /** 用户模型渲染缓存：10 分钟或记录数变化时重算。 */
@@ -399,6 +442,7 @@ export class CompanionWorld implements World {
     this.load();
     this.life = new LifeService({
       dataDir: this.dataDir,
+      getActiveOuting: () => this.getActiveOuting(),
       tz: () => this.tz(),
       cfg: () => this.cfg(),
       persistCfg: (patch) => this.ctx.persist(patch),
@@ -407,10 +451,7 @@ export class CompanionWorld implements World {
       memoryStore: this.memoryStore,
       currentProfile: () => this.currentProfile(),
       activeScope: () => this.activeScope(),
-      pushInternalEvent: async (type, text, meta, trigger = 'flush') => {
-        const res = await this.push(type, text, trigger, undefined, meta);
-        return Boolean(res?.delivered);
-      },
+      pushInternalEvent: this.pushInternalEvent.bind(this),
       mind: (type, summary, refs) => this.mind(type, summary, refs),
     });
   }
@@ -468,6 +509,7 @@ export class CompanionWorld implements World {
   envPromptVars(): Record<string, string> {
     this.refreshState();
     const cfg = this.cfg();
+    const outing = cfg.builtinOutingEnabled === true ? buildOutingEnvLine(this.dataDir) : '';
     const count = this.countToday();
     const gates = cfg.proactiveEnabled
       ? `主动联系：开启。由生活/状态事件触发，同一由头 6 小时内不重复；免打扰 ${cfg.quietStart}-${cfg.quietEnd}；每天最多 ${cfg.proactiveDailyCap || '不限'} 次。`
@@ -475,7 +517,7 @@ export class CompanionWorld implements World {
     return {
       'companion.gates': gates,
       'companion.styleNote': trimText(cfg.styleNote, 600),
-      'companion.lifeSummary': this.life.envSummary(),
+      'companion.lifeSummary': [this.life.envSummary(), outing].filter(Boolean).join('\n'),
     };
   }
 
@@ -487,6 +529,7 @@ export class CompanionWorld implements World {
       if (spec.name === 'companion_wardrobe' && !cfg.builtinWardrobeEnabled) return false;
       if (spec.name === 'companion_draw' && !cfg.builtinImggenEnabled) return false;
       if (spec.name === 'companion_room' && !cfg.builtinRoomEnabled) return false;
+      if (spec.name === 'companion_outing' && cfg.builtinOutingEnabled !== true) return false;
       if (spec.name === 'companion_idle_decide' && !cfg.idleActivitiesEnabled) return false;
       if (spec.name === 'companion_proactive' && !cfg.exposeMaintenanceTools) return false;
       if (spec.name === 'companion_memory' && (!cfg.memoryEnabled || !cfg.exposeMaintenanceTools)) return false;
@@ -499,6 +542,10 @@ export class CompanionWorld implements World {
       }
       return true;
     });
+    if (cfg.outingNearbyEnabled !== true) {
+      const index = specs.findIndex((spec) => spec.name === 'companion_outing');
+      if (index >= 0) specs[index] = outingToolSpec(false);
+    }
     return specs.map((spec) => ({
       name: spec.name,
       description: spec.description,
@@ -559,21 +606,28 @@ export class CompanionWorld implements World {
         return this.life.handleToolMilestone(args);
       case 'companion_wardrobe': {
         const cfg = this.cfg();
-        return Promise.resolve(
-          handleWardrobeTool(this.dataDir, args, {
-            includeTags: cfg.wardrobeListIncludeTags,
-            includeSeasonsOccasions: cfg.wardrobeListIncludeSeasonsOccasions,
-            includeDesc: cfg.wardrobeListIncludeDesc,
-            limit: cfg.wardrobeListLimit,
-          }),
-        );
+        const reply = handleWardrobeTool(this.dataDir, args, {
+          includeTags: cfg.wardrobeListIncludeTags,
+          includeSeasonsOccasions: cfg.wardrobeListIncludeSeasonsOccasions,
+          includeDesc: cfg.wardrobeListIncludeDesc,
+          limit: cfg.wardrobeListLimit,
+        });
+        if (cfg.builtinOutingEnabled === true && trimText(args.action) === 'wear' && trimText(args.outfit ?? args.name)) {
+          syncActiveSessionOutfit(this.dataDir, readWardrobeState(this.dataDir).currentOutfit);
+        }
+        return Promise.resolve(reply);
       }
       case 'companion_draw':
         return handleImggenTool(this.dataDir, args, this.studioDrawHooks());
+      case 'companion_outing':
+        if (this.cfg().builtinOutingEnabled !== true) return Promise.resolve('内置漫游未开启。');
+        this.lastOutingInputAt = Date.now();
+        return handleCompanionOutingTool(this.outingContext(args.action), args);
       case 'companion_room': {
         const live = this.life.getTodayDashboardLive(new Date());
         return Promise.resolve(
           handleRoomTool(this.dataDir, args, {
+            outingEnabled: this.cfg().builtinOutingEnabled === true,
             tz: this.tz(),
             sleeping: this.state.sleeping,
             activity: this.state.activity,
@@ -656,10 +710,12 @@ export class CompanionWorld implements World {
             'studio_imggen_overview', 'studio_gallery_image',
             'studio_comfy_probe', 'studio_comfy_queue',
             'room_snapshot', 'room_preset_sprite',
+            'outing_overview', 'outing_keepsake_detail', 'outing_nearby_search', 'outing_nearby_map', 'outing_nearby_secret_status',
+            ...(this.cfg().builtinOutingEnabled === true && this.cfg().outingNearbyEnabled === true ? ['outing_nearby_photo', 'outing_nearby_poi_photos'] : []),
             'backup_list',
           ],
         },
-        { id: 'settings', title: '配置', description: '按生活场景浏览和搜索配置。', getMethods: ['backup_list'] },
+        { id: 'settings', title: '配置', description: '按生活场景浏览和搜索配置。', getMethods: ['backup_list', 'outing_nearby_secret_status'] },
       ],
       invoke: (panel, method, args) => {
         if (panel === 'settings' && method === 'fields') {
@@ -677,7 +733,8 @@ export class CompanionWorld implements World {
             const values = change?.values && typeof change.values === 'object' ? change.values : {};
             for (const [path, value] of Object.entries(values)) {
               const key = path.startsWith('worlds.chaomuwen-xishuwen.') ? path.slice('worlds.chaomuwen-xishuwen.'.length) : '';
-              if (!key) continue;
+              if (!key || !COMPANION_CONFIG_GROUPS.some((group) => Object.hasOwn(group.schema.properties, path))) continue;
+              if (key === 'lifeSegmentSpeakMode' && !isLifeSegmentSpeakMode(value)) continue;
               (patch as Record<string, unknown>)[key] = value;
               count += 1;
             }
@@ -687,6 +744,7 @@ export class CompanionWorld implements World {
           return { saved: count };
         }
         if (panel === 'settings' && [
+          'outing_nearby_secret_status', 'outing_nearby_secret_set',
           'backup_list', 'backup_create', 'backup_restore', 'asset_bundle_export', 'asset_bundle_import',
         ].includes(method)) {
           return this.invokeMemoryPanel('life', method, args);
@@ -861,6 +919,7 @@ export class CompanionWorld implements World {
         note: typeof payload.note === 'string' ? payload.note : undefined,
         by: 'owner',
       });
+      if (this.cfg().builtinOutingEnabled === true) syncActiveSessionOutfit(this.dataDir, res.state.currentOutfit);
       return { wardrobe: res.state, matchedId: res.matchedId, inLibrary: res.inLibrary };
     }
     if (method === 'studio_wardrobe_set_active_character') {
@@ -1338,7 +1397,7 @@ export class CompanionWorld implements World {
     if (method === 'room_save_state') {
       const next = (args[0] && typeof args[0] === 'object' ? args[0] : {}) as RoomState;
       const viewingRoomId = typeof args[1] === 'string' && args[1].trim() ? args[1].trim() : undefined;
-      writeRoomState(this.dataDir, next);
+      writeRoomState(this.dataDir, next, this.cfg().builtinOutingEnabled === true);
       return this.buildCurrentRoomSnapshot(new Date(), viewingRoomId);
     }
     if (method === 'room_space_create') {
@@ -1355,12 +1414,12 @@ export class CompanionWorld implements World {
     if (method === 'room_space_update') {
       const roomId = typeof args[0] === 'string' ? args[0] : '';
       const patch = (args[1] && typeof args[1] === 'object' ? args[1] : {}) as Partial<Omit<RoomSpace, 'id' | 'builtin'>>;
-      const { room } = updateRoomSpace(this.dataDir, roomId, patch);
+      const { room } = updateRoomSpace(this.dataDir, roomId, patch, this.cfg().builtinOutingEnabled === true);
       return this.buildCurrentRoomSnapshot(new Date(), room.id);
     }
     if (method === 'room_space_delete') {
       const roomId = typeof args[0] === 'string' ? args[0] : '';
-      deleteRoomSpace(this.dataDir, roomId);
+      deleteRoomSpace(this.dataDir, roomId, this.cfg().builtinOutingEnabled === true);
       return this.buildCurrentRoomSnapshot(new Date());
     }
     if (method === 'room_space_reorder') {
@@ -1419,6 +1478,398 @@ export class CompanionWorld implements World {
     return undefined;
   }
 
+  private getActiveOuting() {
+    if (this.cfg().builtinOutingEnabled !== true) return null;
+    const { session } = readOutingState(this.dataDir);
+    return session && { id: session.id, placeName: session.placeName, companion: session.companion };
+  }
+
+  private outingHooks(panel?: OutingPanelAction): NonNullable<OutingToolContext['hooks']> {
+    const result = panel?.result;
+    return {
+      onGo: (session) => {
+        if (result) result.session = session;
+        if (this.cfg().builtinRoomEnabled) syncRoomOnOutingGo(this.dataDir, session);
+        this.mind('action', `出发去「${session.placeName}」漫游`, { tripId: session.id });
+      },
+      onWander: (session, step) => {
+        if (result) result.session = session;
+        if (this.cfg().builtinRoomEnabled) syncRoomOnOutingWander(this.dataDir, session, step);
+      },
+      onHome: async (trip, deferred) => {
+        if (result) {
+          delete result.session;
+          result.trip = trip;
+        }
+        const cfg = this.cfg();
+        if (cfg.builtinRoomEnabled) syncRoomOnOutingHome(this.dataDir, trip);
+        if (cfg.lifeEngineEnabled) {
+          const hm = formatLocal(new Date(trip.endedAt).toISOString(), this.tz()).slice(-5);
+          appendDayActual(this.dataDir, trip.date, {
+            sourceRef: 'outing:' + trip.id, at: trip.endedAt, hm, category: 'outing',
+            activity: `${trip.companion ? '和' + trip.companion + '一起' : ''}漫游「${trip.placeName}」`,
+            note: [trip.visited.map((v) => v.spot).join(' → '), trip.note || trip.postcard].filter(Boolean).join(' · '),
+          });
+        }
+        this.mind('action', `从「${trip.placeName}」回家，收好漫游手账`, { tripId: trip.id });
+        if (!deferred) return;
+        // 面板先发回家消息，工具直接补推。暂存内容只交给本次回家操作。
+        if (panel) panel.deferred = deferred;
+        else await this.life.flushDeferredOutingSegment(deferred, trip, new Date(trip.endedAt));
+      },
+    };
+  }
+
+  private outingContext(action?: unknown, panel?: OutingPanelAction): OutingToolContext {
+    const { outingNearbyEnabled, outingNearbyAnchor, outingNearbyRadiusKm, weatherCity, builtinRoomEnabled, lifeEngineEnabled } = this.cfg();
+    const now = new Date();
+    const segment = action === 'go' ? this.life.getTodayDashboardLive(now)?.currentSegment : null;
+    return {
+      dataDir: this.dataDir, tz: this.tz(), weather: this.state.weather, hooks: this.outingHooks(panel),
+      now, builtinRoomEnabled, lifeEngineEnabled,
+      segmentEndMinutes: segment?.category === 'outing' ? parseClockMinutes(segment.end) ?? undefined : undefined,
+      outingNearbyEnabled, outingNearbyAnchor, outingNearbyRadiusKm, weatherCity,
+      amapKey: outingNearbyEnabled && action === 'nearby' ? readOutingNearbySecrets(this.dataDir).amapKey : undefined,
+    };
+  }
+
+  private outingOverview(): OutingOverviewPayload {
+    const dataDir = this.dataDir;
+    const { configured, masked } = getOutingAmapKeyStatus(dataDir);
+    const now = new Date();
+    const local = localParts(now, this.tz());
+    const timePhase = resolveOutingTimePhase(local.hour);
+    const state = readOutingState(dataDir);
+    const wishes = readOutingWishes(dataDir);
+    const { scenes, outfits } = scanStudioLibrary(dataDir).byCategory;
+    const { currentOutfit } = readWardrobeState(dataDir);
+    const places = rankOutingPlaces(listOutingPlaces(dataDir), {
+      nowMinutes: local.minutes, weather: this.state.weather, wishes, footprints: state.footprints,
+    }).map(({ place, hoursState, wished, fit }) => ({
+      ...place, hoursState, wished, fit, footprint: state.footprints[place.id],
+      resolvedSceneName: resolvePlaceSceneName(dataDir, place, scenes),
+    }));
+    let roomsSummary: OutingOverviewPayload['roomsSummary'] = [];
+    let keepsakes: OutingOverviewPayload['keepsakes'];
+    if (this.cfg().builtinRoomEnabled) {
+      const room = readRoomState(dataDir);
+      keepsakes = reconcileRoomKeepsakes(dataDir, room);
+      const presence = inferRoomPresence({
+        state: room, sleeping: this.state.sleeping, activity: this.state.activity, location: this.state.location,
+        currentSegment: this.life.getTodayDashboardLive(now)?.currentSegment,
+      });
+      roomsSummary = summarizeRooms(listRoomSpaces(room), presence.roomId);
+    } else {
+      keepsakes = readOutingKeepsakes(dataDir);
+    }
+    return {
+      ...state, places, wishes, currentOutfit, ownerName: this.currentProfile()?.name || '',
+      isCurrentOutfitLoungewear: isLoungewearOutfit(dataDir, currentOutfit, outfits),
+      outfitOptions: outfits.map((entry) => ({ name: entry.name, isLoungewear: isLoungewearEntry(entry) })),
+      nearbyAmapConfigured: configured, nearbyAmapMasked: masked,
+      nearbyRadiusKm: this.cfg().outingNearbyRadiusKm,
+      nearbyAnchor: this.cfg().outingNearbyAnchor?.trim() || this.state.weather?.city || this.cfg().weatherCity,
+      keepsakes: keepsakes.map((item) => ({
+        ...item, stickerDataUrl: item.stickerAsset ? readRoomAssetDataUrl(dataDir, item.stickerAsset) ?? undefined : undefined,
+      })),
+      weather: classifyWeatherForOuting(this.state.weather), timePhase,
+      timePhaseLabel: { morning: '清晨', afternoon: '午后', dusk: '黄昏', night: '夜晚' }[timePhase],
+      roomsSummary, sceneNames: scenes.map((scene) => scene.name),
+    };
+  }
+
+  private async runOutingPanelAction(args: Record<string, unknown>): Promise<OutingActionResult> {
+    const result: OutingActionResult = { ok: false, message: '' };
+    const panel: OutingPanelAction = { result };
+    result.message = await handleCompanionOutingTool(this.outingContext(args.action, panel), args);
+    result.ok = Boolean(result.session ?? result.trip);
+    const notice = args.notify !== false && this.cfg().builtinOutingEnabled === true
+      ? this.notifyOutingPanelAction(args, result) : undefined;
+    // 等待回家消息期间也可能发生时钟检查，先同步时段键，再按顺序投递。
+    const reminder = panel.deferred && result.trip
+      ? this.life.flushDeferredOutingSegment(panel.deferred, result.trip, new Date(result.trip.endedAt), notice)
+      : undefined;
+    await Promise.all([notice, reminder]);
+    return result;
+  }
+
+  private async notifyOutingPanelAction(args: Record<string, unknown>, result: OutingActionResult) {
+    const record = result.session ?? result.trip;
+    if (!record) return;
+    const who = outingOwnerLabel(record.companion);
+    const action = result.trip ? 'home' : args.action;
+    const spot = result.session?.currentSpot;
+    let message: string;
+    const changed = args.action === 'go' && trimText(args.wearOutfit, 60) && record.outfit
+      ? '出发前还顺手帮你换上了「' + record.outfit + '」~' : '';
+    if (result.trip) {
+      message = `${who}带你从「${record.placeName}」回家啦，手账已经收好，和他聊聊最喜欢的那一幕吧。${changed}\n${args.action === 'go' ? result.message : result.trip.postcard}`;
+    } else if (action === 'go') {
+      message = record.companion
+        ? `${who}拉着你一起出发去「${record.placeName}」啦，快回应他一声，一起慢慢逛吧！`
+        : `主人邀你去「${record.placeName}」散散心，已经帮你把门口的路线铺好啦，慢慢逛、有好玩的随时分享~`;
+      message += changed;
+      message += '\n' + result.message;
+    } else {
+      message = `${who}和你走到了「${record.placeName} · ${spot}」。一起看看眼前的风景，听听他的反应吧。\n${result.message}`;
+    }
+    const prefix = action === 'go' && !record.companion ? '【朝暮温 · 漫游】' : '【朝暮温 · 同游】';
+    result.delivered = await this.pushInternalEvent(`companion.outing.${action}`, prefix + message, { tripId: record.id }, 'flush');
+  }
+
+  private async handleOutingPanelMethod(method: string, args: unknown[]) {
+    const dir = this.dataDir;
+    const first = args[0];
+    const p = first && typeof first === 'object' ? first as Record<string, unknown> : {};
+    if (method === 'outing_nearby_secret_status') return getOutingAmapKeyStatus(dir);
+    if (method === 'outing_nearby_secret_set') {
+      const key = typeof first === 'string' ? first : p.key ?? p.amapKey;
+      if (typeof key !== 'string') throw new Error('请提供高德 Web 服务 Key，传空串可清除。');
+      const status = saveOutingAmapKey(dir, key);
+      clearNearbyCache();
+      return status;
+    }
+    if (this.cfg().builtinOutingEnabled !== true) throw new Error('内置漫游未开启');
+    const id = trimText(typeof first === 'string' ? first : p.id ?? p.tripId ?? p.keepsakeId ?? p.wishId ?? p.placeId);
+    switch (method) {
+      case 'outing_overview':
+        return this.outingOverview();
+      case 'outing_remind_dress': {
+        const companion = trimText(p.companion, 80);
+        const who = outingOwnerLabel(companion);
+        const placeName = trimText(p.placeName, 80) || findOutingPlace(dir, id)?.name
+          || (this.cfg().outingNearbyEnabled && id && findCachedNearbyPlace(dir, id)?.name) || '外面';
+        const { currentOutfit } = readWardrobeState(dir);
+        const message = `【朝暮温 · 出发准备】${who}准备带你去「${placeName}」逛逛啦！你此刻穿着「${currentOutfit || '现在这身'}」，先去衣柜挑一身舒服的外出服换上，换好就可以出发啦~`;
+        const delivered = await this.pushInternalEvent('companion.outing.dress', message, { placeId: id, placeName }, 'flush');
+        return { ok: true, delivered, message };
+      }
+      case 'outing_nearby_search':
+        return searchOutingNearby(this.outingContext('nearby'), p);
+      case 'outing_nearby_poi_photos':
+        if (this.cfg().outingNearbyEnabled !== true) return { ok: false, photos: [] };
+        return fetchAmapPoiPhotos({ dataDir: dir }, trimText(p.providerId, 120));
+      case 'outing_nearby_photo':
+      case 'outing_nearby_save_ref': {
+        if (this.cfg().outingNearbyEnabled !== true) return { ok: false, message: NEARBY_DISABLED };
+        if (method === 'outing_nearby_save_ref' && this.cfg().builtinImggenEnabled !== true) {
+          return { ok: false, message: '请先开启内置生图工坊。' };
+        }
+        const photo = await fetchNearbyPhotoDataUrl(typeof p.url === 'string' ? p.url : '');
+        if (!photo.ok) return photo;
+        if (method === 'outing_nearby_photo') return { ok: true, dataUrl: photo.dataUrl };
+        try {
+          const item = addCustomRef(dir, {
+            title: trimText(p.title, 60) || '附近实景', purpose: 'scene', bytes: photo.bytes,
+            desc: typeof p.note === 'string' ? p.note : '',
+          });
+          return { ok: true, item, message: `已将「${item.title}」存为场景参考图。` };
+        } catch (err) {
+          return { ok: false, message: err instanceof Error ? err.message : '保存场景参考图失败。' };
+        }
+      }
+      case 'outing_nearby_map': {
+        if (this.cfg().outingNearbyEnabled !== true) return { ok: false, message: NEARBY_DISABLED };
+        const { anchor, markers, zoom, width, height } = p as unknown as OutingNearbyMapInput;
+        return fetchAmapStaticMap({ dataDir: dir, anchor, markers, zoom, width, height });
+      }
+      case 'outing_nearby_collect': {
+        if (this.cfg().outingNearbyEnabled !== true) return { ok: false, message: NEARBY_DISABLED };
+        const candidate = findCachedNearbyPlace(dir, id);
+        if (!candidate) return { ok: false, message: '候选地点已过期，请重新查附近。' };
+        const place = collectNearbyPlace(dir, candidate);
+        if (p.goNow !== true) return { ok: true, place };
+        return { ...await this.runOutingPanelAction({
+          action: 'go', place: place.id, notify: p.notify, companion: p.companion, wearOutfit: p.wearOutfit,
+        }), place };
+      }
+      case 'outing_keepsake_collect': {
+        const state = readOutingState(dir);
+        const { session } = state;
+        if (!session) return { ok: false, message: '先出发再拾物吧。' };
+        const gift = collectSessionKeepsake(session, p);
+        if (!gift) return { ok: false, message: '请填写小物名称。' };
+        const { name } = gift.item;
+        writeOutingState(dir, state);
+        if (!gift.added) return { ok: true, session, delivered: false, message: `「${name}」已经在袋子里啦。` };
+        this.lastOutingInputAt = Date.now();
+        const message = `主人顺手帮你挑了「${name}」收进袋子里啦~`;
+        const delivered = p.notify !== false && await this.pushInternalEvent('companion.outing.keepsake', message, { tripId: session.id }, 'flush');
+        return { ok: true, session, delivered, message };
+      }
+      case 'outing_interact': {
+        const state = readOutingState(dir);
+        const { session } = state;
+        if (!session) return { ok: false, message: '先一起出发吧。' };
+        const text = trimText(p.text, 600);
+        const action = trimText(p.action, 600);
+        if ((!text && !action) || (p.kind !== undefined && p.kind !== 'say' && p.kind !== 'action' && p.kind !== 'combo')) {
+          return { ok: false, message: '请写下一句话或一个动作。' };
+        }
+        // 旧版面板把快捷动作放在 text 中。
+        const kind = action && text ? 'combo' : action || p.kind === 'action' ? 'action' : 'say';
+        const spot = session.currentSpot || session.visited.at(-1)?.spot || '';
+        const galleryId = trimText(p.galleryId, 160);
+        const photo = galleryId ? session.photos.find((item) => item.galleryId === galleryId) : undefined;
+        if (galleryId && !photo) return { ok: false, message: '这张旅拍已不在当前行程。' };
+        (session.interactions ??= []).push({
+          id: randomUUID(), by: 'owner', kind, text: text || action, spot, at: Date.now(),
+          ...(kind === 'combo' && { action }),
+          ...(photo && { galleryId }),
+        });
+        writeOutingState(dir, state);
+        const where = [session.placeName, spot].filter(Boolean).join(' · ');
+        const owner = session.companion || this.currentProfile()?.name;
+        const who = outingOwnerLabel(owner);
+        const words = kind === 'action' ? action || text
+          : kind === 'combo' ? `${action}，并对你说：「${text}」 ——快接住他的反应聊聊吧！` : `对你说：「${text}」`;
+        let message = `【朝暮温 · 同游互动${kind === 'action' ? ' · 动作' : ''}】${who}在「${where}」${words}`;
+        if (photo) {
+          message += `\n（说的是在「${photo.spot || session.placeName}」拍下的旅拍，取景：${photo.angle}，相册编号：${galleryId}）`;
+        } else if ([action, text].some(requestsOutingPhoto)) {
+          const angles = session.place.photoAngles.join('、');
+          const scene = resolvePlaceSceneName(dir, session.place);
+          const hints = [angles && '现场取景参考：' + angles, scene && '可用场景卡：' + scene].filter(Boolean);
+          if (hints.length) message += '\n（' + hints.join('；') + '）';
+        }
+        const delivered = await this.pushInternalEvent('companion.outing.interact', message, { tripId: session.id }, 'flush');
+        return { ok: true, session, delivered, message: delivered ? '已记下并送达。' : '已记下，宿主尚未确认送达。' };
+      }
+      case 'outing_go':
+      case 'outing_wander':
+      case 'outing_home': {
+        const action = method.slice('outing_'.length);
+        return this.runOutingPanelAction({ ...p, action, place: p.place ?? p.placeId ?? first, spot: p.spot ?? first });
+      }
+      case 'outing_place_save': {
+        const fields = outingPlaceFields(p.place && typeof p.place === 'object' ? p.place : p);
+        if (p.placeId && !fields.id) fields.id = id;
+        const place = fields.id && BUILTIN_OUTING_PLACES.some((b) => b.id === fields.id)
+          ? saveBuiltinPlaceOverride(dir, fields.id, fields)
+          : saveCustomOutingPlace(dir, { ...fields, name: trimText(fields.name, 80) });
+        return { ok: true, place };
+      }
+      case 'outing_place_delete':
+        return { ok: deleteCustomOutingPlace(dir, id) };
+      case 'outing_place_reset':
+        if (p.all === true) resetAllPlaceOverrides(dir);
+        else if (BUILTIN_OUTING_PLACES.some((b) => b.id === id)) resetBuiltinPlaceOverride(dir, id);
+        else throw new Error('没有这个内置地点');
+        return { ok: true };
+      case 'outing_trip_bind_photo': {
+        const state = readOutingState(dir);
+        const tripId = trimText(p.tripId ?? (args.length === 3 ? first : ''));
+        const photoId = trimText(p.photoId ?? (args.length === 3 ? args[1] : first));
+        const galleryId = trimText(p.galleryId ?? (args.length === 3 ? args[2] : args[1]), 160);
+        const sessionId = trimText(p.sessionId);
+        const editing = p.setCover === true || p.clearCover === true || p.unbind === true;
+        if (editing || ((tripId || sessionId) && !p.photoId && args.length !== 3)) {
+          const target = sessionId ? state.session : state.trips.find((trip) => trip.id === tripId);
+          if (!target || (sessionId && target.id !== sessionId)) throw new Error('未找到这趟漫游手账');
+          if (p.unbind === true) {
+            const index = target.photos.findIndex((item) => item.galleryId
+              && (photoId ? item.id === photoId : item.galleryId === galleryId));
+            if (index < 0) throw new Error('未找到这张旅拍');
+            target.photos.splice(index, 1);
+            if (!target.photos.some((item) => item.galleryId)) delete target.coverHidden;
+          } else if (p.clearCover === true) {
+            target.coverHidden = true;
+          } else if (p.setCover === true) {
+            const index = target.photos.findIndex((item) => galleryId && item.galleryId === galleryId);
+            if (index < 0) throw new Error('未找到这张旅拍');
+            if (index > 0) target.photos.unshift(...target.photos.splice(index, 1));
+            target.coverHidden = false;
+          } else {
+            const ids = new Set(Array.isArray(p.galleryIds) ? p.galleryIds.map((v) => trimText(v, 160)) : [galleryId]);
+            if (!ids.size || ids.has('')) throw new Error('请选择相册照片');
+            const gallery = new Map(readGalleryRecords(dir).map((record) => [record.id, record]));
+            for (const id of ids) {
+              if (target.photos.some((item) => item.galleryId === id)) continue;
+              const record = gallery.get(id);
+              if (!record) throw new Error('未找到这张相册照片');
+              target.photos.push({
+                id: randomUUID(), spot: target.visited.at(-1)?.spot ?? target.placeName,
+                angle: record.scene || target.placeName, at: record.createdAt, galleryId: id,
+              });
+            }
+          }
+          writeOutingState(dir, state);
+          return { ok: true };
+        }
+        if (![state.session, ...state.trips].some((t) => t && (!tripId || t.id === tripId)
+          && t.photos.some((photo) => photo.id === photoId))) {
+          throw new Error('未找到这张旅拍');
+        }
+        writeOutingState(dir, bindOutingPhotoGalleryId(state, photoId, galleryId));
+        return { ok: true };
+      }
+      case 'outing_trip_star':
+      case 'outing_trip_delete':
+      case 'outing_trip_promote_milestone': {
+        const state = readOutingState(dir);
+        const trip = state.trips.find((t) => t.id === id);
+        if (!trip) throw new Error('未找到这趟漫游手账');
+        if (method === 'outing_trip_promote_milestone') {
+          const cardId = 'outing:' + trip.id;
+          const card = readMilestones(dir).find((c) => c.id === cardId) ?? upsertMilestone(dir, {
+            id: cardId, date: trip.date, kind: 'moment', theme: 'amber',
+            title: trimText(p.title, 80) || `漫游「${trip.placeName}」`,
+            companionNote: [trip.companion && '同行：' + trip.companion, trip.note, trip.postcard].filter(Boolean).join('\n'),
+            companionMood: trip.mood, coverGalleryId: trip.photos.find((photo) => photo.galleryId)?.galleryId,
+          });
+          return { ok: true, card };
+        }
+        if (method === 'outing_trip_delete') writeOutingState(dir, deleteOutingTrip(state, id));
+        else if ((p.starred ?? args[1]) !== trip.starred) writeOutingState(dir, toggleOutingTripStar(state, id));
+        return { ok: true };
+      }
+      case 'outing_wish_add': {
+        const query = trimText(p.placeName ?? p.place ?? p.placeId ?? first, 80);
+        const place = findOutingPlace(dir, query);
+        const wish = addOutingWish(dir, {
+          placeId: place?.id, placeName: place?.name ?? query, note: trimText(p.note ?? args[1], 300),
+        });
+        return { ok: true, wish };
+      }
+      case 'outing_wish_toggle': {
+        const wish = readOutingWishes(dir).find((w) => w.id === id);
+        if (!wish) throw new Error('未找到这条心愿');
+        const done = p.done ?? args[1];
+        return { ok: markOutingWishDone(dir, id, typeof done === 'boolean' ? done : !wish.done) };
+      }
+      case 'outing_wish_delete':
+        return { ok: removeOutingWish(dir, id) };
+      case 'outing_keepsake_set_sticker': {
+        if (p.placeInRoom === true && !this.cfg().builtinRoomEnabled) throw new Error('内置小房间未开启');
+        if (!readOutingKeepsakes(dir).some((item) => item.id === id)) throw new Error('拾物架上没有这件小物');
+        let asset: string;
+        if (typeof p.dataUrl === 'string') {
+          asset = saveRoomAsset(dir, p.dataUrl, 'keepsake').filename;
+        } else if (typeof p.asset === 'string') {
+          asset = p.asset.trim();
+          if (asset && (!/^[\w-]+\.(png|webp|jpe?g|gif)$/i.test(asset) || asset.length > 120 || !readRoomAssetDataUrl(dir, asset))) {
+            throw new Error('找不到这张房间贴纸');
+          }
+        } else throw new Error('请提供贴纸图片或文件名');
+        const item = applyKeepsakeSticker(dir, id, asset);
+        const placement = p.placeInRoom === true
+          ? placeKeepsakeInRoom(dir, id, { roomId: trimText(p.roomId) }) : item.roomPlacement;
+        return { ok: true, stickerAsset: item.stickerAsset, placement };
+      }
+      case 'outing_keepsake_detail':
+        return getKeepsakeMemoryDetail(dir, id);
+      case 'outing_keepsake_place_room':
+      case 'outing_keepsake_remove_room': {
+        if (!this.cfg().builtinRoomEnabled) throw new Error('内置小房间未开启');
+        if (method === 'outing_keepsake_remove_room') return { ok: removeKeepsakeFromRoom(dir, id) };
+        const opts = (p.opts ?? args[1] ?? p) as Parameters<typeof placeKeepsakeInRoom>[2];
+        return { ok: true, placement: placeKeepsakeInRoom(dir, id, opts) };
+      }
+      default:
+        throw new Error(`未知漫游动作：${method}`);
+    }
+  }
+
   /** 构造当前时刻的 2D 小房间实时快照。 */
   private buildCurrentRoomSnapshot(now = new Date(), viewingRoomId?: string, frameShuffleSeed?: string) {
     const live = this.life.getTodayDashboardLive(now);
@@ -1427,6 +1878,7 @@ export class CompanionWorld implements World {
     const openPromises = openTodos.filter((t) => t.track === 'promise');
     return buildRoomSnapshot({
       dataDir: this.dataDir,
+      outingEnabled: this.cfg().builtinOutingEnabled === true,
       tz: this.tz(),
       now,
       sleeping: this.state.sleeping,
@@ -1455,6 +1907,7 @@ export class CompanionWorld implements World {
     }
     if (method === 'backup_restore') {
       const result = restoreSnapshotBackup(this.dataDir, (list[0] as { id: string })?.id);
+      clearNearbyCache();
       this.load();
       this.userModelCache = null;
       return { ...result, backups: listSnapshotBackups(this.dataDir) };
@@ -1511,6 +1964,7 @@ export class CompanionWorld implements World {
       this.save(true);
       return { ok: true, ignoredUserModelKeys: [...ignoredSet] };
     }
+    if (method.startsWith('outing_')) return this.handleOutingPanelMethod(method, list);
     const lifeHandled = await this.life.handlePanelMethod(method, list);
     if (lifeHandled !== undefined) return lifeHandled;
     const studioHandled = await this.handleStudioPanelMethod(method, list);
@@ -1661,6 +2115,8 @@ export class CompanionWorld implements World {
         upcomingMilestones: this.life.listUpcomingMilestones(p.date, 30),
         journalConfig: this.life.getJournalConfig(),
         builtins: {
+          outing: this.cfg().builtinOutingEnabled === true,
+          outingNearby: this.cfg().builtinOutingEnabled === true && this.cfg().outingNearbyEnabled === true,
           wardrobe: this.cfg().builtinWardrobeEnabled === true,
           imggen: this.cfg().builtinImggenEnabled === true,
           room: this.cfg().builtinRoomEnabled === true,
@@ -1671,6 +2127,7 @@ export class CompanionWorld implements World {
         roomPreview: this.cfg().builtinRoomEnabled && this.cfg().roomShowInNow !== false
           ? buildRoomNowPreview({
               dataDir: this.dataDir,
+              outingEnabled: this.cfg().builtinOutingEnabled === true,
               tz: this.tz(),
               now,
               sleeping: this.state.sleeping,
@@ -2088,34 +2545,34 @@ export class CompanionWorld implements World {
     this.host = null;
   }
 
-  /** 接收主 session 的输出增量，用回执区分“唤醒”与“真的说了”。 */
+  /** 主会话按轮缓冲增量，主动回执与同游对话在轮末统一结算。 */
   outputTap(): OutputTap {
     return {
       onEvent: (event) => {
-        if (!this.wakeTracking) return;
-        this.wakeTracking.lastAt = new Date().toISOString();
+        if (this.wakeTracking) this.wakeTracking.lastAt = new Date().toISOString();
+        else if (this.cfg().builtinOutingEnabled !== true) return;
         if (event.type === 'response.output_text.delta') {
           const delta = (event as { delta?: string }).delta;
-          if (delta) this.wakeText += delta;
+          if (delta) this.turnSpeechText += delta;
         } else if (event.type === 'response.output_item.added') {
-          const item = (event as { item?: { id?: string; type?: string; name?: string } }).item;
+          const item = (event as { item?: { id?: string; type?: string; name?: string; arguments?: string } }).item;
           if (item?.type === 'function_call') {
-            this.wakeHadTool = true;
-            this.wakeTools.push({ id: String(item.id ?? ''), name: String(item.name ?? ''), args: '' });
+            const name = String(item.name ?? '');
+            if (name === 'companion_outing' && this.cfg().builtinOutingEnabled === true) this.lastOutingInputAt = Date.now();
+            const speech = ['pet_say', 'pet_ask', 'console_send', 'sovits_speak'].includes(name);
+            this.turnTools.push({ id: String(item.id ?? ''), name: speech ? name : '', args: speech ? item.arguments ?? '' : '' });
           }
-        } else if (event.type === 'response.function_call_arguments.delta') {
-          const e = event as { item_id?: string; delta?: string };
-          const tool = this.wakeTools.find((item) => item.id === e.item_id)
-            ?? this.wakeTools[this.wakeTools.length - 1];
-          if (tool && e.delta) tool.args += e.delta;
-        } else if (event.type === 'response.function_call_arguments.done') {
-          const e = event as { item_id?: string; arguments?: string };
-          const tool = this.wakeTools.find((item) => item.id === e.item_id)
-            ?? this.wakeTools[this.wakeTools.length - 1];
-          if (tool && typeof e.arguments === 'string') tool.args = e.arguments;
+        } else if (event.type === 'response.function_call_arguments.delta' || event.type === 'response.function_call_arguments.done') {
+          const e = event as { item_id?: string; delta?: string; arguments?: string };
+          const last = this.turnTools.at(-1);
+          const tool = e.item_id && last?.id ? this.turnTools.findLast((item) => item.id === e.item_id) : last;
+          if (!tool?.name) return;
+          if (typeof e.arguments === 'string') tool.args = e.arguments;
+          else if (e.delta) tool.args += e.delta;
         }
       },
       onAbort: (reason) => {
+        this.clearTurnOutput();
         if (!this.wakeTracking) return;
         this.mind('silent', '主动轮中止，未拿到完整回执', {
           reason: this.wakeTracking.reason.slice(0, 80),
@@ -2131,6 +2588,10 @@ export class CompanionWorld implements World {
     events: ReadonlyArray<{ type: string; source: string; meta?: Record<string, unknown> }>,
     outcome: 'delivered' | 'discarded',
   ): void {
+    if (outcome === 'delivered' && this.cfg().builtinOutingEnabled === true
+      && events.some((event) => event.source === this.id && event.type.startsWith('companion.outing.'))) {
+      this.lastOutingInputAt = Date.now();
+    }
     const wake = events.find((event) => event.type === 'companion.proactive' && event.source === this.id);
     if (!wake) return;
     if (outcome === 'discarded') {
@@ -2143,12 +2604,11 @@ export class CompanionWorld implements World {
       lastAt: now,
       reason: String(wake.meta?.companionWake ?? ''),
     };
-    this.wakeText = '';
-    this.wakeHadTool = false;
-    this.wakeTools = [];
+    this.clearTurnOutput();
   }
 
   onHandoffEnded(): void {
+    this.clearTurnOutput();
     // 会话交接后的首个 tick 需要重新提供当前状态。
     this.snapshot?.invalidate();
     this.prevContextSnapshot = null;
@@ -2158,12 +2618,21 @@ export class CompanionWorld implements World {
     this.save(true);
   }
 
-  /** 一轮对话结束：先结算 proactive 回执，再记“刚说过话”。 */
+  /** 先结算可见输出，再根据主人发言时间更新聊天状态。 */
   onTurnEnded(): void {
     const now = new Date();
-    const settledWake = this.finalizeWake(now);
-    if (settledWake) this.save(true);
     const lastUser = this.probeLastUser(now.getTime());
+    if (this.wakeTracking || this.turnSpeechText || this.turnTools.length) {
+      const direct = this.turnSpeechText.trim();
+      const toolSpeech = this.turnToolSpeech();
+      const hadTool = this.turnTools.length > 0;
+      this.clearTurnOutput();
+      if (this.finalizeWake(now, direct, toolSpeech, hadTool)) this.save(true);
+      if (this.cfg().builtinOutingEnabled === true && (direct || toolSpeech.length)) {
+        const lastInputAt = Math.max(this.lastOutingInputAt, lastUser ?? 0, Date.parse(this.state.lastTalkAt ?? '') || 0);
+        recordOutingSpeech(this.dataDir, [...toolSpeech, direct], now.getTime(), lastInputAt);
+      }
+    }
     // musing/consolidate 这类内部 turn 不代表“刚聊完”，不能把主动开口一直往后推。
     if (!lastUser || now.getTime() - lastUser > 10 * 60_000) return;
     if (Date.parse(this.state.lastTalkAt ?? '') >= lastUser) return;
@@ -2192,7 +2661,7 @@ export class CompanionWorld implements World {
         ...(dataUrl ? { dataUrl } : {}),
         ...(source ? { source } : {}),
         ...(o.purpose ? { purpose: normalizeRefPurpose(o.purpose) } : {}),
-        ...(typeof o.note === 'string' && o.note.trim() ? { note: o.note.trim().slice(0, 400) } : {}),
+        ...(typeof o.note === 'string' && o.note.trim() ? { note: o.note.trim() } : {}),
         ...(typeof o.label === 'string' && o.label.trim() ? { label: o.label.trim().slice(0, 80) } : {}),
       });
       if (out.length >= 10) break;
@@ -2205,6 +2674,11 @@ export class CompanionWorld implements World {
     const inferredWorkspace = join(this.dataDir, '..', '..', 'workspace');
     return {
       queue: this.comfyQueue,
+      ...(this.cfg().builtinOutingEnabled === true && {
+        onImagesSaved: (records: StudioGalleryRecord[], { source }: { source: 'tool' | 'panel' }) => {
+          if (this.cfg().builtinOutingEnabled === true) attachOutingDrawPhotos(this.dataDir, records, source);
+        },
+      }),
       workspaceDir: existsSync(inferredWorkspace) ? inferredWorkspace : undefined,
       readChatBlob: (handle) => {
         const hostAny = this.host as { blob?: (h: string) => { bytes: Uint8Array; mime: string } | null } | null;
@@ -2243,6 +2717,13 @@ export class CompanionWorld implements World {
     this.mindLog.append({ type, summary, refs });
   }
 
+  private async pushInternalEvent(
+    type: string, text: string, meta?: Record<string, unknown>, trigger: 'flush' | 'debounce' = 'flush',
+  ): Promise<boolean> {
+    const res = await this.push(type, text, trigger, undefined, meta);
+    return Boolean(res?.delivered);
+  }
+
   private async push(
     type: string,
     text: string,
@@ -2277,10 +2758,35 @@ export class CompanionWorld implements World {
   /** 只推进状态，不推送任何事件（前缀组装会调用它）。 */
   private refreshState(): void {
     const now = new Date();
-    advance(this.state, now, this.tz(), this.cfg());
-    this.life.syncStateFromPlan(this.state, now);
+    const outingActive = Boolean(this.getActiveOuting());
+    advance(this.state, now, this.tz(), this.cfg(), outingActive);
+    this.life.syncStateFromPlan(this.state, now, outingActive);
     // 精力/心情是连续量，changed 只看 tick 级差值会永远为 false；按 20s 节流照常落盘。
     this.save(false);
+  }
+
+  private async tickOuting(now: Date): Promise<void> {
+    const cfg = this.cfg();
+    if (this.state.sleeping || inWindow(localParts(now, this.tz()).minutes, cfg.quietStart, cfg.quietEnd)) return;
+    const state = readOutingState(this.dataDir);
+    const { session } = state;
+    if (!session) return;
+    const pulse = evaluateOutingPulse(session, {
+      now, tz: this.tz(), weather: this.state.weather, visits: state.footprints[session.placeId]?.visitCount,
+      lastUserAt: Math.max(this.probeLastUser(now.getTime()) ?? 0, Date.parse(this.state.lastTalkAt ?? '') || 0),
+    });
+    if (!pulse) return;
+    const delivered = await this.pushInternalEvent('companion.outing.pulse', pulse.text, { tripId: session.id }, 'debounce');
+    // 等待投递期间可能已逛到别处或回家，不能用旧快照覆盖新行程。
+    const current = readOutingState(this.dataDir);
+    if (current.session?.id !== session.id) return;
+    current.session.lastPulseAt = now.getTime();
+    if (delivered) {
+      (current.session.usedMoments ??= []).push(pulse.moment);
+      if (pulse.returning) current.session.returnReminded = true;
+      else current.session.pulseCount = (current.session.pulseCount ?? 0) + 1;
+    }
+    writeOutingState(this.dataDir, current);
   }
 
   private async tick(force: boolean): Promise<void> {
@@ -2308,6 +2814,7 @@ export class CompanionWorld implements World {
       // 先刷新陪伴上下文再发时段切换等 flush 事件，避免把上一拍积压的旧上下文冲进会话。
       await this.pushContext();
       await this.life.tick(now);
+      if (this.cfg().builtinOutingEnabled === true) await this.tickOuting(now);
       this.scheduleProactiveTriggers(now);
       void this.offerIdleActivity(now).catch((error) => this.host?.log.warn('[companion] 闲时活动失败', String(error)));
       const woke = await this.maybeProactive(now);
@@ -3034,10 +3541,8 @@ export class CompanionWorld implements World {
   }
 
   /** 结算一次 proactive 的模型输出回执：有可见正文才算“说了”。 */
-  private finalizeWake(now: Date): boolean {
+  private finalizeWake(now: Date, direct: string, toolSpeech: string[], hadTool: boolean): boolean {
     if (!this.wakeTracking) return false;
-    const direct = this.wakeText.trim();
-    const toolSpeech = this.wakeToolSpeech();
     const text = [...new Set([direct, ...toolSpeech].filter(Boolean))].join(' / ');
     if (text) {
       this.noteSent(text, now, this.wakeTracking.reason);
@@ -3046,7 +3551,7 @@ export class CompanionWorld implements World {
         reason: this.wakeTracking.reason.slice(0, 80),
         ...(toolSpeech.length ? { via: 'pet_say' } : {}),
       });
-    } else if (this.wakeHadTool) {
+    } else if (hadTool) {
       this.mind('silent', '唤醒了，但只调用了工具，没有可见正文', {
         reason: this.wakeTracking.reason.slice(0, 80),
       });
@@ -3060,12 +3565,14 @@ export class CompanionWorld implements World {
   }
 
   /** 从 pet_say / pet_ask / console_send / sovits_speak 的参数里取出真正说出的文本。 */
-  private wakeToolSpeech(): string[] {
+  private turnToolSpeech(): string[] {
     const out: string[] = [];
-    for (const tool of this.wakeTools) {
+    for (const tool of this.turnTools) {
+      if (!tool.name || !tool.args) continue;
       let args: Record<string, unknown>;
       try {
-        args = JSON.parse(tool.args || '{}') as Record<string, unknown>;
+        args = JSON.parse(tool.args) as Record<string, unknown>;
+        if (!args || typeof args !== 'object') continue;
       } catch {
         continue;
       }
@@ -3078,11 +3585,14 @@ export class CompanionWorld implements World {
     return out;
   }
 
+  private clearTurnOutput(): void {
+    this.turnSpeechText = '';
+    this.turnTools.length = 0;
+  }
+
   private clearWake(): void {
     this.wakeTracking = null;
-    this.wakeText = '';
-    this.wakeHadTool = false;
-    this.wakeTools = [];
+    if (this.cfg().builtinOutingEnabled !== true) this.clearTurnOutput();
   }
 
   /** 同一 thread 每天最多真正联系一次（投递成功后才写）。 */

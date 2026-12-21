@@ -46,6 +46,7 @@ export interface GalleryPickerModalProps {
   records?: StudioGalleryRecord[];
   mode: 'single' | 'multi';
   maxSelect?: number;
+  quickPick?: boolean;
   selectedIds: string[];
   defaultCategory?: GalleryCategoryFilter;
   /** 可选：单选场景底部左侧提供清除/恢复自动选项（例如相框自动挂最新图、纪念卡片清除封面）。 */
@@ -63,6 +64,7 @@ export function GalleryPickerModal({
   records,
   mode,
   maxSelect = 3,
+  quickPick = false,
   selectedIds,
   defaultCategory = 'photo',
   clearLabel,
@@ -236,7 +238,8 @@ export function GalleryPickerModal({
             {title}
             {mode === 'multi' && (
               <span className="cw-time" style={{ marginLeft: 8, fontWeight: 400 }}>
-                已选 {picked.length}/{maxSelect}
+                已选 {picked.length}{Number.isFinite(maxSelect) && `/${maxSelect}`}
+                {quickPick && ' · 可多选，双击单张直接添加'}
               </span>
             )}
           </b>
@@ -317,7 +320,7 @@ export function GalleryPickerModal({
                     type="button"
                     onClick={() => togglePick(rec.id)}
                     onDoubleClick={() => {
-                      if (mode === 'single') {
+                      if (mode === 'single' || (quickPick && picked.every((id) => id === rec.id))) {
                         onConfirm([rec.id], [rec]);
                       }
                     }}
@@ -469,7 +472,7 @@ export function GalleryPickerModal({
             <button
               type="button"
               className="cw-btn is-sm is-primary"
-              disabled={mode === 'single' && picked.length === 0}
+              disabled={(mode === 'single' || quickPick) && picked.length === 0}
               onClick={handleConfirm}
             >
               确认选择{mode === 'multi' ? `（${picked.length}）` : ''}

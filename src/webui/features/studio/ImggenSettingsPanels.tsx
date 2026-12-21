@@ -1607,16 +1607,18 @@ export function ImggenPresetsTab({
                   }
                 />
                 {group === 'situations' ? (
-                  <input
-                    type="text"
+                  <textarea
+                    rows={2}
+                    style={{ resize: 'vertical' }}
                     className="cw-input"
                     placeholder="整体氛围描写"
                     value={item.desc ?? ''}
                     onChange={(e) => updateItem(idx, { desc: e.target.value })}
                   />
                 ) : (
-                  <input
-                    type="text"
+                  <textarea
+                    rows={2}
+                    style={{ resize: 'vertical' }}
                     className="cw-input"
                     placeholder="展开后的具体画面描写"
                     value={item.text ?? ''}
@@ -1761,8 +1763,8 @@ export function ImggenPresetsTab({
                   value={row.file}
                   onChange={(e) => updateLoraRow(idx, { file: e.target.value })}
                 />
-                <input
-                  type="text"
+                <textarea
+                  rows={2}
                   className="cw-input"
                   placeholder="激活词（可留空表示无需触发词）"
                   value={row.trigger}

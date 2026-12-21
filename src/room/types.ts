@@ -56,6 +56,7 @@ export type RoomBadgeSource = 'none' | 'journal' | 'outfit' | 'todos' | 'weather
 
 /** 房间内任意物件或热点的可自定义点击动作。 */
 export type RoomAction =
+  | { type: 'souvenir'; keepsakeId: string }
   | { type: 'navigate'; target: string; subTab?: string }
   | { type: 'open_lightbox'; galleryId?: string }
   | { type: 'room_note' }
@@ -145,6 +146,7 @@ export interface RoomState {
     manualPose?: StudioChibiPose;
     manualStatus?: string;
     manualSetAt?: number;
+    outing?: { sessionId: string; status: string; at: number };
   };
   /** 主房间墙上相框绑定的相册照片 ID（留空时自动按 frameMode 展示）。 */
   frameGalleryId?: string;
@@ -234,6 +236,7 @@ export interface RoomSnapshot {
     openPromisesCount: number;
     unreadOwnerNotesCount: number;
     customAssetDataUrls: Record<string, string>;
+    souvenirIcons?: Record<string, string>;
   };
   availableCharacters: Array<{
     id: string;

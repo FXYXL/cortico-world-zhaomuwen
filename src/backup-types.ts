@@ -1,10 +1,11 @@
 import type { RoomState } from './room/types.ts';
+import type { OutingPlacesFile } from './outing/types.ts';
 import type { StudioPresets, StudioProfile, StudioRefItem, StudioStylePreset } from './studio/imggen-types.ts';
 import type { StudioLibraryEntry } from './studio/types.ts';
 
 export type AssetBundleModule =
   | 'imggen_profiles' | 'style_presets' | 'prompt_vocab'
-  | 'wardrobe_library' | 'custom_refs' | 'room_layout';
+  | 'wardrobe_library' | 'custom_refs' | 'room_layout' | 'outing_places';
 
 export type AssetBundleMode = 'merge' | 'overwrite';
 export type AssetBundleFile = { filename: string; base64: string };
@@ -34,6 +35,7 @@ export interface AssetBundlePayload {
     }>;
     custom_refs?: { items: StudioRefItem[]; files: AssetBundleFile[] };
     room_layout?: { state: RoomState; files: AssetBundleFile[] };
+    outing_places?: OutingPlacesFile;
   };
 }
 

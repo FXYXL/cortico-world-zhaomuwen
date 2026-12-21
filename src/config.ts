@@ -5,6 +5,13 @@
 
 export type SelfBeliefsOrder = 'balanced' | 'importance' | 'recent';
 
+const LIFE_SEGMENT_SPEAK_MODES = ['natural', 'chatty', 'quiet'] as const;
+export type LifeSegmentSpeakMode = typeof LIFE_SEGMENT_SPEAK_MODES[number];
+
+export function isLifeSegmentSpeakMode(value: unknown): value is LifeSegmentSpeakMode {
+  return LIFE_SEGMENT_SPEAK_MODES.some((mode) => mode === value);
+}
+
 export interface CompanionConfig {
   enabled: boolean;
   /** 面板里显示的自定义称呼；留空则自动跟随桌宠当前设置的名称。 */
@@ -17,6 +24,11 @@ export interface CompanionConfig {
   builtinImggenEnabled: boolean;
   /** 启用内置 2D 温馨小房间模块（开启后侧栏「日常」显示小房间面板并开放 companion_room 工具）。 */
   builtinRoomEnabled: boolean;
+  /** 启用内置漫游图鉴、手账与 companion_outing 工具。 */
+  builtinOutingEnabled: boolean;
+  outingNearbyEnabled: boolean;
+  outingNearbyAnchor: string;
+  outingNearbyRadiusKm: number;
   /** 开启内置小房间时，是否在「此刻」页签顶部展示精巧的迷你房间橱窗。 */
   roomShowInNow: boolean;
   /** 模型调用 companion_wardrobe(list) 时附带自定义标签（用于简要说明服装大体样子与风格）。 */
@@ -37,6 +49,8 @@ export interface CompanionConfig {
   lifeFreeBusyCall: boolean;
   /** 日程时段自然切换提醒模式：flush 到点立刻唤醒 / debounce 搭车轻推 / off 关闭。 */
   lifeSegmentNotifyMode: 'flush' | 'debounce' | 'off';
+  /** 清醒时段自然切换时的开口风格，独立于提醒的触发方式。 */
+  lifeSegmentSpeakMode: LifeSegmentSpeakMode;
   /** 是否开启每日定时提醒写生活手记。 */
   lifeJournalReminderEnabled: boolean;
   /** 每日定时提醒写生活手记时刻（HH:MM）。 */
@@ -160,6 +174,10 @@ export const COMPANION_DEFAULTS: CompanionConfig = {
   builtinWardrobeEnabled: false,
   builtinImggenEnabled: false,
   builtinRoomEnabled: false,
+  builtinOutingEnabled: false,
+  outingNearbyEnabled: false,
+  outingNearbyAnchor: '',
+  outingNearbyRadiusKm: 3,
   roomShowInNow: true,
   wardrobeListIncludeTags: true,
   wardrobeListIncludeSeasonsOccasions: true,
@@ -170,6 +188,7 @@ export const COMPANION_DEFAULTS: CompanionConfig = {
   lifeFreeSlots: '10:30,15:30,20:30',
   lifeFreeBusyCall: false,
   lifeSegmentNotifyMode: 'flush',
+  lifeSegmentSpeakMode: 'natural',
   lifeJournalReminderEnabled: false,
   lifeJournalReminderTime: '22:00',
   lifeJournalReminderPrompt: '',
@@ -289,6 +308,32 @@ export const COMPANION_CONFIG_GROUP: CompanionConfigGroup = {
         description: '开启后在工作台「日常」显示 2D 温馨小房间面板（实时昼夜天气、日程落位、相框/手记/穿搭联动与自定义交互摆件），并向角色开放 companion_room 工具。',
         'x-hot': true,
       },
+      'worlds.chaomuwen-xishuwen.builtinOutingEnabled': {
+        type: 'boolean',
+        title: '内置漫游与外出',
+        description: '开启后可探索城中小景、记录旅拍手账与拾物，仅在漫游中提示当前位置。关闭时隐藏漫游页，不注册 companion_outing，零工具与零上下文开销。',
+        'x-hot': true,
+      },
+      'worlds.chaomuwen-xishuwen.outingNearbyEnabled': {
+        type: 'boolean',
+        title: '附近真实地点探索（可选联网）',
+        description: '查询时会向高德（已配置时）、OpenStreetMap 或 Open-Meteo 发送所需的地名、坐标、范围或关键词。请勿填写私人住址。',
+        'x-hot': true,
+      },
+      'worlds.chaomuwen-xishuwen.outingNearbyAnchor': {
+        type: 'string',
+        title: '探索锚点',
+        description: '填写城市、区或商圈，如广州天河、上海静安。留空时优先沿用天气坐标，其次使用天气城市。',
+        'x-hot': true,
+      },
+      'worlds.chaomuwen-xishuwen.outingNearbyRadiusKm': {
+        type: 'number',
+        title: '探索半径（km）',
+        description: '以锚点为中心，查找 1–15 km 内的小景，默认 3 km。',
+        minimum: 1,
+        maximum: 15,
+        'x-hot': true,
+      },
       'worlds.chaomuwen-xishuwen.roomShowInNow': {
         type: 'boolean',
         title: '在「此刻」页顶部显示迷你小房间橱窗',
@@ -352,6 +397,13 @@ export const COMPANION_CONFIG_GROUP: CompanionConfigGroup = {
         title: '日程时段切换提醒模式',
         description: 'flush 到点立刻唤醒（默认，可顺手记上一件实录与触发场景口子）/ debounce 搭车轻推 / off 关闭。',
         enum: ['flush', 'debounce', 'off'],
+        'x-hot': true,
+      },
+      'worlds.chaomuwen-xishuwen.lifeSegmentSpeakMode': {
+        type: 'string',
+        title: '时段切换开口风格',
+        description: '自然随心（默认）：有想分享的就聊一两句，也可以静静同步。主动冒泡：顺口聊聊刚做完的小事、眼前的画面或接下来的安排。静默后台：按需记录或调用工具，真有想分享的再开口。',
+        enum: LIFE_SEGMENT_SPEAK_MODES,
         'x-hot': true,
       },
       'worlds.chaomuwen-xishuwen.lifeJournalReminderEnabled': {
@@ -786,7 +838,7 @@ const property = (name: string): [string, Record<string, unknown>] => {
 const pick = (names: string[]): Record<string, Record<string, unknown>> => Object.fromEntries(names.map(property));
 
 const MEMORY_KEYS = [
-  'displayName', 'lifeEngineEnabled', 'lifePlanTime', 'lifeReminderPreset', 'lifeFreeSlots', 'lifeFreeBusyCall', 'lifeSegmentNotifyMode',
+  'displayName', 'lifeEngineEnabled', 'lifePlanTime', 'lifeReminderPreset', 'lifeFreeSlots', 'lifeFreeBusyCall', 'lifeSegmentNotifyMode', 'lifeSegmentSpeakMode',
   'lifeJournalReminderEnabled', 'lifeJournalReminderTime', 'lifeJournalReminderPrompt', 'lifeJournalMaxChars', 'lifeJournalContextChars',
   'idleActivitiesEnabled',
   'proactiveEnabled', 'proactiveDailyCap', 'proactiveDecision', 'proactiveClinginess',
@@ -806,6 +858,7 @@ const BUILTIN_KEYS = [
   'builtinWardrobeEnabled',
   'builtinImggenEnabled',
   'builtinRoomEnabled',
+  'builtinOutingEnabled', 'outingNearbyEnabled', 'outingNearbyAnchor', 'outingNearbyRadiusKm',
   'roomShowInNow',
   'wardrobeListIncludeTags',
   'wardrobeListIncludeSeasonsOccasions',

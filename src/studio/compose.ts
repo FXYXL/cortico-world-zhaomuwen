@@ -5,7 +5,7 @@
  */
 import { findStudioEntry, resolveStudioImagePath } from './library.ts';
 import { findPresetItem } from './presets.ts';
-import { COMFY_ARCH_PRESETS, mergeComfyLoras, mergeTriggerWords, normalizeComfyArch } from './comfy-workflow.ts';
+import { COMFY_ARCH_PRESETS, comfyLoraKey, mergeComfyLoras, mergeTriggerWords, normalizeComfyArch } from './comfy-workflow.ts';
 import type {
   ComfyArchKind,
   ComfyLoraItem,
@@ -252,6 +252,7 @@ export interface ComposeDrawInput {
   library: StudioLibrarySnapshot;
   presets: StudioPresets;
   prompt: string;
+  negative?: string;
   characters?: string[];
   outfits?: string[];
   scene?: string;
@@ -488,6 +489,9 @@ export function composeCloudDrawPrompt(input: ComposeDrawInput): ComposeDrawResu
     lines.push(buildCloudDisciplineLine(refs, input.redrawDiscipline !== false));
   }
 
+  // 云端各协议共用一段提示词，用单独的段落标明负向要求。
+  if (input.negative?.trim()) lines.push(`【避免出现】${input.negative.trim()}`);
+
   return {
     prompt: lines.join('\n'),
     refs,
@@ -506,8 +510,6 @@ export interface ComposeLocalDrawInput extends ComposeDrawInput {
   profile: StudioProfile;
   /** 单次自由追加的 LoRA（画风/光影等），会与素材库绑定及档案默认 LoRA 自动合并。 */
   extraLoras?: ComfyLoraItem[];
-  /** 单次追加或覆盖的负面提示词。 */
-  negative?: string;
   /** 本地 Qwen 图生图重绘时为 true：<image1> 留给重绘底图，参考图编号自动从 <image2> 顺延。 */
   hasInitImage?: boolean;
 }
@@ -700,12 +702,12 @@ export function composeLocalDrawPrompt(input: ComposeLocalDrawInput): ComposeLoc
     arch,
     loraNotes,
   );
-  const activeLoraFiles = new Set(loras.map((l) => l.file));
+  const activeLoraFiles = new Set(loras.map((l) => comfyLoraKey(l.file)));
   const orderedTriggerGroups: Array<string | undefined> = [];
   for (const layer of loraOrder) {
     for (const item of layerLoras[layer]) {
       const file = String(item?.file ?? '').trim();
-      if (file && activeLoraFiles.has(file) && item.trigger) {
+      if (file && activeLoraFiles.has(comfyLoraKey(file)) && item.trigger) {
         orderedTriggerGroups.push(item.trigger);
       }
     }

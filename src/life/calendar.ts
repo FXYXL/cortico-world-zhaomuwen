@@ -4,6 +4,7 @@
  * 纯本地农历/24节气/完整节日、法定「休/班」、天气归档/明日预报与纪念卡片。
  */
 import type { MemoryRecord } from '../memory-store.ts';
+import type { OutingTrip } from '../outing/types.ts';
 import type { JournalEntry, Profile } from '../store.ts';
 import type { StudioGalleryRecord } from '../studio/imggen-types.ts';
 import { localDate } from '../time.ts';
@@ -16,6 +17,7 @@ import { readDayActual, readDayPlan } from './store.ts';
 import { readWeatherHistory, resolveWeatherForDate } from './weather-archive.ts';
 import type {
   CalendarDaySummary,
+  CalendarOutingItem,
   CalendarMonthPayload,
   DayActual,
   DayPlan,
@@ -95,6 +97,7 @@ export interface CalendarSourceInput {
   statutoryDays?: Record<string, StatutoryDayInfo>;
   milestones?: MilestoneCard[];
   gallery?: StudioGalleryRecord[];
+  outings?: OutingTrip[];
 }
 
 function galleryDayKey(item: StudioGalleryRecord, tz: string): string {
@@ -152,12 +155,21 @@ export function buildCalendarMonth(month: string, src: CalendarSourceInput): Cal
     }
   }
 
+  const outingsByDay = new Map<string, OutingTrip[]>();
+  for (const trip of src.outings ?? []) {
+    if (!trip.date.startsWith(targetMonth)) continue;
+    const trips = outingsByDay.get(trip.date) ?? [];
+    trips.push(trip);
+    outingsByDay.set(trip.date, trips);
+  }
+
   const days: CalendarDaySummary[] = [];
   for (let i = 1; i <= count; i += 1) {
     const date = `${targetMonth}-${String(i).padStart(2, '0')}`;
     const plan = readDayPlan(src.dataDir, date);
     const actual = readDayActual(src.dataDir, date);
     const dayRecords = recordsByDay.get(date) ?? [];
+    const trips = outingsByDay.get(date);
     const cn = getChineseCalendarDay(date);
     const stat = statutoryDays[date];
     const dayWeather = resolveWeatherForDate(
@@ -203,6 +215,11 @@ export function buildCalendarMonth(month: string, src: CalendarSourceInput): Cal
       milestoneCount: matchedMilestones.length,
       milestoneLabel,
       galleryCount: galleryByDay.get(date) || 0,
+      ...(trips ? {
+        outingCount: trips.length,
+        outingPlaces: [...new Set(trips.map((t) => t.placeName))],
+        outingCompanions: [...new Set(trips.map((t) => t.companion).filter(Boolean))],
+      } : {}),
     });
   }
 
@@ -239,6 +256,7 @@ export interface CalendarDayDetailPayload {
   weather: DayWeatherRecord | null;
   milestones: Array<MilestoneCard & { years?: number; occurrenceLabel: string }>;
   gallery: CalendarGalleryItem[];
+  outings?: CalendarOutingItem[];
 }
 
 /** 聚合单日全景详情（计划 + 实录 + 记忆 + 手记 + 待办 + 农历节气休班 + 天气 + 纪念卡片）。 */
@@ -259,6 +277,7 @@ export function buildCalendarDayDetail(date: string, src: CalendarSourceInput): 
     src.tz,
   );
   const milestones = matchMilestonesForDate(src.milestones ?? readMilestones(src.dataDir), safeDate);
+  const outings = src.outings?.filter((trip) => trip.date === safeDate);
 
   let earliestDate = '';
   const memories = src.records
@@ -321,5 +340,6 @@ export function buildCalendarDayDetail(date: string, src: CalendarSourceInput): 
     weather,
     milestones,
     gallery,
+    ...(outings?.length ? { outings } : {}),
   };
 }

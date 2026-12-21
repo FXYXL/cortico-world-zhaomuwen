@@ -67,6 +67,7 @@ export function WorkspaceShell({ ctx }: WorkspaceShellProps) {
 
   const [subTabHint, setSubTabHint] = useState<string | undefined>(undefined);
   const [dateHint, setDateHint] = useState<string | undefined>(undefined);
+  const [targetId, setTargetId] = useState<string>();
 
   /** 拉取宿主桌宠设置的名称，供插件名称留空时自动跟随。 */
   useEffect(() => {
@@ -161,6 +162,7 @@ export function WorkspaceShell({ ctx }: WorkspaceShellProps) {
       setActiveId(moduleId);
       setSubTabHint(options?.subTab);
       setDateHint(options?.date);
+      setTargetId(options?.targetId);
       try {
         ctx.memo?.set(ACTIVE_MODULE_KEY, moduleId);
       } catch {
@@ -366,6 +368,7 @@ export function WorkspaceShell({ ctx }: WorkspaceShellProps) {
                     navigate={navigate}
                     initialSubTab={subTabHint}
                     initialDate={dateHint}
+                    targetId={targetId}
                     petDisplayName={effectiveName}
                     resolvedTheme={resolved}
                   />

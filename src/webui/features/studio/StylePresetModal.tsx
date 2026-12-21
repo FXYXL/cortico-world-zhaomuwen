@@ -320,8 +320,8 @@ export function StylePresetModal({
 
                 <label className="cw-stack-sm" style={{ gap: 3 }}>
                   <span style={{ fontSize: 12, fontWeight: 600 }}>风格短语兜底（云端档案或当前架构未绑 LoRA 时拼入提示词）</span>
-                  <input
-                    type="text"
+                  <textarea
+                    rows={2}
                     className="cw-input"
                     placeholder="如 delicate transparent watercolor and colored pencil storybook illustration"
                     value={activeDraft.promptHint}
@@ -406,8 +406,8 @@ export function StylePresetModal({
                         </button>
                       </div>
                       <div style={{ display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap' }}>
-                        <input
-                          type="text"
+                        <textarea
+                          rows={2}
                           className="cw-input"
                           style={{ flex: 1, minWidth: 150 }}
                           placeholder="激活词（留空则自动读取元数据/词典，如 airy_pearl_style）"

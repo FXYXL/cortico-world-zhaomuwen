@@ -356,7 +356,7 @@ export interface AdvanceResult {
  * 按真实时间推进状态。原地改 state 并返回它；调用方负责落盘。
  * 自动节目单关闭后，同一天仍执行手工安排，跨天再清空。
  */
-export function advance(state: CompanionState, now: Date, tz: string, cfg: CompanionConfig): AdvanceResult {
+export function advance(state: CompanionState, now: Date, tz: string, cfg: CompanionConfig, outingActive = false): AdvanceResult {
   const p = localParts(now, tz);
   let changed = false;
   let dayChanged = false;
@@ -406,13 +406,13 @@ export function advance(state: CompanionState, now: Date, tz: string, cfg: Compa
     changed = true;
   }
 
-  if (state.sleeping !== sleeping) {
+  if (!outingActive && state.sleeping !== sleeping) {
     state.sleeping = sleeping;
     changed = true;
   }
   const restUntil = Date.parse(state.restUntil ?? '');
   const resting = Number.isFinite(restUntil) && now.getTime() < restUntil;
-  if (!resting) {
+  if (!resting && !outingActive) {
     const item = currentItem(state.agenda, p.minutes);
     const activity = sleeping ? '睡觉' : item?.title ?? '发呆';
     const location = sleeping ? '床' : item?.place ?? '屏幕底边';

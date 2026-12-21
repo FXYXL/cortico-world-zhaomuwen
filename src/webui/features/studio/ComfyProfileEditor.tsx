@@ -322,6 +322,51 @@ function autoMatchModelsForArch(arch: ComfyArchKind, probe: ComfyProbeResult): P
   return {};
 }
 
+const bindings = [
+  ['正向与负向提示词', ['prompt', 'negative']],
+  ['宽、高与张数', ['width', 'height', 'count']],
+  ['种子、步数、引导强度与降噪', ['seed', 'steps', 'cfg', 'denoise']],
+  ['采样器与调度器', ['sampler', 'scheduler']],
+  ['LoRA 文件与权重', ['lora', 'lora_strength']],
+] as const;
+
+function WorkflowGuide() {
+  const [notice, setNotice] = useState('');
+  function token(key: string) {
+    const text = '{{' + key + '}}';
+    return (
+      <button type="button" key={key} className="cw-chip" title={'复制 ' + text} onClick={async () => {
+        try {
+          await navigator.clipboard.writeText(text);
+          setNotice('已复制 ' + text);
+        } catch {
+          setNotice('剪贴板暂不可用，请手动复制 ' + text);
+        }
+      }}><code>{text}</code></button>
+    );
+  }
+  return (
+    <details className="cw-workflow-guide">
+      <summary>占位符与多参考图接入速查</summary>
+      <div className="cw-stack-sm">
+        <span>直接导入 ComfyUI 导出的原生 API JSON，工坊会自动识别正负提示词、尺寸、Seed 和 LoadImage 顺序，无需手写占位符。</span>
+        <strong>精确绑定时，点击占位符复制，再粘贴到对应节点的输入值中。</strong>
+        {bindings.map(([label, keys]) => (
+          <div className="cw-chips" key={label}><span>{label}</span>{keys.map(token)}</div>
+        ))}
+        <span>多张参考图按传入顺序编号。在 LoadImage 的 image 字段填入对应槽位或别名。未传入图片的多余参考槽会自动安全摘除。</span>
+        <div className="cw-workflow-slots">
+          {Array.from({ length: 8 }, (_, i) => (
+            <div className="cw-chips" key={i}>{token('image_' + (i + 1))}别名{token('ref' + (i + 1))}</div>
+          ))}
+        </div>
+        <div className="cw-chips">第一张也可使用{token('image')}</div>
+        <span role="status">{notice}</span>
+      </div>
+    </details>
+  );
+}
+
 export function ComfyProfileEditor({
   profile,
   probe,
@@ -361,6 +406,7 @@ export function ComfyProfileEditor({
     ? (probe?.checkpoints ?? [])
     : [...(probe?.unets ?? []), ...(probe?.ggufUnets ?? [])];
   const defaultLoras = profile.comfyDefaultLoras ?? [];
+  const workflow = workflows.find((w) => w.id === profile.comfyWorkflow);
 
   const handleApplyArchDefaults = (nextArch: ComfyArchKind) => {
     const meta = ARCH_OPTIONS.find((a) => a.value === nextArch) ?? ARCH_OPTIONS[0];
@@ -678,8 +724,8 @@ export function ComfyProfileEditor({
         </label>
         <label className="cw-stack-sm" style={{ gap: 4 }}>
           <span style={{ fontSize: 12, fontWeight: 600 }}>给角色看的写词风格指引（切换此档案时自动告知角色）</span>
-          <input
-            type="text"
+          <textarea
+            rows={2}
             className="cw-input"
             placeholder={archMeta.promptGuide}
             value={profile.comfyPromptGuide ?? ''}
@@ -865,8 +911,8 @@ export function ComfyProfileEditor({
               value={row.strength ?? 0.8}
               onChange={(e) => updateLoraRow(idx, { strength: Number(e.target.value) })}
             />
-            <input
-              type="text"
+            <textarea
+              rows={2}
               className="cw-input"
               placeholder="可选触发词"
               value={row.trigger ?? ''}
@@ -928,7 +974,7 @@ export function ComfyProfileEditor({
         <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
           <select
             className="cw-input"
-            style={{ flex: 1, minWidth: 220 }}
+            style={{ flex: '1 1 220px', minWidth: 0 }}
             value={profile.comfyWorkflow || ''}
             onChange={(e) => onPatch({ comfyWorkflow: e.target.value })}
           >
@@ -939,7 +985,7 @@ export function ComfyProfileEditor({
               </option>
             ))}
           </select>
-          {profile.comfyWorkflow && workflows.some((w) => w.id === profile.comfyWorkflow) && (
+          {workflow && (
             <button
               type="button"
               className="cw-btn is-danger is-sm"
@@ -954,16 +1000,19 @@ export function ComfyProfileEditor({
           )}
         </div>
 
+        {workflow && workflow.summary.imageSlotCount > 0 && (
+          <div><span className="cw-pill tone-accent">已识别 {workflow.summary.imageSlotCount} 个参考图槽位</span></div>
+        )}
         {importOpen && (
           <div className="cw-stack-sm" style={{ gap: 8, paddingTop: 6, borderTop: '1px dashed var(--cw-border)' }}>
             <div className="cw-time">
-              支持 ComfyUI「文件 → 导出 (API)」的 JSON，以及常规画布 UI JSON 自动转换（自动识别正负编码、尺寸、Seed、LoRA 与 LoadImage，也支持 <code>{'{{prompt}}'}</code> / <code>{'{{negative}}'}</code> / <code>{'{{seed}}'}</code> 等占位符）。
+              支持 ComfyUI 原生 API JSON，也可以自动转换常规画布 UI JSON。
             </div>
             <div style={{ display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap' }}>
               <input
                 type="text"
                 className="cw-input"
-                style={{ flex: 1, minWidth: 180 }}
+                style={{ flex: '1 1 180px', minWidth: 0 }}
                 placeholder="工作流名称（留空则按文件名命名）"
                 value={wfName}
                 onChange={(e) => setWfName(e.target.value)}
@@ -1007,6 +1056,7 @@ export function ComfyProfileEditor({
             {wfMsg.text}
           </div>
         )}
+        <WorkflowGuide />
       </div>
     </div>
   );

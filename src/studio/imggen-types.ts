@@ -47,6 +47,7 @@ export interface StudioComfyWorkflowSummary {
   hasPositive: boolean;
   hasNegative: boolean;
   hasImageInput: boolean;
+  imageSlotCount: number;
   placeholders: string[];
 }
 

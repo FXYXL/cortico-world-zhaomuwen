@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { Archive, Download, HardDrive, RefreshCw, Upload } from 'lucide-react';
 import { formatBytes, formatLocalClock, formatLocalDayKey, toErrorMessage } from '../../api/client';
 import type {
-  AssetBundleImportResult, AssetBundleMode, AssetBundleModule, AssetBundlePayload,
+  AssetBundleImportResult, AssetBundleMode, BundleModule as AssetBundleModule, AssetBundlePayload,
   BackupSnapshotInfo, WebUiPanelContext,
 } from '../../api/types';
 
@@ -13,6 +13,7 @@ const MODULE_LABELS: Record<AssetBundleModule, string> = {
   wardrobe_library: '衣柜与素材库（含图）',
   custom_refs: '自定义参考图库（含图）',
   room_layout: '小房间多房间布局（含图）',
+  outing_places: '漫游地点册与自定义风物',
 };
 const MODULES = Object.keys(MODULE_LABELS) as AssetBundleModule[];
 type BackupList = { backups: BackupSnapshotInfo[] };
@@ -39,7 +40,8 @@ function snapshotTime(backup: BackupSnapshotInfo) {
 export function MigrationSection({ ctx }: { ctx: WebUiPanelContext }) {
   const [modules, setModules] = useState(MODULES);
   const [mode, setMode] = useState<AssetBundleMode>('merge');
-  const [file, setFile] = useState<File | null>(null);
+  const [source, setSource] = useState<{ name: string; bundle: AssetBundlePayload } | null>(null);
+  const [selected, setSelected] = useState<AssetBundleModule[]>([]);
   const picker = useRef<HTMLInputElement>(null);
   const [result, setResult] = useState<AssetBundleImportResult | null>(null);
   const [backups, setBackups] = useState<BackupSnapshotInfo[] | null>(null);
@@ -80,15 +82,29 @@ export function MigrationSection({ ctx }: { ctx: WebUiPanelContext }) {
     if (!ctx.signal.aborted) downloadBundle(bundle);
   }, setAssetError);
 
+  const readBundle = (file: File) => run('读取', async () => {
+    setSource(null);
+    setResult(null);
+    const bundle: AssetBundlePayload = JSON.parse(await file.text());
+    if (bundle?.kind !== 'zhaomuwen-asset-bundle' || bundle.version !== 1 || !bundle.data) {
+      throw new Error('请选择有效的朝暮温资产包。');
+    }
+    const available = MODULES.filter((id) => bundle.data[id] != null);
+    if (!available.length) throw new Error('资产包中没有可导入的模块。');
+    setSelected(available);
+    setSource({ name: file.name, bundle });
+  }, setAssetError);
+
   const importBundle = () => run('导入', async () => {
-    if (!file) return;
+    if (!source || !selected.length) return;
     setResult(null);
     setNotice('');
-    const bundle = JSON.parse(await file.text());
+    const data = Object.fromEntries(selected.map((id) => [id, source.bundle.data[id]]));
+    const bundle = { ...source.bundle, modules: selected, data };
     if (ctx.signal.aborted) return;
     const imported = await ctx.invoke<AssetBundleImportResult>('asset_bundle_import', [{ bundle, mode }]);
     setResult(imported);
-    setFile(null);
+    setSource(null);
     await refresh();
   }, setAssetError);
 
@@ -149,17 +165,26 @@ export function MigrationSection({ ctx }: { ctx: WebUiPanelContext }) {
               onChange={(e) => {
                 const selected = e.target.files?.[0];
                 if (!selected) return;
-                setFile(selected);
-                setAssetError('');
-                setResult(null);
+                void readBundle(selected);
                 e.target.value = '';
               }}
             />
             <button type="button" className="cw-btn" disabled={!!busy} onClick={() => picker.current?.click()}>
               <Upload size={14} />选择资产包导入
             </button>
-            <span className="cw-time">{file?.name ?? '未选择文件'}</span>
+            <span className="cw-time">{source?.name ?? '未选择文件'}</span>
           </div>
+          {source && (
+            <div className="cw-grid-2" role="group" aria-label="选择导入模块">
+              {MODULES.filter((id) => source.bundle.data[id] != null).map((id) => (
+                <label key={id}>
+                  <input type="checkbox" checked={selected.includes(id)} disabled={!!busy}
+                    onChange={(e) => setSelected(e.target.checked ? [...selected, id] : selected.filter((m) => m !== id))} />
+                  {' '}{MODULE_LABELS[id]}
+                </label>
+              ))}
+            </div>
+          )}
           <div className="cw-card-meta">
             <select
               aria-label="导入模式" className="cw-input" style={{ width: 'auto', maxWidth: '100%' }}
@@ -168,7 +193,7 @@ export function MigrationSection({ ctx }: { ctx: WebUiPanelContext }) {
               <option value="merge">安全合并（默认，跳过已有同名/同 ID）</option>
               <option value="overwrite">覆盖同名项</option>
             </select>
-            <button type="button" className="cw-btn is-primary" disabled={!!busy || !file} onClick={importBundle}>
+            <button type="button" className="cw-btn is-primary" disabled={!!busy || !source || !selected.length} onClick={importBundle}>
               {busy === '导入' ? '正在导入…' : '开始导入'}
             </button>
           </div>

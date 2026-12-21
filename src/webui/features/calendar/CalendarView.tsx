@@ -18,6 +18,7 @@ import {
   CloudRain,
   CloudSnow,
   CloudSun,
+  Compass,
   Download,
   Eye,
   EyeOff,
@@ -38,16 +39,19 @@ import type {
   MilestoneKind,
   MilestoneTheme,
   MonthBookExportResult,
+  OutingTrip,
 } from '../../api/types';
 import { CollapsibleSection } from '../../components/CollapsibleSection';
 import { MemoryCard } from '../../components/MemoryCard';
 import type { ModuleRuntimeProps } from '../../shell/types';
+import { GiftTags, TripMeta } from '../outing/Shared';
+import { TripReaderDialog } from '../outing/Trips';
 import { fetchFullGalleryImage, getFullImageCache, getThumbCache, setThumbCache } from '../../utils/viewCache';
 import { MilestoneWall } from './MilestoneWall';
 import { collectMilestoneNotes, MilestoneDetailModal } from './MilestoneDetailModal';
 
 type CalendarSubTab = 'month' | 'wall';
-type DetailSectionKey = 'weather' | 'gallery' | 'milestones' | 'todos' | 'actual' | 'plan' | 'journal' | 'memories';
+type DetailSectionKey = 'weather' | 'outings' | 'gallery' | 'milestones' | 'todos' | 'actual' | 'plan' | 'journal' | 'memories';
 
 const WEEKDAYS_MON = ['一', '二', '三', '四', '五', '六', '日'];
 const SHOW_GRID_MEMO = 'cw.cal.showGrid';
@@ -139,6 +143,7 @@ export function CalendarView({
     subtitle?: string;
   } | null>(null);
   const [detailCardId, setDetailCardId] = useState<string | null>(null);
+  const [readingTrip, setReadingTrip] = useState<OutingTrip | null>(null);
 
   /** 月度回忆册导出弹窗状态 */
   const [exportOpen, setExportOpen] = useState<boolean>(false);
@@ -396,6 +401,7 @@ export function CalendarView({
   const setAllSections = (open: boolean) => {
     setSectionOpenMap({
       weather: open,
+      outings: open,
       gallery: open,
       milestones: open,
       todos: open,
@@ -757,6 +763,12 @@ export function CalendarView({
                         )}
 
                         <div className="cw-cal-dots">
+                          {!!cell.outingCount && (
+                            <span title={`漫游 ×${cell.outingCount} · ${cell.outingPlaces?.join('、') || ''}`}
+                              aria-label={`漫游 ×${cell.outingCount}`} style={{ display: 'inline-flex', color: 'var(--cw-sage)' }}>
+                              <Compass size={13} />
+                            </span>
+                          )}
                           {cell.actualCount > 0 && (
                             <span
                               className="cw-cal-dot"
@@ -922,6 +934,24 @@ export function CalendarView({
                       </div>
                     )}
                   </CollapsibleSection>
+
+                  {!!dayDetail.outings?.length && (
+                    <CollapsibleSection compact title="当日漫游" icon={<Compass size={13} />}
+                      count={dayDetail.outings.length} open={isSectionOpen('outings')}
+                      onToggle={(next) => setSectionOpenMap((prev) => ({ ...prev, outings: next }))}>
+                      <div className="cw-outing cw-stack-sm">
+                        {dayDetail.outings.map((trip) => (
+                          <button key={trip.id} type="button" className="cw-card cw-stack-sm cw-outing-link cw-outing-paper"
+                            onClick={() => setReadingTrip(trip)}>
+                            <span className="cw-outing-row"><strong>{trip.placeName}</strong>翻看手账 →</span>
+                            <TripMeta trip={trip} />
+                            <GiftTags trip={trip} />
+                            <span className="cw-outing-quote">{trip.postcard}</span>
+                          </button>
+                        ))}
+                      </div>
+                    </CollapsibleSection>
+                  )}
 
                   {/* 1.5 当日相册照片 */}
                   {(dayDetail.gallery?.length ?? 0) > 0 && (
@@ -1546,6 +1576,22 @@ export function CalendarView({
             </div>
           </div>
         </div>
+      )}
+
+      {readingTrip && (
+        <TripReaderDialog
+          key={readingTrip.id}
+          ctx={ctx}
+          trip={readingTrip}
+          petName={petName}
+          close={() => setReadingTrip(null)}
+          onOpenOuting={() => {
+            const id = readingTrip.id;
+            const date = readingTrip.date;
+            setReadingTrip(null);
+            navigate('outing', { subTab: 'trips', date, targetId: id });
+          }}
+        />
       )}
 
       {lightbox && (

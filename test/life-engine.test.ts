@@ -26,6 +26,7 @@ import {
 } from '../src/life/schedule.ts';
 import {
   buildPlanInvitationText,
+  buildSegmentMomentText,
   evaluateFreeTick,
   selectSuggestedActions,
 } from '../src/life/planner.ts';
@@ -584,6 +585,64 @@ test('日程×记忆联动：关闭旧模板兜底仍同步自主日程到此刻
   assert.equal(retryRes.delivered, true);
 });
 
+test('时段切换默认自然随心，三档开口引导不改变主人调整和入睡提醒', () => {
+  const input = {
+    date: '2026-12-20',
+    nowHm: '14:00',
+    reason: 'advance' as const,
+    current: { start: '14:00', end: '15:00', activity: '听歌', category: 'personal', location: '窗边' },
+    capabilities: normalizeCapabilities({}),
+  };
+  const natural = buildSegmentMomentText(input);
+  assert.equal(natural, buildSegmentMomentText({ ...input, speakMode: 'natural' }));
+  assert.match(natural, /自然地跟主人说一两句/);
+  assert.match(natural, /也可以只在后台静静同步/);
+  assert.doesNotMatch(natural, /不必专门向主人播报|不是主人找你聊天/);
+
+  const chatty = buildSegmentMomentText({ ...input, speakMode: 'chatty' });
+  assert.match(chatty, /顺口跟主人聊一两句/);
+  assert.match(chatty, /别只闷头在后台办完/);
+  assert.doesNotMatch(chatty, /不必专门向主人播报/);
+
+  const quiet = buildSegmentMomentText({ ...input, speakMode: 'quiet' });
+  assert.match(quiet, /在后台按需记实录、入记忆或调用对应工具/);
+  assert.match(quiet, /不必专门向主人播报.*除非真有想分享的小由头/);
+
+  const adjusted = { ...input, reason: 'owner_adjust' as const, note: '听听新歌' };
+  const original = buildSegmentMomentText(adjusted);
+  assert.match(original, /主人刚把你此刻的安排调整为/);
+  assert.match(original, /主人补充说明：听听新歌/);
+  assert.equal(buildSegmentMomentText({ ...adjusted, speakMode: 'chatty' }), original);
+  const sleep = { ...input, current: { ...input.current, category: 'sleep', activity: '午睡' } };
+  assert.match(buildSegmentMomentText({ ...sleep, speakMode: 'chatty' }), /收完尾就安心休息/);
+});
+
+test('日程节奏与设置页共享开口风格，兼容旧配置并忽略非法值', async (t) => {
+  const { w, cfg } = makeWorld(t);
+  const overview = () => w.invokeMemoryPanel('life', 'life_overview', []);
+  const save = (lifeSegmentSpeakMode: string) => w.invokeMemoryPanel('life', 'life_apply_preset', [{ lifeSegmentSpeakMode }]);
+  assert.equal(cfg.lifeSegmentSpeakMode, 'natural');
+  Reflect.deleteProperty(cfg, 'lifeSegmentSpeakMode');
+  assert.equal((await overview()).rhythmConfig.lifeSegmentSpeakMode, 'natural');
+  for (const mode of ['chatty', 'natural', 'quiet']) {
+    assert.equal((await save(mode)).rhythmConfig.lifeSegmentSpeakMode, mode);
+    assert.equal(cfg.lifeSegmentSpeakMode, mode);
+    assert.equal((await overview()).rhythmConfig.lifeSegmentSpeakMode, mode);
+  }
+  assert.equal((await save('flush')).rhythmConfig.lifeSegmentSpeakMode, 'quiet');
+
+  const ui = w.webUi();
+  const fields = await ui.invoke('settings', 'fields', []);
+  const field = fields.find((f: { key: string }) => f.key === 'lifeSegmentSpeakMode');
+  assert.deepEqual(field.schema.enum, ['natural', 'chatty', 'quiet']);
+  assert.equal(field.value, 'quiet');
+  const saveSetting = (value: string) => ui.invoke('settings', 'save', [[{ group: field.group, values: { [field.path]: value } }]]);
+  assert.deepEqual(await saveSetting('chatty'), { saved: 1 });
+  assert.deepEqual(await saveSetting('lively'), { saved: 0 });
+  assert.equal((await overview()).rhythmConfig.lifeSegmentSpeakMode, 'chatty');
+  assert.equal(cfg.lifeSegmentNotifyMode, 'flush');
+});
+
 test('日程单段定位/拆细、按需通知策略、自然时段推进与一键测口子轻唤', async () => {
   // 1. 纯函数 applyPlanSplit：把 13:00–18:00 原地细化为 3 小段并保持 00:00–24:00 连续
   const base = normalizePlanItems([
@@ -762,14 +821,17 @@ test('日程单段定位/拆细、按需通知策略、自然时段推进与一�
   assert.ok(String(mealEv.e.text).includes('刚刚结束：09:00–12:00「上午整理书桌」'));
   assert.ok(String(mealEv.e.text).includes('companion_life_log'));
   assert.ok(String(mealEv.e.text).includes('到饭点了'));
+  assert.match(mealEv.e.text, /自然地跟主人说一两句/);
   assert.ok(String(mealEv.e.text).includes('feast_eat'));
   assert.ok(String(mealEv.e.text).includes('饭点自己挑喜欢的菜吃'));
   assert.ok(!String(mealEv.e.text).includes('fun_go'));
 
   // 推进到 14:00（outing 外出）：应带 outing 工具和口子提示词，且不混入 dining 工具
+  await w.invokeMemoryPanel('life', 'life_apply_preset', [{ lifeSegmentSpeakMode: 'chatty' }]);
   await w.life.tick(new Date(`${today}T06:00:00.000Z`));
   const outingEv = pushedEvents.at(-1)!;
   assert.equal(outingEv.e.type, 'companion.life.moment');
+  assert.match(outingEv.e.text, /顺口跟主人聊一两句/);
   assert.ok(String(outingEv.e.text).includes('准备外出'));
   assert.ok(String(outingEv.e.text).includes('fun_go'));
   assert.ok(String(outingEv.e.text).includes('出门逛街记得带点好玩见闻回来'));

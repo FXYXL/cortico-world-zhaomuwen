@@ -4,6 +4,7 @@
  * 支持输出自包含奶油手账风 HTML（浏览器直赏 / 打印 PDF）与清爽 Markdown 归档。
  */
 import type { JournalEntry } from '../store.ts';
+import type { OutingTrip } from '../outing/types.ts';
 import type { StudioGalleryRecord } from '../studio/imggen-types.ts';
 import { readGalleryImageDataUrl } from '../studio/imggen-store.ts';
 import { localParts } from '../time.ts';
@@ -22,6 +23,7 @@ export interface MonthBookExportInput {
   journal: JournalEntry[];
   milestones: MilestoneCard[];
   gallery: StudioGalleryRecord[];
+  outings?: OutingTrip[];
   /** HTML 格式是否内嵌图片 Data URL（默认 true）。 */
   includeImages?: boolean;
   /** 单册最多内嵌照片张数（0 或不传表示不限，导出本月全部常规照片）。 */
@@ -44,6 +46,9 @@ export interface MonthBookExportResult {
     milestoneCount: number;
     photoCount: number;
     embeddedImageCount: number;
+    outingCount?: number;
+    outingPlaces?: string[];
+    outingCompanionCount?: number;
   };
 }
 
@@ -179,6 +184,13 @@ export function buildMonthMemoryBook(input: MonthBookExportInput): MonthBookExpo
 
   // 3. 筛选当月纪念卡片
   const monthMilestones = pickMonthMilestones(input.milestones ?? [], month, mm);
+  const outings = (input.outings ?? []).filter((t) => t.date.startsWith(`${month}-`))
+    .sort((a, b) => a.startedAt - b.startedAt);
+  const outingPlaces = [...new Set(outings.map((t) => t.placeName))];
+  const outingCompanionCount = outings.filter((t) => t.companion.trim()).length;
+  const outingSummary = outings.length
+    ? `漫游 ${outings.length} 次 · 同游 ${outingCompanionCount} 次 · 去过${outingPlaces.join('、')}`
+    : '';
 
   // 4. 聚合有内容的日期列表
   const dayMap = new Map<string, {
@@ -186,6 +198,7 @@ export function buildMonthMemoryBook(input: MonthBookExportInput): MonthBookExpo
     weatherText: string;
     journals: Array<{ hm: string; kind: string; text: string }>;
     photos: StudioGalleryRecord[];
+    outings: string[];
   }>();
 
   const ensureDay = (date: string) => {
@@ -199,7 +212,7 @@ export function buildMonthMemoryBook(input: MonthBookExportInput): MonthBookExpo
       } else if (typeof w?.latestTemp === 'number') {
         wBits.push(`${Math.round(w.latestTemp)}℃`);
       }
-      d = { date, weatherText: wBits.join(' '), journals: [], photos: [] };
+      d = { date, weatherText: wBits.join(' '), journals: [], photos: [], outings: [] };
       dayMap.set(date, d);
     }
     return d;
@@ -210,6 +223,10 @@ export function buildMonthMemoryBook(input: MonthBookExportInput): MonthBookExpo
   }
   for (const p of monthPhotos) {
     ensureDay(p.date).photos.push(p);
+  }
+  for (const trip of outings) {
+    const who = trip.companion ? `和${trip.companion}一起` : '独自';
+    ensureDay(trip.date).outings.push(`${who}漫游「${trip.placeName}」 · ${trip.note || trip.postcard}`);
   }
 
   const days = [...dayMap.values()].sort((a, b) => a.date.localeCompare(b.date));
@@ -252,6 +269,7 @@ export function buildMonthMemoryBook(input: MonthBookExportInput): MonthBookExpo
     journalCount: monthJournals.length,
     milestoneCount: monthMilestones.length,
     photoCount: monthPhotos.length,
+    ...(outings.length ? { outingCount: outings.length, outingPlaces, outingCompanionCount } : {}),
     embeddedImageCount,
   };
 
@@ -262,6 +280,7 @@ export function buildMonthMemoryBook(input: MonthBookExportInput): MonthBookExpo
     mdLines.push(`> ${petLabel} × ${userLabel} · 留下足迹 **${stats.activeDays}** 天 · 生活手记 **${stats.journalCount}** 篇 · 纪念卡片 **${stats.milestoneCount}** 张 · 相册照片 **${stats.photoCount}** 张`);
     mdLines.push('');
 
+    if (outingSummary) mdLines.push(`> ${outingSummary}`, '');
     if (monthMilestones.length > 0) {
       mdLines.push('## 一、本月纪念卡片');
       mdLines.push('');
@@ -301,6 +320,7 @@ export function buildMonthMemoryBook(input: MonthBookExportInput): MonthBookExpo
           mdLines.push(j.text);
           mdLines.push('');
         }
+        for (const text of day.outings) mdLines.push(`- ${text.replace(/\r?\n/g, ' ')}`, '');
         if (day.photos.length > 0) {
           mdLines.push(`**当日相册（${day.photos.length} 张）**`);
           mdLines.push('');
@@ -383,6 +403,11 @@ export function buildMonthMemoryBook(input: MonthBookExportInput): MonthBookExpo
             <div class="journal-text">${escapeHtml(j.text).replace(/\r?\n/g, '<br/>')}</div>
           </div>
         `).join('')}
+        ${day.outings.map((text) => `
+          <div class="journal-block">
+            <div class="journal-meta">漫游手账</div>
+            <div class="journal-text">${escapeHtml(text)}</div>
+          </div>`).join('')}
         ${day.photos.length > 0 ? `
           <div class="photo-grid">
             ${day.photos.map((p) => {
@@ -762,6 +787,7 @@ export function buildMonthMemoryBook(input: MonthBookExportInput): MonthBookExpo
         <span class="stat-pill">生活手记 <strong>${stats.journalCount}</strong> 篇</span>
         <span class="stat-pill">纪念卡片 <strong>${stats.milestoneCount}</strong> 张</span>
         <span class="stat-pill">相册照片 <strong>${stats.photoCount}</strong> 张</span>
+        ${outingSummary ? `<span class="stat-pill">${escapeHtml(outingSummary)}</span>` : ''}
       </div>
     </header>
     ${milestoneHtml}

@@ -27,6 +27,7 @@ import type {
   LifeCapabilitiesConfig,
   LifeOverviewPayload,
   LifePlanItem,
+  LifeSegmentSpeakMode,
   PlanCategoryDef,
   PlanItemCategory,
   ReminderStylePreset,
@@ -153,6 +154,7 @@ export function ScheduleView({ ctx, initialSubTab, refreshDashboard, petDisplayN
   const [freeSlotsInput, setFreeSlotsInput] = useState<string>('10:30,15:30,20:30');
   const [busyCallInput, setBusyCallInput] = useState<boolean>(false);
   const [segmentNotifyModeInput, setSegmentNotifyModeInput] = useState<'flush' | 'debounce' | 'off'>('flush');
+  const [segmentSpeakModeInput, setSegmentSpeakModeInput] = useState<LifeSegmentSpeakMode>(cachedLife?.rhythmConfig.lifeSegmentSpeakMode ?? 'natural');
 
   const load = useCallback(async () => {
     if (!getViewCache<LifeOverviewPayload>('life_overview')) setLoading(true);
@@ -166,6 +168,7 @@ export function ScheduleView({ ctx, initialSubTab, refreshDashboard, petDisplayN
       setFreeSlotsInput(res.rhythmConfig.lifeFreeSlots || '');
       setBusyCallInput(res.rhythmConfig.lifeFreeBusyCall === true);
       setSegmentNotifyModeInput(res.rhythmConfig.lifeSegmentNotifyMode || 'flush');
+      setSegmentSpeakModeInput(res.rhythmConfig.lifeSegmentSpeakMode ?? 'natural');
     } catch (err) {
       if (!ctx.signal.aborted) setError(toErrorMessage(err));
     } finally {
@@ -492,6 +495,7 @@ export function ScheduleView({ ctx, initialSubTab, refreshDashboard, petDisplayN
               lifeFreeSlots: freeSlotsInput,
               lifeFreeBusyCall: busyCallInput,
               lifeSegmentNotifyMode: segmentNotifyModeInput,
+              lifeSegmentSpeakMode: segmentSpeakModeInput,
             },
       ]);
       setNotice(preset ? `已切换为「${data?.presets[preset].label}」节奏预设。` : '节奏与自由时间设置已保存。');
@@ -1386,6 +1390,19 @@ export function ScheduleView({ ctx, initialSubTab, refreshDashboard, petDisplayN
                 <option value="off">关闭单独时段提醒（off · 只走陪伴上下文）</option>
               </select>
             </div>
+            <label>
+              <span style={{ display: 'block', fontSize: 12.5, marginBottom: 5 }}>时段切换开口风格</span>
+              <select
+                className="cw-input"
+                style={{ maxWidth: 420 }}
+                value={segmentSpeakModeInput}
+                onChange={(e) => setSegmentSpeakModeInput(e.target.value as LifeSegmentSpeakMode)}
+              >
+                <option value="natural">自然随心（默认，想分享就聊一两句）</option>
+                <option value="chatty">主动冒泡（顺口聊聊安排、心情或小画面）</option>
+                <option value="quiet">静默后台（按需同步，有分享的由头再开口）</option>
+              </select>
+            </label>
             <label style={{ display: 'inline-flex', alignItems: 'center', gap: 8, fontSize: 13, cursor: 'pointer' }}>
               <input
                 type="checkbox"

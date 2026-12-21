@@ -81,6 +81,8 @@ export function NowView({
   const name = petDisplayName || normalizeDisplayName(d.name);
   const lifeNow = d.lifeNow ?? null;
   const curSeg = lifeNow?.currentSegment ?? null;
+  const planned = curSeg?.outfit?.trim();
+  const outfit = (d.builtins?.wardrobe && d.wardrobeNow?.currentOutfit?.trim()) || planned;
   const nextSeg = lifeNow?.nextSegment ?? null;
   const nextAgenda = (d.agenda || []).find((item) => item.time > d.now.time);
   const recentMind = collapseMindEvents(d.mind || []).slice(-6).reverse();
@@ -140,7 +142,7 @@ export function NowView({
         </div>
 
         <div className="cw-hero-row">
-          <div style={{ minWidth: 220, flex: 1 }}>
+          <div style={{ minWidth: 'min(100%, 220px)', flex: 1 }}>
             <div style={{ fontSize: 20, fontWeight: 600, letterSpacing: '0.02em', marginBottom: 4 }}>
               {name} · {curSeg ? curSeg.activity : d.now.sleeping ? '正在睡觉' : `正在${d.now.activity || '发呆'}`}
             </div>
@@ -150,14 +152,14 @@ export function NowView({
               {' · '}
               {d.now.date} {d.now.weekday} {d.now.time}
             </div>
-            {curSeg && (curSeg.outfit || curSeg.scene || curSeg.detail) && (
+            {(outfit || curSeg?.scene || curSeg?.detail) && (
               <div className="cw-callout" style={{ marginTop: 10, padding: '8px 11px' }}>
-                <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', marginBottom: curSeg.detail ? 4 : 0 }}>
-                  <span className="cw-pill">{curSeg.start}–{curSeg.end}</span>
-                  {curSeg.outfit && <span className="cw-pill tone-accent">穿着：{curSeg.outfit}</span>}
-                  {curSeg.scene && <span className="cw-pill">场景：{curSeg.scene}</span>}
+                <div className="cw-chips cw-now-attire" style={{ marginBottom: curSeg?.detail ? 4 : 0 }}>
+                  {curSeg && <span className="cw-pill">{curSeg.start}–{curSeg.end}</span>}
+                  {outfit && <span className="cw-pill tone-accent" title={planned && planned !== outfit ? '原计划穿着 · ' + planned : undefined}>穿着 · {outfit}</span>}
+                  {curSeg?.scene && <span className="cw-pill">场景 · {curSeg.scene}</span>}
                 </div>
-                {curSeg.detail && <div style={{ fontSize: 12.5, color: 'var(--cw-ink-2)' }}>{curSeg.detail}</div>}
+                {curSeg?.detail && <div style={{ fontSize: 12.5, color: 'var(--cw-ink-2)' }}>{curSeg.detail}</div>}
               </div>
             )}
             <div style={{ fontSize: 13, color: 'var(--cw-ink-3)', marginTop: 8 }}>

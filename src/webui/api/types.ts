@@ -2,9 +2,71 @@
  * 朝暮温-夕拾温 WebUI 前后端共享类型与宿主上下文契约。
  */
 
+import type { AssetBundleModule as BundleModule } from '../../backup-types.ts';
+import type { LifeSegmentSpeakMode } from '../../config.ts';
+import type { CalendarOutingItem } from '../../life/types.ts';
+import type {
+  OutingActionResult, OutingInteraction, OutingKeepsakeSpec, OutingNearbyMapInput, OutingNearbyMapResult,
+  OutingNearbySearchInput, OutingNearbySearchResult, OutingPoiPhotosResult, OutingOverviewPayload,
+} from '../../outing/types.ts';
+
 export type {
-  AssetBundleModule, AssetBundleMode, AssetBundlePayload, AssetBundleImportResult, BackupSnapshotInfo,
-} from '../../backup-types';
+  AssetBundleMode, AssetBundlePayload, AssetBundleImportResult, BackupSnapshotInfo,
+} from '../../backup-types.ts';
+export type { BundleModule, CalendarOutingItem, LifeSegmentSpeakMode };
+export type * from '../../outing/types.ts';
+export interface OutingNearbySecretStatus {
+  configured: boolean;
+  masked: string;
+}
+export type OutingKeepsakeItem = OutingOverviewPayload['keepsakes'][number];
+export interface OutingRemindDressInput {
+  placeId?: string;
+  placeName?: string;
+  companion?: string;
+}
+export type OutingRemindDressResult = { ok: true; delivered: boolean; message: string };
+export interface OutingNearbyPhotoInput {
+  url: string;
+}
+export type OutingNearbyPhotoResult = { ok: true; dataUrl: string } | { ok: false; message: string };
+export interface OutingNearbySaveRefInput extends OutingNearbyPhotoInput {
+  title: string;
+  note?: string;
+}
+export type OutingNearbySaveRefResult = { ok: true; item: StudioRefItem; message: string } | { ok: false; message: string };
+export type OutingInteractInput = Partial<Pick<OutingInteraction, 'text' | 'action' | 'galleryId'>> & { kind?: Exclude<OutingInteraction['kind'], 'photo'> };
+export type OutingKeepsakeCollectInput = Pick<OutingKeepsakeSpec, 'name'> & Partial<OutingKeepsakeSpec> & { notify?: boolean };
+export type OutingPhotoBindingInput = ({ tripId: string } | { sessionId: string }) & (
+  | { clearCover: true }
+  | { setCover: true; galleryId: string }
+  | { unbind: true; photoId: string }
+  | { unbind: true; galleryId: string }
+  | { galleryId: string; photoId?: string }
+  | { galleryIds: string[] }
+);
+export interface OutingHomeInput {
+  keepsake?: string;
+  category?: string;
+  emoji?: string;
+  note?: string;
+  mood?: string;
+  postcard?: string;
+  placeInRoom?: boolean;
+  starred?: boolean;
+  notify?: boolean;
+}
+export interface OutingGoInput extends OutingHomeInput {
+  place?: string;
+  placeId?: string;
+  companion?: string;
+  wearOutfit?: string;
+  steps?: number;
+  autoHome?: boolean;
+}
+
+/** 现有迁移页的六个可选项，完整资产包使用 BundleModule。 */
+export type AssetBundleModule = Exclude<BundleModule, 'outing_places'>;
 
 export interface Disposable {
   dispose(): void;
@@ -33,6 +95,18 @@ export interface WebUiPanelContext {
   readonly language?: string;
   readonly root: HTMLElement;
   readonly signal: AbortSignal;
+  invoke(method: 'outing_overview'): Promise<OutingOverviewPayload>;
+  invoke(method: 'outing_remind_dress', args?: [OutingRemindDressInput]): Promise<OutingRemindDressResult>;
+  invoke(method: 'outing_go', args: [OutingGoInput]): Promise<OutingActionResult>;
+  invoke(method: 'outing_home', args?: [OutingHomeInput]): Promise<OutingActionResult>;
+  invoke(method: 'outing_trip_bind_photo', args: [OutingPhotoBindingInput]): Promise<{ ok: true }>;
+  invoke(method: 'outing_interact', args: [OutingInteractInput]): Promise<OutingActionResult>;
+  invoke(method: 'outing_keepsake_collect', args: [OutingKeepsakeCollectInput]): Promise<OutingActionResult>;
+  invoke(method: 'outing_nearby_search', args?: [OutingNearbySearchInput]): Promise<OutingNearbySearchResult>;
+  invoke(method: 'outing_nearby_map', args: [OutingNearbyMapInput]): Promise<OutingNearbyMapResult>;
+  invoke(method: 'outing_nearby_poi_photos', args: [{ providerId: string }]): Promise<OutingPoiPhotosResult>;
+  invoke(method: 'outing_nearby_photo', args: [OutingNearbyPhotoInput]): Promise<OutingNearbyPhotoResult>;
+  invoke(method: 'outing_nearby_save_ref', args: [OutingNearbySaveRefInput]): Promise<OutingNearbySaveRefResult>;
   invoke<T = unknown>(method: string, args?: unknown[]): Promise<T>;
   pickPath?(options: PathPickerOptions): Promise<string | null>;
   own<T extends Disposable>(d: T): T;
@@ -368,6 +442,8 @@ export interface DashboardData {
   upcomingMilestones?: UpcomingMilestone[];
   journalConfig?: JournalConfigPayload;
   builtins?: {
+    outing?: boolean;
+    outingNearby?: boolean;
     wardrobe?: boolean;
     imggen?: boolean;
     room?: boolean;
@@ -491,6 +567,7 @@ export interface DayPlan {
 }
 
 export interface ActualActivityRecord {
+  sourceRef?: string;
   id: string;
   at: number;
   hm: string;
@@ -571,6 +648,8 @@ export interface LifeOverviewPayload {
   tomorrowWeights: DynamicWeightEntry[];
   capabilities: LifeCapabilitiesConfig;
   builtinFlags?: {
+    outing?: boolean;
+    outingNearby?: boolean;
     wardrobe?: boolean;
     imggen?: boolean;
     room?: boolean;
@@ -582,6 +661,7 @@ export interface LifeOverviewPayload {
     lifeFreeSlots: string;
     lifeFreeBusyCall: boolean;
     lifeSegmentNotifyMode: 'flush' | 'debounce' | 'off';
+    lifeSegmentSpeakMode: LifeSegmentSpeakMode;
   };
   presets: Record<ReminderStylePreset, { label: string; description: string; freeSlots: string; planTime: string; busyCall: boolean }>;
 }
@@ -694,6 +774,9 @@ export interface JournalConfigPayload {
 }
 
 export interface CalendarDaySummary {
+  outingCount?: number;
+  outingPlaces?: string[];
+  outingCompanions?: string[];
   date: string;
   dayTypeName: string;
   dayTypeId: string;
@@ -762,6 +845,7 @@ export interface CalendarDayDetailPayload {
   weather: DayWeatherRecord | null;
   milestones: MilestoneCard[];
   gallery?: CalendarGalleryItem[];
+  outings?: CalendarOutingItem[];
 }
 
 export type StudioLibraryCategory = 'outfits' | 'characters' | 'scenes' | 'props';
@@ -858,6 +942,7 @@ export interface StudioComfyWorkflowSummary {
   hasPositive: boolean;
   hasNegative: boolean;
   hasImageInput: boolean;
+  imageSlotCount: number;
   placeholders: string[];
 }
 
@@ -1107,6 +1192,9 @@ export interface MonthBookExportResult {
     milestoneCount: number;
     photoCount: number;
     embeddedImageCount: number;
+    outingCount?: number;
+    outingPlaces?: string[];
+    outingCompanionCount?: number;
   };
 }
 
@@ -1234,6 +1322,7 @@ export interface RoomSpotConfig {
 }
 
 export type RoomAction =
+  | { type: 'souvenir'; keepsakeId: string }
   | { type: 'navigate'; target: string; subTab?: string }
   | { type: 'open_lightbox'; galleryId?: string }
   | { type: 'room_note' }
@@ -1312,6 +1401,7 @@ export interface RoomState {
     manualPose?: StudioChibiPose;
     manualStatus?: string;
     manualSetAt?: number;
+    outing?: { sessionId: string; status: string; at: number };
   };
   frameGalleryId?: string;
   frameMode?: RoomFrameMode;
@@ -1387,6 +1477,7 @@ export interface RoomSnapshot {
     openPromisesCount: number;
     unreadOwnerNotesCount: number;
     customAssetDataUrls: Record<string, string>;
+    souvenirIcons?: Record<string, string>;
   };
   availableCharacters: Array<{
     id: string;
