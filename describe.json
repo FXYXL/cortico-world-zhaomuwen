@@ -812,7 +812,7 @@
     },
     {
       "name": "companion_milestone",
-      "description": "纪念日与纪念卡片：list/create/append（推荐续写，保留原寄语）/update（overwrite=true 才改首条）。",
+      "description": "纪念日与纪念卡片：list/create/append（推荐续写，保留原寄语）/update（overwrite=true 才改首条）。寄语留给两人共看，请用第一人称直接写给「你」。",
       "parameters": {
         "type": "object",
         "additionalProperties": false,
@@ -1223,7 +1223,7 @@
     },
     {
       "name": "companion_outing",
-      "description": "城中漫游。places 按心愿、天气和营业推荐8处，all 看全部，place 看图鉴。go 默认只抵达，等聊天或轻唤再 wander 逛角落、拾物、记旅拍。明确要求时才用 steps 连逛或 autoHome。home 收好手账，finishMode=continue 询问续逛。journal 看最近手账或按 id 读详情。wish 管想去清单。save_place 按名收录或更新自建地点。nearby 用 query 查附近实景，按名 go 自动收录，save 可收录本次列表。",
+      "description": "漫游 places 推荐8处，at 按 HH:MM 查营业与光影，purpose=market 查买菜地点，all 看全部，place 点查。go 默认只抵达，等聊天或轻唤再 wander 逛角落、拾物、记旅拍。明确要求时才用 steps 连逛或 autoHome。home 收好手账，finishMode=continue 询问续逛。journal 看最近手账或按 id 读详情。wish 管想去清单。save_place 按名收录或更新自建地点。nearby 用 query 查附近实景，按名 go 自动收录，save 可收录本次列表。",
       "parameters": {
         "type": "object",
         "additionalProperties": false,
@@ -1242,12 +1242,10 @@
             ]
           },
           "query": {
-            "type": "string",
-            "description": "类型或关键词"
+            "type": "string"
           },
           "area": {
-            "type": "string",
-            "description": "临时城市或商圈"
+            "type": "string"
           },
           "save": {
             "type": "boolean"
@@ -1258,6 +1256,16 @@
           },
           "all": {
             "type": "boolean"
+          },
+          "purpose": {
+            "type": "string",
+            "enum": [
+              "outing",
+              "market"
+            ]
+          },
+          "at": {
+            "type": "string"
           },
           "customThemeLabel": {
             "type": "string"
@@ -1273,8 +1281,7 @@
             ]
           },
           "companion": {
-            "type": "string",
-            "description": "同行者"
+            "type": "string"
           },
           "steps": {
             "type": "integer",
@@ -1310,8 +1317,7 @@
             "description": "图鉴拾物正名或现场小物"
           },
           "category": {
-            "type": "string",
-            "description": "拾物自由分类"
+            "type": "string"
           },
           "emoji": {
             "type": "string"
@@ -1353,8 +1359,7 @@
             "type": "string"
           },
           "desc": {
-            "type": "string",
-            "description": "自建地点空间陈设"
+            "type": "string"
           },
           "aliases": {
             "type": "array",
@@ -1372,8 +1377,7 @@
             "type": "array",
             "items": {
               "type": "string"
-            },
-            "description": "现场小瞬间"
+            }
           },
           "photoAngles": {
             "type": "array",
@@ -1409,6 +1413,212 @@
         "write"
       ],
       "summary": "探索城中风物，记录漫游手账、旅拍、拾物与想去清单。"
+    },
+    {
+      "name": "companion_dining",
+      "description": "朝暮小灶。menu摇签，forWho口味，category=secret已解锁，inFridge可做。taste试味。fridge查库存或搜食材。shop补料或买ingredients，category=veg/meat/dairy/staple/fruit/flavor建档。cook/eat开1–6道或加1–3道，together共餐。cook自配用dish命名，guided从prep起。eat外卖/堂食/剩菜。feed投喂或forOwner留饭。finish收桌打分写明信片。profile按target记偏好，dish收藏，dislike=unlike取消。save_dish存私房菜，like风味，tags标签，starred收藏。",
+      "parameters": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "action": {
+            "type": "string",
+            "enum": [
+              "menu",
+              "taste",
+              "fridge",
+              "shop",
+              "cook",
+              "eat",
+              "feed",
+              "finish",
+              "profile",
+              "save_dish"
+            ]
+          },
+          "forWho": {
+            "type": "string",
+            "enum": [
+              "both",
+              "owner",
+              "companion"
+            ]
+          },
+          "query": {
+            "type": "string"
+          },
+          "category": {
+            "type": "string"
+          },
+          "cuisine": {
+            "type": "string"
+          },
+          "mealSlot": {
+            "type": "string"
+          },
+          "inFridge": {
+            "type": "boolean"
+          },
+          "random": {
+            "type": "boolean"
+          },
+          "mode": {
+            "type": "string",
+            "enum": [
+              "cook",
+              "delivery",
+              "dine_out",
+              "leftover"
+            ]
+          },
+          "dish": {
+            "type": "string"
+          },
+          "dishes": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "ingredients": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "note": {
+            "type": "string"
+          },
+          "companion": {
+            "type": "string"
+          },
+          "together": {
+            "type": "boolean"
+          },
+          "forOwner": {
+            "type": "boolean"
+          },
+          "temp": {
+            "type": "string",
+            "enum": [
+              "热",
+              "温",
+              "凉",
+              "冰"
+            ]
+          },
+          "plating": {
+            "type": "string"
+          },
+          "aroma": {
+            "type": "string"
+          },
+          "texture": {
+            "type": "string"
+          },
+          "aftertaste": {
+            "type": "string"
+          },
+          "tags": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "steps": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "eatingMoments": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 3
+          },
+          "tasteScores": {
+            "type": "object",
+            "required": [
+              "salty",
+              "umami",
+              "sweet",
+              "sour",
+              "spicy",
+              "numbing",
+              "rich",
+              "fresh",
+              "crispy",
+              "warm"
+            ],
+            "maxProperties": 10,
+            "additionalProperties": {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 5
+            }
+          },
+          "dislike": {
+            "type": "string"
+          },
+          "like": {
+            "type": "string"
+          },
+          "wish": {
+            "type": "string"
+          },
+          "rating": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 5
+          },
+          "cookRole": {
+            "type": "string",
+            "enum": [
+              "owner_chef",
+              "companion_chef",
+              "together"
+            ]
+          },
+          "step": {
+            "type": "string",
+            "enum": [
+              "prep",
+              "heat",
+              "season",
+              "plate"
+            ]
+          },
+          "placeName": {
+            "type": "string"
+          },
+          "marketName": {
+            "type": "string"
+          },
+          "target": {
+            "type": "string",
+            "enum": [
+              "owner",
+              "companion"
+            ]
+          },
+          "postcard": {
+            "type": "string"
+          },
+          "starred": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "action"
+        ]
+      },
+      "tags": [
+        "read",
+        "write"
+      ],
+      "summary": "朝暮小灶选菜、采购、下厨、共餐与留饭。"
     },
     {
       "name": "companion_room",
@@ -1546,6 +1756,46 @@
       "description": {
         "zh": "纪念卡片共写邀请：打包目标日期的记忆、实录、手记与主人寄语，请角色写下或补充纪念卡片寄语。",
         "en": "Invitation asking the character to create or append a note to a shared milestone card."
+      },
+      "trigger": "flush"
+    },
+    {
+      "type": "companion.dining.shop",
+      "description": {
+        "zh": "主人选择分享本次菜场采购。",
+        "en": "The owner shared a grocery trip."
+      },
+      "trigger": "flush"
+    },
+    {
+      "type": "companion.dining.meal",
+      "description": {
+        "zh": "一餐开始或收桌归档。",
+        "en": "A meal started or was archived."
+      },
+      "trigger": "flush"
+    },
+    {
+      "type": "companion.dining.interact",
+      "description": {
+        "zh": "餐桌投喂或分享。",
+        "en": "A bite or a moment shared at the table."
+      },
+      "trigger": "flush"
+    },
+    {
+      "type": "companion.dining.pulse",
+      "description": {
+        "zh": "下厨、用餐时的自动或手动轻唤，以及收桌提醒。",
+        "en": "An automatic or manual cue to cook, enjoy a meal or clear the table."
+      },
+      "trigger": "debounce"
+    },
+    {
+      "type": "companion.dining.leftover",
+      "description": {
+        "zh": "伴侣为主人留了一份饭。",
+        "en": "The companion saved a portion for the owner."
       },
       "trigger": "flush"
     },

@@ -6,6 +6,7 @@ import { join } from 'node:path';
 
 import { create, defaults } from '../src/index.ts';
 import { appendJournal } from '../src/store.ts';
+import { TOOL_SPECS } from '../src/tools.ts';
 import { buildContextText } from '../src/context.ts';
 import { getChineseCalendarDay } from '../src/life/chinese-calendar.ts';
 import { getStatutoryYearDays } from '../src/life/statutory-holidays.ts';
@@ -174,7 +175,7 @@ test('能力槽位规划前工具引导与动作库冷却生效', () => {
   });
 
   const diningSlot = caps.slots.find((s) => s.slot === 'dining');
-  assert.equal(diningSlot?.provider, 'off');
+  assert.equal(diningSlot?.provider, 'builtin');
 
   const nowMs = Date.now();
   const picked = selectSuggestedActions(caps.actions, {
@@ -447,6 +448,8 @@ test('生活引擎推送事件参数顺序、手记可调字数、定时提醒�
   const inviteRes = await w.invokeMemoryPanel('life', 'milestones_invite', [{ cardId: card.id }]);
   assert.equal(inviteRes.delivered, true);
   assert.equal(pushedEvents[2].e.type, 'companion.life.milestone');
+  assert.match(pushedEvents[2].e.text, /一起翻看.*第一人称.*「你」/);
+  assert.match(TOOL_SPECS.find(tool => tool.name === 'companion_milestone')!.description, /第一人称.*「你」/);
   assert.equal(pushedEvents[2].opts.trigger, 'flush');
 
   const toolReply = await w.dispatch('companion_milestone', {
@@ -1090,4 +1093,5 @@ test('纪念卡片时光留言册：双人续写默认追加不覆盖，支持�
   assert.ok(inviteText.includes('这片海我留着。'));
   assert.ok(inviteText.includes('action="append"'));
   assert.ok(inviteText.includes('绝不覆盖'));
+  assert.match(inviteText, /第一人称.*「你」/);
 });

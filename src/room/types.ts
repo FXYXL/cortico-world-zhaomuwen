@@ -146,6 +146,7 @@ export interface RoomState {
     manualPose?: StudioChibiPose;
     manualStatus?: string;
     manualSetAt?: number;
+    dining?: { sessionId: string; at: number; status: string };
     outing?: { sessionId: string; status: string; at: number };
   };
   /** 主房间墙上相框绑定的相册照片 ID（留空时自动按 frameMode 展示）。 */

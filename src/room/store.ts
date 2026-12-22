@@ -735,6 +735,9 @@ export function normalizeRoomState(raw: unknown): RoomState {
   const rawManualSpot = cleanStr(ch.manualSpot, 32).toLowerCase();
   const rawManualPose = cleanStr(ch.manualPose, 32).toLowerCase();
   const hasValidManualSpot = Boolean(rawManualSpot && validSpotIds.has(rawManualSpot));
+  const dining = ch.dining as RoomState['character']['dining'];
+  const diningActive = dining && cleanStr(dining.sessionId, 64) && rawManualPose === 'eating'
+    && dining.at === ch.manualSetAt && Number.isFinite(dining.at) && cleanStr(dining.status, 80) === ch.manualStatus;
   const outing = ch.outing as RoomState['character']['outing'];
   // 用户重新落位或改写纸条后，原行程不再拥有该状态。
   const outingActive = outing && cleanStr(outing.sessionId, 64) && rawManualSpot === 'away'
@@ -755,6 +758,7 @@ export function normalizeRoomState(raw: unknown): RoomState {
       presetId: VALID_PRESETS.has(ch.presetId as RoomPresetCharacter) ? (ch.presetId as RoomPresetCharacter) : 'cat',
       ...(hasValidManualSpot && resolvedManualRoomId !== MAIN_ROOM_ID ? { manualRoomId: resolvedManualRoomId } : {}),
       ...(hasValidManualSpot ? { manualSpot: rawManualSpot } : {}),
+      ...(diningActive ? { dining: { sessionId: dining.sessionId, at: dining.at, status: dining.status } } : {}),
       ...(outingActive ? { outing: { sessionId: outing.sessionId, status: outing.status, at: outing.at } } : {}),
       ...(rawManualPose && isValidChibiPose(rawManualPose) ? { manualPose: rawManualPose } : {}),
       ...(cleanStr(ch.manualStatus, 80) ? { manualStatus: cleanStr(ch.manualStatus, 80) } : {}),

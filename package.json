@@ -1,8 +1,8 @@
 {
   "name": "cortico-world-zhaomuwen",
-  "version": "0.4.1",
+  "version": "0.5.0",
   "type": "module",
-  "description": "朝暮温-夕拾温：Coopanion 综合陪伴工作台——长期记忆与健康体检、动态日型与 24h 日程/时光月历/纪念墙/三轨待办、原创内置漫游与高德实景同游、2D 温馨小房间、衣柜素材库、云端与本地 ComfyUI 生图工坊。",
+  "description": "朝暮温-夕拾温：Coopanion 综合陪伴工作台——长期记忆与健康体检、动态日型与 24h 日程/时光月历/纪念墙/三轨待办、原创内置漫游与高德实景同游、原创内置朝暮小灶（511+食谱/10维双人口味雷达/冰箱菜场/双人共餐与隐藏彩蛋）、2D 温馨小房间、衣柜素材库、云端与本地 ComfyUI 生图工坊。",
   "keywords": [
     "cortico-world",
     "cortico",
@@ -12,6 +12,7 @@
     "schedule",
     "calendar",
     "outing",
+    "dining",
     "wardrobe",
     "comfyui",
     "image-generation",
@@ -34,7 +35,7 @@
       "assets/screenshots/01-now-light.jpg",
       "assets/screenshots/02-room-light.jpg",
       "assets/screenshots/03-outing-city-light.jpg",
-      "assets/screenshots/04-outing-journal-light.jpg",
+      "assets/screenshots/04-dining-light.jpg",
       "assets/screenshots/05-schedule-light.png",
       "assets/screenshots/06-calendar-light.jpg",
       "assets/screenshots/07-memory-light.png",
@@ -46,11 +47,11 @@
     "locales": {
       "zh": {
         "displayName": "朝暮温-夕拾温",
-        "description": "把零散工具收进同一座温暖的陪伴小屋，所有核心模块均可按需开关，关闭即零上下文开销：\n\n- **长期记忆与自我认知**：结构化记忆库、此刻上下文实时体检、夜间整理与周反思、记忆脉络与健康体检、用户模型手动纠偏。\n- **动态日程与时光档案**：记忆驱动的动态日型与 24h 分段日程、真实实录、全景时光月历、月度回忆册、双向纪念墙与三轨待办。\n- **城中漫游与实景同游（v0.4.0 新）**：26 处原创城中风物 + 高德实景街区与交互底图探索、双人实时同游互动与动作篮、途中旅拍自动入互动与手账、特色拾物与想去清单；漫游期间自动护住日程与穿搭，回家再温柔补推旧安排。\n- **2.5D 温馨小房间**：实时昼夜天气窗景、多房间自由布置、Q 版姿态×穿搭贴纸、墙上收藏相框、离房纸条与漫游拾物摆件。\n- **衣柜素材库与生图工坊**：云端多协议 API 与本地 ComfyUI（Illustrious / Anima / Krea 2 / MOSS / Qwen-Image 2.1 / 自定义多图工作流），支持参考图库、星标收藏、同参复画与跨实例资产迁移。\n\n支持浅色手账与深色夜读双主题，无侵入联动。"
+        "description": "把零散工具收进同一座温暖的陪伴小屋，所有核心模块均可按需开关，关闭即零上下文开销：\n\n- **长期记忆与自我认知**：结构化记忆库、此刻上下文实时体检、夜间整理与周反思、记忆脉络与健康体检、用户模型手动纠偏。\n- **动态日程与时光档案**：记忆驱动的动态日型与 24h 分段日程、真实实录、全景时光月历、月度回忆册、双向纪念墙与三轨待办。\n- **城中漫游与实景同游（v0.4.0 新）**：26 处原创城中风物 + 高德实景街区与交互底图探索、双人实时同游互动与动作篮、途中旅拍自动入互动与手账、特色拾物与想去清单；漫游期间自动护住日程与穿搭，回家再温柔补推旧安排。\n- **原创内置朝暮小灶**：从 511+ 食谱里按 10 维双人口味雷达挑菜，逛菜场、备满冰箱，一起下厨共餐，收藏私房菜与食记，解锁隐藏彩蛋。\n- **2.5D 温馨小房间**：实时昼夜天气窗景、多房间自由布置、Q 版姿态×穿搭贴纸、墙上收藏相框、离房纸条与漫游拾物摆件。\n- **衣柜素材库与生图工坊**：云端多协议 API 与本地 ComfyUI（Illustrious / Anima / Krea 2 / MOSS / Qwen-Image 2.1 / 自定义多图工作流），支持参考图库、星标收藏、同参复画与跨实例资产迁移。\n\n支持浅色手账与深色夜读双主题，无侵入联动。"
       },
       "en": {
         "displayName": "Zhaomuwen Companion Workbench",
-        "description": "An all-in-one warm companion workbench for Coopanion — every major module is opt-in with zero context overhead when disabled:\n\n- **Long-Term Memory & Reflection**: Structured memories, live context inspection, nightly consolidation & weekly reflection, timeline/graph views, health checks, and manual user-model curation.\n- **Dynamic Schedule & Calendar**: Memory-aware day types & 24h schedules, daily logs, panoramic calendar, monthly memory books, shared milestone wall, and three-track todos.\n- **City Outing & Real-World Stroll (New in v0.4.0)**: 26 curated city landmarks + optional Amap real-world nearby exploration & interactive street map, live co-outing chat & action basket, automatic travel-photo sync to chat & journals, keepsakes & wish list, plus schedule/outfit protection while away.\n- **2.5D Cozy Room**: Live weather & day-night window, multi-room customization, chibi pose×outfit stickers, pinned photo frames, away notes, and keepsake ornaments.\n- **Wardrobe & Image Studio**: Multi-protocol cloud APIs & local ComfyUI (Illustrious / Anima / Krea 2 / MOSS / Qwen-Image 2.1 / custom multi-ref workflows) with reference library, starred gallery, one-click reproduce, and cross-instance migration.\n\nIncludes light journal & dark reading themes."
+        "description": "An all-in-one warm companion workbench for Coopanion — every major module is opt-in with zero context overhead when disabled:\n\n- **Long-Term Memory & Reflection**: Structured memories, live context inspection, nightly consolidation & weekly reflection, timeline/graph views, health checks, and manual user-model curation.\n- **Dynamic Schedule & Calendar**: Memory-aware day types & 24h schedules, daily logs, panoramic calendar, monthly memory books, shared milestone wall, and three-track todos.\n- **City Outing & Real-World Stroll (New in v0.4.0)**: 26 curated city landmarks + optional Amap real-world nearby exploration & interactive street map, live co-outing chat & action basket, automatic travel-photo sync to chat & journals, keepsakes & wish list, plus schedule/outfit protection while away.\n- **Built-in Zhaomu Kitchen (朝暮小灶)**: Pick from 511+ recipes with a 10-axis taste radar for two. Shop at the market, stock the fridge, cook and dine together, save personal recipes and meal postcards, and discover hidden dishes.\n- **2.5D Cozy Room**: Live weather & day-night window, multi-room customization, chibi pose×outfit stickers, pinned photo frames, away notes, and keepsake ornaments.\n- **Wardrobe & Image Studio**: Multi-protocol cloud APIs & local ComfyUI (Illustrious / Anima / Krea 2 / MOSS / Qwen-Image 2.1 / custom multi-ref workflows) with reference library, starred gallery, one-click reproduce, and cross-instance migration.\n\nIncludes light journal & dark reading themes."
       }
     },
     "tags": [

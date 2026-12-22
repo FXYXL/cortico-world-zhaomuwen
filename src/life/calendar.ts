@@ -4,6 +4,7 @@
  * 纯本地农历/24节气/完整节日、法定「休/班」、天气归档/明日预报与纪念卡片。
  */
 import type { MemoryRecord } from '../memory-store.ts';
+import type { DiningMealRecord } from '../dining/types.ts';
 import type { OutingTrip } from '../outing/types.ts';
 import type { JournalEntry, Profile } from '../store.ts';
 import type { StudioGalleryRecord } from '../studio/imggen-types.ts';
@@ -97,6 +98,7 @@ export interface CalendarSourceInput {
   statutoryDays?: Record<string, StatutoryDayInfo>;
   milestones?: MilestoneCard[];
   gallery?: StudioGalleryRecord[];
+  meals?: DiningMealRecord[];
   outings?: OutingTrip[];
 }
 
@@ -155,6 +157,13 @@ export function buildCalendarMonth(month: string, src: CalendarSourceInput): Cal
     }
   }
 
+  const mealsByDay = new Map<string, DiningMealRecord[]>();
+  for (const meal of src.meals ?? []) {
+    if (!meal.date.startsWith(targetMonth)) continue;
+    const meals = mealsByDay.get(meal.date) ?? [];
+    meals.push(meal);
+    mealsByDay.set(meal.date, meals);
+  }
   const outingsByDay = new Map<string, OutingTrip[]>();
   for (const trip of src.outings ?? []) {
     if (!trip.date.startsWith(targetMonth)) continue;
@@ -169,6 +178,7 @@ export function buildCalendarMonth(month: string, src: CalendarSourceInput): Cal
     const plan = readDayPlan(src.dataDir, date);
     const actual = readDayActual(src.dataDir, date);
     const dayRecords = recordsByDay.get(date) ?? [];
+    const meals = mealsByDay.get(date);
     const trips = outingsByDay.get(date);
     const cn = getChineseCalendarDay(date);
     const stat = statutoryDays[date];
@@ -215,6 +225,10 @@ export function buildCalendarMonth(month: string, src: CalendarSourceInput): Cal
       milestoneCount: matchedMilestones.length,
       milestoneLabel,
       galleryCount: galleryByDay.get(date) || 0,
+      ...(meals ? {
+        diningCount: meals.length,
+        diningSummary: [...new Set(meals.flatMap(m => m.dishes.map(d => d.name)))].slice(0, 3),
+      } : {}),
       ...(trips ? {
         outingCount: trips.length,
         outingPlaces: [...new Set(trips.map((t) => t.placeName))],
@@ -256,6 +270,7 @@ export interface CalendarDayDetailPayload {
   weather: DayWeatherRecord | null;
   milestones: Array<MilestoneCard & { years?: number; occurrenceLabel: string }>;
   gallery: CalendarGalleryItem[];
+  meals?: DiningMealRecord[];
   outings?: CalendarOutingItem[];
 }
 
@@ -340,6 +355,7 @@ export function buildCalendarDayDetail(date: string, src: CalendarSourceInput): 
     weather,
     milestones,
     gallery,
+    ...(src.meals ? { meals: src.meals.filter(m => m.date === safeDate) } : {}),
     ...(outings?.length ? { outings } : {}),
   };
 }

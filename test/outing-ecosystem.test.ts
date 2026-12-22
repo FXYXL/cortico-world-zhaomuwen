@@ -1059,4 +1059,5 @@ test('请她亲笔写手账收尾或转场时不抢先结账，发通知引导�
   assert.equal(events.length, 1);
   assert.equal(events[0].type, 'companion.outing.home');
   assert.match(events[0].text, /准备转场.*「再去江边吹会儿风吗？」.*提议接着去「深海海洋馆」.*companion_outing\(action="home".*placeInRoom=true/);
+  assert.match(events[0].text, /一起翻看.*第一人称.*「你」/);
 });

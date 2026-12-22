@@ -43,6 +43,7 @@ export interface ModuleRuntimeProps {
 }
 
 export interface WorkspaceModule {
+  shortTitle?: string;
   /** 模块唯一 ID，用于路由与本地状态记忆。 */
   id: string;
   /** 侧边栏展示名称。 */

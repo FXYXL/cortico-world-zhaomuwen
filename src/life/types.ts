@@ -200,6 +200,7 @@ export interface CapabilitySlotConfig {
   builtin?: boolean;
   /** 未来当本插件内置对应能力时设为 true。 */
   builtinAvailable?: boolean;
+  builtinTool?: string;
   /** 触发时机多选：plan(规划前) / moment(时段切换) / free(自由轻唤) / env(常驻背景)。 */
   triggerStages: CapabilityTriggerStage[];
   /** 绑定的事件分类 ID 列表；为空表示任意非睡眠分类均可触发。 */
@@ -307,6 +308,8 @@ export interface UpcomingMilestone {
 export type CalendarOutingItem = import('../outing/types.ts').OutingTrip;
 
 export interface CalendarDaySummary {
+  diningCount?: number;
+  diningSummary?: string[];
   outingCount?: number;
   outingPlaces?: string[];
   outingCompanions?: string[];

@@ -1,0 +1,213 @@
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { BookHeart, BookOpen, CookingPot, Plus, RefreshCw, Refrigerator } from 'lucide-react';
+import { STEPS } from '../../../dining/types.ts';
+import { toErrorMessage } from '../../api/client.ts';
+import type {
+  DiningActionResult, DiningDish, DiningEatInput, DiningOverviewPayload, DiningPanelMethods, DiningSession, WebUiPanelContext,
+} from '../../api/types.ts';
+import type { ModuleRuntimeProps } from '../../shell/types.ts';
+import { setViewCache } from '../../utils/viewCache.ts';
+import { DishEditor } from './DishEditor.tsx';
+import { MealsTab } from './MealsTab.tsx';
+import { MenuTab } from './MenuTab.tsx';
+import { PantryTab } from './PantryTab.tsx';
+import { Notes } from './Shared.tsx';
+import { TableTab } from './TableTab.tsx';
+
+const tabs = [
+  ['table', '今日餐桌', CookingPot], ['pantry', '冰箱与菜场', Refrigerator],
+  ['menu', '食谱与彩蛋', BookOpen], ['meals', '食记与口味', BookHeart],
+] as const;
+type Tab = typeof tabs[number][0];
+type Inputs = {
+  [K in keyof DiningPanelMethods as K extends 'dining_overview' | 'dining_menu' | 'dining_roll' | 'dining_nearby_markets' | 'outing_dining_bite' ? never : K]:
+    DiningPanelMethods[K][0]
+} & { room_space_update: [string, { frameGalleryId: string; frameMode: 'pinned' }] };
+
+export interface DiningProps {
+  ctx: WebUiPanelContext;
+  navigate?: ModuleRuntimeProps['navigate'];
+  data: DiningOverviewPayload;
+  petName: string;
+  imggen: boolean;
+  nearbyEnabled: boolean;
+  busy: boolean;
+  error: string;
+  notice: string;
+  basket: string[];
+  addToBasket: (dishName: string) => void;
+  removeFromBasket: (dishName: string) => void;
+  clearBasket: () => void;
+  run: <K extends keyof Inputs>(method: K, payload: Inputs[K], message?: string) => Promise<boolean>;
+  start: (input: DiningEatInput) => Promise<boolean>;
+  serve: (session: DiningSession) => Promise<boolean>;
+  edit: (dish?: DiningDish) => void;
+}
+
+export function DiningView({ ctx, dashboard, initialSubTab, initialDate, targetId, petDisplayName, refreshDashboard, navigate }: ModuleRuntimeProps) {
+  const requested = tabs.find(([key]) => key === initialSubTab)?.[0] ?? (targetId || initialDate ? 'meals' : 'table');
+  const [tab, setTab] = useState<Tab>(requested);
+  const [link, setLink] = useState({ initialDate, targetId });
+  const [data, setData] = useState<DiningOverviewPayload>();
+  const [editor, setEditor] = useState<{ dish?: DiningDish }>();
+  const [basket, setBasket] = useState<string[]>([]);
+  const [busy, setBusy] = useState(false);
+  const [notice, setNotice] = useState('');
+  const [error, setError] = useState('');
+  const request = useRef(0);
+  const writing = useRef(false);
+  const top = useRef<HTMLDivElement>(null);
+  const petName = petDisplayName || '伴侣';
+
+  useEffect(() => {
+    setTab(requested);
+    setLink({ initialDate, targetId });
+  }, [requested, initialDate, targetId]);
+
+  const load = useCallback(async (silent = false) => {
+    const id = ++request.current;
+    try {
+      const next = await ctx.invoke('dining_overview', [{ pageSize: 12 }]);
+      if (request.current === id && !ctx.signal.aborted) setData(next);
+    } catch (err) {
+      if (!silent && request.current === id) setError(toErrorMessage(err));
+    }
+  }, [ctx]);
+
+  useEffect(() => { void load(); }, [load]);
+  const delay = data?.session ? 8000 : 30000;
+  useEffect(() => {
+    function sync() {
+      if (!document.hidden && !writing.current) void load(true);
+    }
+    const timer = window.setInterval(sync, delay);
+    document.addEventListener('visibilitychange', sync);
+    return () => {
+      request.current++;
+      window.clearInterval(timer);
+      document.removeEventListener('visibilitychange', sync);
+    };
+  }, [load, delay]);
+
+  useEffect(() => {
+    if (!notice) return;
+    const timer = window.setTimeout(() => setNotice(''), 4200);
+    return () => window.clearTimeout(timer);
+  }, [notice]);
+
+  function switchTab(next: Tab, keepNotice = false) {
+    setLink({ initialDate: undefined, targetId: undefined });
+    setTab(next);
+    setError('');
+    if (!keepNotice) setNotice('');
+    top.current?.scrollIntoView({ block: 'nearest' });
+  }
+
+  function addToBasket(dishName: string) {
+    const cleanName = dishName.trim();
+    if (!cleanName) return;
+    setBasket(prev => {
+      if (prev.includes(cleanName) || prev.length >= 6) return prev;
+      return [...prev, cleanName];
+    });
+    setNotice('已放进待摆菜篮：' + cleanName + '（最多 6 道）。');
+  }
+
+  function removeFromBasket(dishName: string) {
+    setBasket(prev => prev.filter(item => item !== dishName));
+  }
+
+  function clearBasket() {
+    setBasket([]);
+  }
+
+  async function mutate(work: () => Promise<Partial<DiningActionResult>>, message?: string) {
+    if (writing.current) return false;
+    writing.current = true;
+    request.current++;
+    setBusy(true);
+    setError('');
+    setNotice('');
+    try {
+      const result = await work();
+      if (result.ok === false) throw new Error(result.message || '记录已变化，请刷新后重试。');
+      setNotice(message ?? result.message ?? '');
+      setViewCache('room_snapshot', null);
+      void refreshDashboard();
+      await load();
+      return true;
+    } catch (err) {
+      setError(toErrorMessage(err));
+      await load(true);
+      return false;
+    } finally {
+      writing.current = false;
+      setBusy(false);
+    }
+  }
+
+  const run: DiningProps['run'] = (method, payload, message) => mutate(async () => {
+    const result = await ctx.invoke<Partial<DiningActionResult>>(method, Array.isArray(payload) ? payload : [payload]);
+    if (result.ok && result.delivered === false && ['dining_interact', 'dining_ask_finish', 'dining_feed', 'dining_pulse'].includes(method)) {
+      if (method === 'dining_ask_finish') throw new Error('她暂时没收到收桌邀请，可以稍后再试或亲自写食记。');
+      return { ...result, message: '已记下，伴侣暂未确认收到通知。' };
+    }
+    return result.ok === false ? result : { ...result, message: message ?? result.message };
+  });
+
+  async function start({ mode = 'cook', ...input }: DiningEatInput) {
+    const args = input.together === false ? input : { companion: petName, cookRole: 'together' as const, ...input };
+    const ok = mode === 'cook'
+      ? await run('dining_cook', { ...args, step: 'prep' }, '开灶啦，缺的食材会临时补齐。')
+      : await run('dining_eat', { ...args, mode }, '餐桌摆好啦。');
+    if (ok) {
+      setBasket([]);
+      switchTab('table', true);
+    }
+    return ok;
+  }
+
+  function serve(session: DiningSession) {
+    return mutate(async () => {
+      const steps = session.cookPace === 'guided' ? STEPS.slice(STEPS.indexOf(session.cookStep ?? 'prep') + 1) : ['plate'] as const;
+      for (const step of steps) {
+        const result = await ctx.invoke('dining_cook', [{ sessionId: session.id, step, notify: step === 'plate' }]);
+        if (!result.ok) return result;
+      }
+      return { ok: true };
+    }, '菜齐了，趁热吃吧。');
+  }
+
+  const props: DiningProps | undefined = data && {
+    ctx, data, busy, error, notice, run, start, serve, petName, navigate,
+    imggen: !!dashboard?.builtins?.imggen,
+    nearbyEnabled: !!dashboard?.builtins?.outingNearby,
+    basket, addToBasket, removeFromBasket, clearBasket,
+    edit: dish => { setError(''); setNotice(''); setEditor({ dish }); },
+  };
+  return <div className="cw-outing cw-dining cw-stack">
+    <div className="cw-outing-row cw-outing-tabs" ref={top}>
+      <div className="cw-subtabs">
+        {tabs.map(([key, label, Icon]) => <button key={key} className={'cw-subtab' + (tab === key ? ' is-active' : '')}
+          aria-pressed={tab === key} onClick={() => switchTab(key)}>
+          <Icon size={15} />{label}
+          {key === 'table' && basket.length > 0 && !data?.session && <span className="cw-pill tone-accent">{basket.length}</span>}
+        </button>)}
+      </div>
+      <div className="cw-chips">
+        <button className="cw-btn is-sm is-ghost" aria-label="刷新小灶" disabled={busy}
+          onClick={() => { setError(''); void load(); }}><RefreshCw size={14} /></button>
+        <button className="cw-btn is-sm is-primary" disabled={busy || !props} onClick={() => props?.edit()}><Plus size={14} />私房菜</button>
+      </div>
+    </div>
+    <Notes error={error} notice={notice} />
+    {!data && !error && <div className="cw-empty">正在铺好餐桌…</div>}
+    {props && <>
+      {tab === 'table' && <TableTab {...props} />}
+      {tab === 'pantry' && <PantryTab {...props} />}
+      {tab === 'menu' && <MenuTab {...props} />}
+      {tab === 'meals' && <MealsTab key={JSON.stringify(link)} {...props} {...link} />}
+      {editor && <DishEditor {...props} {...editor} close={() => setEditor(undefined)} />}
+    </>}
+  </div>;
+}

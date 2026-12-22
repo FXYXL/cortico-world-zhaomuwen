@@ -15,6 +15,7 @@ export { parseBusinessHours };
 type Anchor = NonNullable<OutingNearbySearchResult['anchor']>;
 type Category = OutingTheme | 'all';
 export interface NearbyOptions extends OutingNearbySearchInput {
+  marketKind?: 'all' | 'market' | 'supermarket' | 'fruit' | 'bakery';
   dataDir?: string;
   amapKey?: string;
   outingNearbyEnabled?: boolean;
@@ -51,7 +52,7 @@ function text(value: unknown, limit = 80): string {
   return typeof value === 'string' ? value.replace(/\s+/g, ' ').trim().slice(0, limit) : '';
 }
 
-function photoUrl(value: unknown): URL | undefined {
+export function photoUrl(value: unknown): URL | undefined {
   if (typeof value !== 'string' || !/^https?:\/\//i.test(value) || !URL.canParse(value)) return;
   const url = new URL(value);
   if (url.username || url.password || url.port || !/^(?:[a-z0-9-]+\.)+(?:amap|autonavi|alicdn)\.com$/.test(url.hostname)) return;
@@ -323,7 +324,23 @@ interface Poi extends Pick<OutingNearbyCandidate['geoMeta'], 'photos' | 'rating'
   extra?: string;
 }
 
+const marketFilters = {
+  all: { keywords: '菜市场|农贸市场|生鲜超市|综合超市|水果店|烘焙|甜品', osm: ['amenity=marketplace', 'shop=supermarket', 'shop=greengrocer', 'shop=fruit', 'shop=bakery', 'shop=pastry', 'shop=confectionery'],
+    match: /菜场|菜市|农贸|集市|生鲜|超市|商超|果蔬|水果|鲜果|烘焙|面包|甜品|蛋糕|西点|market|bakery|pastry|fruit|greengrocer/i },
+  market: { keywords: '农贸市场|菜市场', osm: ['amenity=marketplace'], match: /农贸|菜场|菜市|集市|市场|marketplace/i },
+  supermarket: { keywords: '生鲜超市|综合超市', osm: ['shop=supermarket'], match: /超市|生鲜|商超|超級市場|supermarket/i },
+  fruit: { keywords: '水果店|鲜果', osm: ['shop=greengrocer', 'shop=fruit'], match: /果蔬|水果|鲜果|果店|fruit|greengrocer/i },
+  bakery: { keywords: '烘焙|甜品', osm: ['shop=bakery', 'shop=pastry', 'shop=confectionery'], match: /烘焙|甜品|面包|蛋糕|西点|bakery|pastry/i },
+};
+function marketScene(kind: keyof typeof marketFilters): Scene {
+  return {
+    ...scenes.find(s => s.osm.includes(kind === 'bakery' ? 'shop=bakery' : 'amenity=marketplace'))!,
+    ...marketFilters[kind], amap: '060400|060700|060100|060200|050800',
+  };
+}
+
 interface Search {
+  marketKind?: NearbyOptions['marketKind'];
   anchor: Anchor;
   radius: number;
   sort: 'weight' | 'distance';
@@ -419,7 +436,7 @@ interface AmapPoi {
   adname?: string;
   photos?: Array<{ title?: string; url?: string }>;
   tag?: string;
-  business?: { opentime_today?: string; opentime_week?: string };
+  business?: { opentime_today?: string; opentime_week?: string; rating?: string | number };
   biz_ext?: {
     rating?: string | number;
     cost?: string | number;
@@ -472,8 +489,8 @@ async function searchAmap(search: Search, key: string) {
   const data = await amap(fetchImpl, key, 'place/around', {
     location: longitude.toFixed(6) + ',' + latitude.toFixed(6),
     radius: String(radius), offset: String(AMAP_PAGE_SIZE), page: String(search.page), extensions: 'all', sortrule: search.sort,
-    ...(query && { keywords: query }),
-    ...((!query || category !== 'all') && { types: filters.map((s) => s.amap).join('|') }),
+    ...(search.marketKind ? { keywords: query || filters[0].keywords } : query && { keywords: query }),
+    ...((search.marketKind || !query || category !== 'all') && { types: filters.map((s) => s.amap).join('|') }),
   });
   if (!Array.isArray(data.pois)) throw new Error('高德地点数据无效');
   const pois: AmapPoi[] = data.pois;
@@ -481,7 +498,12 @@ async function searchAmap(search: Search, key: string) {
     const name = text(p?.name);
     const type = text(p?.type).split(';').map((s) => s.trim()).filter(Boolean).reverse();
     const code = text(p?.typecode);
-    const scene = scenes.find((s) => s.amap.split('|').includes(code))
+    const scene = search.marketKind
+      ? (filters[0].match.test([name, ...type].join(' '))
+        || (['all', 'supermarket'].includes(search.marketKind) && code.startsWith('0604'))
+        || (['all', 'market'].includes(search.marketKind) && code.startsWith('0607'))
+        || (['all', 'bakery'].includes(search.marketKind) && code === '050800') ? filters[0] : undefined)
+      : scenes.find((s) => s.amap.split('|').includes(code))
       ?? inferScene(search, ...type, name);
     const ext = p?.biz_ext;
     const city = text(p?.cityname);
@@ -492,7 +514,7 @@ async function searchAmap(search: Search, key: string) {
     return {
       id: text(p?.id), name, scene, point: amapPoint(p?.location),
       subtype: type[0], photos, poiTags: [...new Set(tags)].slice(0, 6),
-      rating: metric(ext?.rating), cost: metric(ext?.cost),
+      rating: metric(ext?.rating) || metric(p?.business?.rating), cost: metric(ext?.cost),
       city, district, address: text(p?.address, 200) || city + district,
       businessHours: [p?.business?.opentime_week, ext?.opentime_week, p?.business?.opentime_today, ext?.opentime_today,
         ext?.open_time, ext?.opentime, ext?.business_hours, ext?.opening_hours, p?.business_hours, p?.opening_hours]
@@ -520,13 +542,13 @@ function osmId(type: unknown, id: unknown) {
     ? type + '/' + num : '';
 }
 
-function overpassPoi(row: Element): Poi {
+function overpassPoi(row: Element, filters: Scene[]): Poi {
   const tags = row?.tags ?? {};
   const pos = row?.center ?? row;
   const city = text(tags['addr:city']);
   const district = text(tags['addr:district']) || text(tags['addr:suburb']);
   const street = text(tags['addr:street']) || text(tags['addr:place']);
-  const scene = scenes.find((s) => s.osm.some((pair) => {
+  const scene = filters.find((s) => s.osm.some((pair) => {
     const [tag, value] = pair.split('=');
     return tags[tag] === value;
   }));
@@ -573,7 +595,7 @@ async function searchViewbox(search: Search) {
   const dx = dy / Math.cos(latitude * Math.PI / 180);
   const viewbox = [Math.max(-180, longitude - dx), Math.min(90, latitude + dy),
     Math.min(180, longitude + dx), Math.max(-90, latitude - dy)].join(',');
-  const q = search.query || fallbackWords[search.category];
+  const q = search.query || (search.marketKind ? search.filters[0].keywords.split('|')[0] : fallbackWords[search.category]);
   const hits = await nominatim(search.fetchImpl, {
     q, viewbox, bounded: '1', limit: '20', addressdetails: '1', extratags: '1',
   });
@@ -583,8 +605,8 @@ async function searchViewbox(search: Search) {
     const display = text(hit?.display_name, 200);
     const name = text(hit?.name) || display.split(/[,，]/)[0];
     const point = coordinates(hit?.lat, hit?.lon);
-    const scene = scenes.find((s) => s.osm.some((pair) => pair.endsWith('=' + hit?.type)))
-      ?? inferScene(search, name, q);
+    const scene = (search.marketKind ? search.filters : scenes).find((s) => s.osm.some((pair) => pair.endsWith('=' + hit?.type)))
+      ?? (search.marketKind ? search.filters.find(s => s.match.test(name)) : inferScene(search, name, q));
     return {
       point, name, scene, address: display,
       id: osmId(hit?.osm_type, hit?.osm_id) || 'nominatim/' + (hit?.place_id || [point?.longitude, point?.latitude].join(',')),
@@ -613,7 +635,10 @@ async function lookup(search: Search, key?: string): Promise<Matches> {
     try {
       const response = await request(search.fetchImpl, url, 12000, new URLSearchParams({ data }));
       if (response?.remark || !Array.isArray(response?.elements)) continue;
-      return selectPlaces(response.elements.map(overpassPoi), search, 'overpass');
+      const result = selectPlaces(response.elements.map((row: Element) => overpassPoi(row, search.marketKind ? search.filters : scenes)), search, 'overpass');
+      if (!search.marketKind || result.candidates.length) return result;
+      empty = result;
+      break;
     } catch {
       // 单个镜像不可达时，按顺序切换。
     }
@@ -636,11 +661,12 @@ export async function searchNearbyPlaces(options: NearbyOptions): Promise<Outing
   const km = options.radiusKm ?? options.outingNearbyRadiusKm ?? 3;
   const radius = Number.isFinite(km) ? Math.round(Math.max(1, Math.min(15, km)) * 1000) : 3000;
   const sort = options.sort ?? (radius > 3000 ? 'weight' : 'distance');
-  const filters = scenes.filter((s) => category === 'all' || s.theme === category);
+  const marketKind = options.marketKind;
+  const filters = marketKind ? [marketScene(marketKind)] : scenes.filter((s) => category === 'all' || s.theme === category);
   if (!filters.length) return { ...empty, anchor, message: '请选择有效的地点类别。' };
   const query = text(options.query);
   const amapKey = options.amapKey?.trim();
-  const key = JSON.stringify([dir, latitude.toFixed(4), longitude.toFixed(4), radius, sort, page, category, query.toLowerCase(), !!amapKey]);
+  const key = JSON.stringify([dir, latitude.toFixed(4), longitude.toFixed(4), radius, sort, page, category, marketKind, query.toLowerCase(), !!amapKey]);
   prune(results);
   const cached = results.get(key);
   if (cached) {
@@ -650,7 +676,7 @@ export async function searchNearbyPlaces(options: NearbyOptions): Promise<Outing
   }
   let matches: Matches;
   try {
-    matches = cached ?? await lookup({ anchor, radius, sort, page, query, category, filters, fetchImpl: options.fetchImpl ?? fetch }, amapKey);
+    matches = cached ?? await lookup({ anchor, radius, sort, page, query, category, marketKind, filters, fetchImpl: options.fetchImpl ?? fetch }, amapKey);
   } catch (err) {
     return { ...empty, anchor, message: failure(err) + keyHint };
   }
@@ -663,11 +689,20 @@ export async function searchNearbyPlaces(options: NearbyOptions): Promise<Outing
   };
 }
 
+export function findCachedMarket(dataDir: string) {
+  prune(results);
+  for (const entry of [...results.values()].reverse()) {
+    if (entry.dir !== dataDir) continue;
+    const market = entry.candidates.find(p => /菜场|菜市场|农贸|生鲜/.test(p.name));
+    if (market) return market.name;
+  }
+}
+
 export function findCachedNearbyPlace(dataDir: string, nameOrId: string) {
   prune(results);
   for (const entry of [...results.values()].reverse()) {
     if (entry.dir !== dataDir) continue;
-    const match = entry.candidates.find((p) => p.id === nameOrId || p.name.toLowerCase() === nameOrId.toLowerCase());
+    const match = entry.candidates.find((p) => p.id === nameOrId || p.geoMeta.providerId === nameOrId || p.name.toLowerCase() === nameOrId.toLowerCase());
     if (match) return match;
   }
 }

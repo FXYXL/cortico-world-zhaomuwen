@@ -14,6 +14,7 @@ const MODULE_LABELS: Record<AssetBundleModule, string> = {
   custom_refs: '自定义参考图库（含图）',
   room_layout: '小房间多房间布局（含图）',
   outing_places: '漫游地点册与自定义风物',
+  dining_custom: '朝暮小灶私房菜与双人口味/忌口，含想吃清单，不含私密食记与互动',
 };
 const MODULES = Object.keys(MODULE_LABELS) as AssetBundleModule[];
 type BackupList = { backups: BackupSnapshotInfo[] };
@@ -37,8 +38,9 @@ function snapshotTime(backup: BackupSnapshotInfo) {
   return `${formatLocalDayKey(backup.createdAt)} ${formatLocalClock(backup.createdAt)}`;
 }
 
-export function MigrationSection({ ctx }: { ctx: WebUiPanelContext }) {
-  const [modules, setModules] = useState(MODULES);
+export function MigrationSection({ ctx, diningEnabled }: { ctx: WebUiPanelContext; diningEnabled: boolean }) {
+  const availableModule = (id: AssetBundleModule) => id !== 'dining_custom' || diningEnabled;
+  const [modules, setModules] = useState(() => MODULES.filter(availableModule));
   const [mode, setMode] = useState<AssetBundleMode>('merge');
   const [source, setSource] = useState<{ name: string; bundle: AssetBundlePayload } | null>(null);
   const [selected, setSelected] = useState<AssetBundleModule[]>([]);
@@ -89,7 +91,7 @@ export function MigrationSection({ ctx }: { ctx: WebUiPanelContext }) {
     if (bundle?.kind !== 'zhaomuwen-asset-bundle' || bundle.version !== 1 || !bundle.data) {
       throw new Error('请选择有效的朝暮温资产包。');
     }
-    const available = MODULES.filter((id) => bundle.data[id] != null);
+    const available = MODULES.filter((id) => availableModule(id) && bundle.data[id] != null);
     if (!available.length) throw new Error('资产包中没有可导入的模块。');
     setSelected(available);
     setSource({ name: file.name, bundle });
@@ -141,8 +143,9 @@ export function MigrationSection({ ctx }: { ctx: WebUiPanelContext }) {
               <label key={id}>
                 <input
                   type="checkbox"
+                  value={id}
                   checked={modules.includes(id)}
-                  disabled={!!busy}
+                  disabled={!!busy || !availableModule(id)}
                   onChange={(e) => setModules(e.target.checked ? [...modules, id] : modules.filter((m) => m !== id))}
                 /> {MODULE_LABELS[id]}
               </label>
@@ -178,7 +181,7 @@ export function MigrationSection({ ctx }: { ctx: WebUiPanelContext }) {
             <div className="cw-grid-2" role="group" aria-label="选择导入模块">
               {MODULES.filter((id) => source.bundle.data[id] != null).map((id) => (
                 <label key={id}>
-                  <input type="checkbox" checked={selected.includes(id)} disabled={!!busy}
+                  <input type="checkbox" value={id} checked={selected.includes(id)} disabled={!!busy || !availableModule(id)}
                     onChange={(e) => setSelected(e.target.checked ? [...selected, id] : selected.filter((m) => m !== id))} />
                   {' '}{MODULE_LABELS[id]}
                 </label>

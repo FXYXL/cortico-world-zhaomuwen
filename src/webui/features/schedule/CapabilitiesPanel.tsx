@@ -6,6 +6,7 @@
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Blocks, ChevronDown, ChevronRight, Eye, EyeOff, Plug, Plus, RefreshCw, Save, Tags, Trash2, Wrench } from 'lucide-react';
+import { BUILTIN_SLOT_SPECS, NEARBY_SLOT_NOTE, resolveBuiltinSlotNote, type BuiltinCapabilityFlags } from '../../../life/planner.ts';
 import type {
   ActionCategory,
   CapabilityProviderMode,
@@ -64,7 +65,7 @@ const WINDOW_LABELS: Record<TimeWindowTag, string> = {
 interface CapabilitiesPanelProps {
   petName?: string;
   capabilities: LifeCapabilitiesConfig;
-  builtinFlags?: { wardrobe?: boolean; imggen?: boolean; room?: boolean; outing?: boolean };
+  builtinFlags?: BuiltinCapabilityFlags;
   saving: boolean;
   onSave: (next: LifeCapabilitiesConfig) => Promise<void>;
 }
@@ -72,53 +73,54 @@ interface CapabilitiesPanelProps {
 const BUILTIN_SLOT_PREVIEWS: Record<
   string,
   {
-    flagKey: 'wardrobe' | 'imggen' | 'room' | 'outing';
+    flagKey: 'wardrobe' | 'imggen' | 'room' | 'outing' | 'dining';
     settingName: string;
     prepareDesc: string;
     executeDesc: string;
-    builtinToolNames: string[];
     defaultNote: string;
   }
 > = {
+  dining: {
+    flagKey: 'dining',
+    settingName: '朝暮小灶',
+    prepareDesc: 'companion_dining(action="menu") · 查询三餐菜单',
+    executeDesc: 'companion_dining(action="cook/eat/feed/finish") · 下厨、点餐、共餐与收桌',
+    defaultNote: BUILTIN_SLOT_SPECS.dining.defaultNote,
+  },
   places: {
     flagKey: 'outing',
     settingName: '内置漫游与外出',
     prepareDesc: 'companion_outing(action="places") · 查看地点、营业状态和天气推荐',
     executeDesc: '仅用于规划，实际出发由外出槽位接管',
-    builtinToolNames: ['companion_outing'],
-    defaultNote: '规划外出前查找营业中且适合当前天气的地点，将正名填入 location 与 scene，暂不出发。',
+    defaultNote: BUILTIN_SLOT_SPECS.places.defaultNote,
   },
   outing: {
     flagKey: 'outing',
     settingName: '内置漫游与外出',
     prepareDesc: '规划时可配合地点槽位选址',
     executeDesc: 'companion_outing(action="go/wander/home") · 出发、探索角落与回家结算',
-    builtinToolNames: ['companion_outing'],
-    defaultNote: '到外出时段或自由时间可按 go → wander → home 漫游。go 可设 steps（1–4）和 autoHome。',
+    defaultNote: BUILTIN_SLOT_SPECS.outing.defaultNote,
   },
   wardrobe: {
     flagKey: 'wardrobe',
     settingName: '内置衣柜与素材库',
     prepareDesc: 'companion_wardrobe(action="list", category="outfits") · 规划前查询可用服装正名',
     executeDesc: 'companion_wardrobe(action="wear", outfit="服饰名") · 换装并同步当前穿着',
-    builtinToolNames: ['companion_wardrobe'],
-    defaultNote: '优先从内置衣柜挑符合天气与场合的服装正名填入 outfit；真正换衣服时调用 companion_wardrobe(action="wear") 同步。',
+    defaultNote: BUILTIN_SLOT_SPECS.wardrobe.defaultNote,
   },
   imggen: {
     flagKey: 'imggen',
     settingName: '内置生图工坊',
     prepareDesc: '（规划阶段无需调用，出图前可按需查 companion_draw(action="keywords")）',
     executeDesc: 'companion_draw(prompt="...", characters=[...], situation="...") · 拍照出图存相册（可选发 QQ）',
-    builtinToolNames: ['companion_draw'],
-    defaultNote: '拍照或画日常图时调用 companion_draw，自动沿用此刻衣柜穿着与当前日程的场景/道具；不确定关键词可先调 action="keywords"。',
+    defaultNote: BUILTIN_SLOT_SPECS.imggen.defaultNote,
   },
   room: {
     flagKey: 'room',
     settingName: '内置 2D 温馨小房间',
     prepareDesc: 'companion_room(action="look") · 规划前可按需查看家里的房间、角落与可用姿态',
     executeDesc: 'companion_room(action="move|note|lamp|frame", room="...", spot="...", pose="...") · 同步房间角落、姿势、留纸条、开关暖灯或换挂画',
-    builtinToolNames: ['companion_room'],
-    defaultNote: '切换活动房间/角落或姿势、画完新图想挂墙上、或想在家庭留言板留小纸条时调用 companion_room，不必每次对话都重复调。',
+    defaultNote: BUILTIN_SLOT_SPECS.room.defaultNote,
   },
 };
 
@@ -291,8 +293,15 @@ function readHiddenWorldIds(): string[] {
   }
 }
 
+export function capabilityDraft(capabilities: LifeCapabilitiesConfig): LifeCapabilitiesConfig {
+  return {
+    ...capabilities,
+    slots: capabilities.slots.map(slot => ({ ...slot, promptNote: resolveBuiltinSlotNote(slot) })),
+  };
+}
+
 export function CapabilitiesPanel({ petName = '她', capabilities, builtinFlags, saving, onSave }: CapabilitiesPanelProps) {
-  const [draft, setDraft] = useState<LifeCapabilitiesConfig>(capabilities);
+  const [draft, setDraft] = useState(() => capabilityDraft(capabilities));
   const [dirty, setDirty] = useState<boolean>(false);
   const [detectedWorlds, setDetectedWorlds] = useState<DetectedWorldInfo[]>([]);
   const [probeReady, setProbeReady] = useState<boolean>(false);
@@ -319,7 +328,7 @@ export function CapabilitiesPanel({ petName = '她', capabilities, builtinFlags,
     const incoming = JSON.stringify(capabilities);
     if (incoming !== lastCapsJsonRef.current) {
       lastCapsJsonRef.current = incoming;
-      setDraft(capabilities);
+      setDraft(capabilityDraft(capabilities));
       setDirty(false);
       setSaveWarn('');
     }
@@ -1006,7 +1015,7 @@ export function CapabilitiesPanel({ petName = '她', capabilities, builtinFlags,
                         {slot.provider === 'external'
                           ? '外部工具已接入'
                           : slot.provider === 'builtin'
-                            ? (builtinReady ? '内置能力接管' : '内置待开启')
+                            ? (builtinReady ? (slot.slot === 'dining' ? '朝暮小灶已接管' : '内置能力接管') : '内置待开启')
                             : '未启用'}
                       </span>
                       <span className="cw-time">
@@ -1022,19 +1031,12 @@ export function CapabilitiesPanel({ petName = '她', capabilities, builtinFlags,
                         onChange={(e) => {
                           const nextMode = e.target.value as CapabilityProviderMode;
                           const patch: Partial<CapabilitySlotConfig> = { provider: nextMode };
-                          if (nextMode === 'external' && builtinPreview?.flagKey === 'outing' && slot.promptNote === builtinPreview.defaultNote) {
+                          if (nextMode === 'external' && (builtinPreview?.flagKey === 'outing' || builtinPreview?.flagKey === 'dining')
+                            && slot.promptNote === builtinPreview.defaultNote) {
                             patch.promptNote = '';
                           }
                           if (nextMode === 'builtin' && builtinPreview) {
-                            const builtinLower = new Set(builtinPreview.builtinToolNames.map((n) => n.toLowerCase()));
-                            const externalNames = [...slot.prepareTools, ...slot.executeTools]
-                              .map((t) => t.toolName.trim())
-                              .filter((n) => Boolean(n) && !builtinLower.has(n.toLowerCase()));
-                            const curNote = (slot.promptNote || '').trim();
-                            const mentionsLegacy = externalNames.some((n) => curNote.toLowerCase().includes(n.toLowerCase()));
-                            if (!curNote || mentionsLegacy) {
-                              patch.promptNote = builtinPreview.defaultNote;
-                            }
+                            patch.promptNote = resolveBuiltinSlotNote({ ...slot, provider: 'builtin' });
                           }
                           updateSlot(idx, patch);
                           if (nextMode === 'external' || nextMode === 'builtin') {
@@ -1227,6 +1229,7 @@ export function CapabilitiesPanel({ petName = '她', capabilities, builtinFlags,
                               value={slot.promptNote}
                               onChange={(e) => updateSlot(idx, { promptNote: e.target.value })}
                             />
+                            {builtinReady && slot.slot === 'places' && builtinFlags?.outingNearby && <small>{NEARBY_SLOT_NOTE}</small>}
                           </div>
                         </div>
                       ) : (

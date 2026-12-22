@@ -9,6 +9,7 @@ import { moodLabel } from '../state.ts';
 import { readJournal, type Profile } from '../store.ts';
 import { hmToMinutes, localDate, localParts, minutesToHm } from '../time.ts';
 import { isRain, weatherText, type WeatherSnapshot } from '../weather.ts';
+import { readDiningState } from '../dining/store.ts';
 import { buildCalendarDayDetail, buildCalendarMonth } from './calendar.ts';
 import { readOutingState, writeOutingState } from '../outing/store.ts';
 import type { DeferredOutingSegment, OutingTrip } from '../outing/types.ts';
@@ -274,7 +275,7 @@ export class LifeService {
     if (homeNotice) await homeNotice;
     const text = buildSegmentMomentText({
       date: p.date, nowHm: minutesToHm(p.minutes), reason: 'deferred_outing', deferredOuting,
-      current, next, capabilities: readCapabilities(this.host.dataDir),
+      current, next, capabilities: readCapabilities(this.host.dataDir), builtinFlags: this.builtinFlags(),
     });
     const delivered = await this.host.pushInternalEvent('companion.life.moment', text, {
       date: p.date, start: current.start, end: current.end, activity: current.activity, category: current.category,
@@ -536,6 +537,7 @@ export class LifeService {
       wardrobe: cfg.builtinWardrobeEnabled === true,
       imggen: cfg.builtinImggenEnabled === true,
       room: cfg.builtinRoomEnabled === true,
+      dining: cfg.builtinDiningEnabled === true,
       outing: cfg.builtinOutingEnabled === true,
       outingNearby: cfg.builtinOutingEnabled === true && cfg.outingNearbyEnabled === true,
     };
@@ -560,7 +562,7 @@ export class LifeService {
       parts.push(buildImggenEnvLine(this.host.dataDir));
     }
     if (cfg.builtinRoomEnabled) {
-      parts.push(buildRoomEnvLine(this.host.dataDir, cfg.builtinOutingEnabled === true));
+      parts.push(buildRoomEnvLine(this.host.dataDir, cfg.builtinOutingEnabled === true, cfg.builtinDiningEnabled === true));
     }
     return parts.join('\n');
   }
@@ -612,7 +614,8 @@ export class LifeService {
     const todayDate = this.nowParts(now).date;
     const todayActual = readDayActual(this.host.dataDir, todayDate);
     const yestActual = readDayActual(this.host.dataDir, addDays(todayDate, -1));
-    const recentActualRecords = [...yestActual.done, ...todayActual.done];
+    const recentActualRecords = [...yestActual.done, ...todayActual.done]
+      .filter(r => this.host.cfg().builtinDiningEnabled === true || !r.sourceRef?.startsWith('dining:'));
     const recentActuals = recentActualRecords
       .slice(-6)
       .map((a) => `${a.hm} ${a.activity}${a.note ? `（${a.note.slice(0, 30)}）` : ''}`);
@@ -1450,6 +1453,8 @@ export class LifeService {
   // ==================== 前端面板 RPC 处理 ====================
 
   async handlePanelMethod(method: string, args: unknown[]): Promise<unknown | undefined> {
+    const calendarMeals = () => this.host.cfg().builtinDiningEnabled === true
+      ? readDiningState(this.host.dataDir).meals : undefined;
     const calendarOutings = () => this.host.cfg().builtinOutingEnabled === true
       ? readOutingState(this.host.dataDir).trips
       : undefined;
@@ -1844,7 +1849,7 @@ export class LifeService {
       // 异步补拉未缓存年份的法定放假/调休，不阻塞本次响应
       void ensureStatutoryYear(this.host.dataDir, year).catch(() => {});
       return buildCalendarMonth(month, {
-        outings: calendarOutings(),
+        outings: calendarOutings(), meals: calendarMeals(),
         dataDir: this.host.dataDir,
         tz: this.host.tz(),
         today: p.date,
@@ -1864,7 +1869,7 @@ export class LifeService {
       const date = cleanStr(list[0], 10) || p.date;
       const year = Number(date.slice(0, 4)) || Number(p.date.slice(0, 4));
       return buildCalendarDayDetail(date, {
-        outings: calendarOutings(),
+        outings: calendarOutings(), meals: calendarMeals(),
         dataDir: this.host.dataDir,
         tz: this.host.tz(),
         today: p.date,
@@ -1893,7 +1898,7 @@ export class LifeService {
       const opts = (list[2] && typeof list[2] === 'object' ? list[2] : {}) as Record<string, unknown>;
       const profile = this.host.currentProfile();
       return buildMonthMemoryBook({
-        outings: calendarOutings(),
+        outings: calendarOutings(), meals: calendarMeals(),
         dataDir: this.host.dataDir,
         month,
         tz: this.host.tz(),

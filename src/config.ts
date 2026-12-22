@@ -26,6 +26,9 @@ export interface CompanionConfig {
   builtinRoomEnabled: boolean;
   /** 启用内置漫游图鉴、手账与 companion_outing 工具。 */
   builtinOutingEnabled: boolean;
+  builtinDiningEnabled: boolean;
+  diningCookPace: 'light' | 'guided';
+  diningNearbyMarketEnabled: boolean;
   outingNearbyEnabled: boolean;
   outingNearbyAnchor: string;
   outingNearbyRadiusKm: number;
@@ -175,6 +178,9 @@ export const COMPANION_DEFAULTS: CompanionConfig = {
   builtinImggenEnabled: false,
   builtinRoomEnabled: false,
   builtinOutingEnabled: false,
+  builtinDiningEnabled: false,
+  diningCookPace: 'light',
+  diningNearbyMarketEnabled: true,
   outingNearbyEnabled: false,
   outingNearbyAnchor: '',
   outingNearbyRadiusKm: 3,
@@ -256,6 +262,14 @@ export function companionDefaults(): CompanionConfig {
   return { ...COMPANION_DEFAULTS };
 }
 
+export function diningSettings(cfg: Partial<CompanionConfig>) {
+  return {
+    builtinDiningEnabled: cfg.builtinDiningEnabled === true,
+    diningCookPace: cfg.diningCookPace === 'guided' ? 'guided' as const : 'light' as const,
+    diningNearbyMarketEnabled: typeof cfg.diningNearbyMarketEnabled === 'boolean' ? cfg.diningNearbyMarketEnabled : true,
+  };
+}
+
 export interface ConfigGroupSchema {
   type: 'object';
   title: string;
@@ -333,6 +347,15 @@ export const COMPANION_CONFIG_GROUP: CompanionConfigGroup = {
         minimum: 1,
         maximum: 15,
         'x-hot': true,
+      },
+      'worlds.chaomuwen-xishuwen.builtinDiningEnabled': {
+        type: 'boolean', title: '朝暮小灶', description: '一起买菜、下厨、共餐和留饭。关闭后隐藏工具和餐桌提示。', 'x-hot': true,
+      },
+      'worlds.chaomuwen-xishuwen.diningCookPace': {
+        type: 'string', title: '小灶下厨节奏', enum: ['light', 'guided'], description: 'light 轻快互动，guided 四步下厨。', 'x-hot': true,
+      },
+      'worlds.chaomuwen-xishuwen.diningNearbyMarketEnabled': {
+        type: 'boolean', title: '小灶借用附近菜场名', description: '启用附近实景时，可沿用漫游里找到的菜场或生鲜铺名。', 'x-hot': true,
       },
       'worlds.chaomuwen-xishuwen.roomShowInNow': {
         type: 'boolean',
@@ -859,6 +882,7 @@ const BUILTIN_KEYS = [
   'builtinImggenEnabled',
   'builtinRoomEnabled',
   'builtinOutingEnabled', 'outingNearbyEnabled', 'outingNearbyAnchor', 'outingNearbyRadiusKm',
+  'builtinDiningEnabled', 'diningCookPace', 'diningNearbyMarketEnabled',
   'roomShowInNow',
   'wardrobeListIncludeTags',
   'wardrobeListIncludeSeasonsOccasions',

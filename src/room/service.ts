@@ -394,6 +394,7 @@ export function inferRoomPresence(input: {
 export interface RoomContextInput {
   dataDir: string;
   outingEnabled?: boolean;
+  diningEnabled?: boolean;
   tz: string;
   now?: Date;
   sleeping: boolean;
@@ -550,9 +551,17 @@ export function summarizeRooms(spaces: RoomSpace[], occupiedRoomId: string) {
 }
 
 /** 漫游暂停或在小房间关闭期间回家时，不在快照里继续显示旧纸条。 */
-function roomViewState(dataDir: string, outingEnabled?: boolean) {
+function roomViewState(dataDir: string, outingEnabled?: boolean, diningEnabled?: boolean) {
   const state = readRoomState(dataDir);
   const ch = state.character;
+  if (ch.dining && diningEnabled === false) {
+    delete ch.manualRoomId;
+    delete ch.manualSpot;
+    delete ch.manualPose;
+    delete ch.manualStatus;
+    delete ch.manualSetAt;
+    delete ch.dining;
+  }
   if (ch.outing && outingEnabled !== undefined
     && (!outingEnabled || readOutingState(dataDir).session?.id !== ch.outing.sessionId)) {
     delete ch.manualSpot;
@@ -568,7 +577,7 @@ export function buildRoomSnapshot(input: RoomContextInput): RoomSnapshot {
   const now = input.now ?? new Date();
   const parts = localParts(now, input.tz);
   const hm = `${String(parts.hour).padStart(2, '0')}:${String(parts.minute).padStart(2, '0')}`;
-  const state = roomViewState(input.dataDir, input.outingEnabled);
+  const state = roomViewState(input.dataDir, input.outingEnabled, input.diningEnabled);
   const wardrobe = readWardrobeState(input.dataDir);
   const phase = resolveTimePhase(parts.hour);
   const w = resolveWeatherKind(input.weather);
@@ -783,8 +792,8 @@ export function buildRoomNowPreview(input: RoomContextInput): RoomNowPreview {
 }
 
 /** 给环境提示词注入的一行精简房间状态背景。 */
-export function buildRoomEnvLine(dataDir: string, outingEnabled?: boolean): string {
-  const state = roomViewState(dataDir, outingEnabled);
+export function buildRoomEnvLine(dataDir: string, outingEnabled?: boolean, diningEnabled?: boolean): string {
+  const state = roomViewState(dataDir, outingEnabled, diningEnabled);
   const spaces = listRoomSpaces(state);
   const mainSpots = resolveSpotsList(state);
   const ownerNote = state.notes.find((n) => n.by === 'owner');
@@ -818,6 +827,7 @@ export function handleRoomTool(
   args: Record<string, unknown>,
   ctx: {
     outingEnabled?: boolean;
+    diningEnabled?: boolean;
     tz: string;
     sleeping: boolean;
     activity: string;
@@ -831,7 +841,7 @@ export function handleRoomTool(
   if (action === 'look') {
     const snap = buildRoomSnapshot({
       dataDir,
-      outingEnabled: ctx.outingEnabled,
+      outingEnabled: ctx.outingEnabled, diningEnabled: ctx.diningEnabled,
       tz: ctx.tz,
       sleeping: ctx.sleeping,
       activity: ctx.activity,

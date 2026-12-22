@@ -13,6 +13,7 @@ import {
   Sparkles,
   StickyNote,
   Sun,
+  UtensilsCrossed,
 } from 'lucide-react';
 import {
   MIND_META,
@@ -173,6 +174,14 @@ export function NowView({
                 ? `还有 ${d.counts.unanswered} 个待回应的主动联系`
                 : '暂无待回应的主动联系'}
             </div>
+            {d.builtins?.dining === true && d.diningNow && (
+              <button type="button" className="cw-btn is-sm is-ghost" style={{ marginTop: 6 }}
+                onClick={() => navigate('dining', { subTab: 'table' })}>
+                <UtensilsCrossed size={13} />
+                {d.diningNow === 'leftover' ? '她给你留了饭' : d.diningNow === 'cooking' ? '厨房里正飘着香' : '饭菜上桌啦'}
+                · 去朝暮小灶 <ArrowRight size={13} />
+              </button>
+            )}
           </div>
 
           <div className="cw-gauges">

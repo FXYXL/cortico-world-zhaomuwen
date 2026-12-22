@@ -17,7 +17,6 @@ import type {
   UnifiedTodoItem,
 } from './types.ts';
 import { allowsFreeWakeForItem, classifyPlanItem, findPlanItemAt, parseClockMinutes } from './schedule.ts';
-import { DEFAULT_CAPABILITY_SLOTS } from './store.ts';
 
 /** 三档生活节奏预设。 */
 export const REMINDER_PRESETS: Record<
@@ -121,6 +120,7 @@ export function selectSuggestedActions(
 }
 
 export interface BuiltinCapabilityFlags {
+  dining?: boolean;
   outing?: boolean;
   outingNearby?: boolean;
   wardrobe?: boolean;
@@ -128,7 +128,7 @@ export interface BuiltinCapabilityFlags {
   room?: boolean;
 }
 
-const BUILTIN_SLOT_SPECS: Record<
+export const BUILTIN_SLOT_SPECS: Record<
   string,
   {
     flagKey: keyof BuiltinCapabilityFlags;
@@ -137,6 +137,12 @@ const BUILTIN_SLOT_SPECS: Record<
     defaultNote: string;
   }
 > = {
+  dining: {
+    flagKey: 'dining',
+    prepareTools: [{ toolName: 'companion_dining', purpose: '查小灶菜单，安排明日三餐', argsHint: 'action="menu"' }],
+    executeTools: [{ toolName: 'companion_dining', purpose: '下厨、点餐或共餐，餐毕写食记', argsHint: 'action="cook/eat/feed/finish"' }],
+    defaultNote: '可以提前定好明日菜单，用 fridge 检查冰箱，缺料就在饭前安排一段外出买菜，用 places(purpose="market") 查菜市场或超市。也可以先留好三餐时段，到饭点再随心摇签、点餐或下厨。规划时不提前买菜或开饭。',
+  },
   places: {
     flagKey: 'outing',
     prepareTools: [{
@@ -145,7 +151,7 @@ const BUILTIN_SLOT_SPECS: Record<
       argsHint: 'action="places"',
     }],
     executeTools: [],
-    defaultNote: '规划外出日程前，查找开着且合天气的城中风物，将正名填入 location 与 scene。只做计划，不提前出发。',
+    defaultNote: '规划外出日程前，查找开着且合天气的城中风物，将正名填入 location 与 scene。外出买菜可传 purpose="market" 查已收录的菜市场和超市。规划明日或稍后时段时，可传 at="HH:MM" 按目标时段查询营业与光影，或传 all=true 查看全部地点。只做计划，不提前出发。',
   },
   outing: {
     flagKey: 'outing',
@@ -207,6 +213,22 @@ const BUILTIN_SLOT_SPECS: Record<
   },
 };
 
+// 保留旧面板和历史槽位配置写入过的原文，仅整句匹配时升级。
+const LEGACY_BUILTIN_SLOT_NOTES: Partial<Record<string, string[]>> = {
+  dining: [
+    '规划三餐只查菜单，等饭点再开饭。',
+    '饭点时段自然安排早/午/晚饭，需要互动点餐时再调用对应工具。',
+  ],
+  places: [
+    '规划外出前查找营业中且适合当前天气的地点，将正名填入 location 与 scene，暂不出发。',
+    '安排外出或特定场景时优先使用查到的地点正名。',
+  ],
+  outing: [
+    '到外出时段或自由时间可按 go → wander → home 漫游。go 可设 steps（1–4）和 autoHome。',
+    '规划阶段只定去哪儿，真正到达该时段或自由时间想出发时再调用外出工具。',
+  ],
+};
+
 /** 检测旧外接工具名是否残留在内置槽位备注中，防止切回内置能力后串出第三方工具名。 */
 function mentionsStaleExternalTool(
   note: string,
@@ -224,6 +246,17 @@ function mentionsStaleExternalTool(
   return legacyNames.some((name) => lower.includes(name.toLowerCase()));
 }
 
+export function resolveBuiltinSlotNote(slot: CapabilitySlotConfig) {
+  const spec = BUILTIN_SLOT_SPECS[slot.slot];
+  if (slot.provider !== 'builtin' || !spec) return slot.promptNote;
+  const rawNote = slot.promptNote?.trim();
+  if (!rawNote || LEGACY_BUILTIN_SLOT_NOTES[slot.slot]?.includes(rawNote)
+    || mentionsStaleExternalTool(rawNote, slot, spec)) return spec.defaultNote;
+  return slot.promptNote;
+}
+
+export const NEARBY_SLOT_NOTE = '可按需用 action="nearby" 查附近实景。';
+
 /** 将能力槽位解析为运行时生效的工具配置（支持外接插件与已启用的内置能力）。 */
 function resolveSlotForRuntime(
   slot: CapabilitySlotConfig,
@@ -235,16 +268,12 @@ function resolveSlotForRuntime(
     const spec = BUILTIN_SLOT_SPECS[slot.slot];
     if (!spec) return null;
     if (!builtinFlags?.[spec.flagKey]) return null;
-    const rawNote = slot.promptNote?.trim() || '';
-    const staleExternalNote = mentionsStaleExternalTool(rawNote, slot, spec);
-    const genericNote = spec.flagKey === 'outing'
-      && rawNote === DEFAULT_CAPABILITY_SLOTS.find((s) => s.slot === slot.slot)?.promptNote;
     return {
       ...slot,
       prepareTools: spec.prepareTools,
       executeTools: spec.executeTools,
-      promptNote: (staleExternalNote || genericNote ? spec.defaultNote : (rawNote || spec.defaultNote))
-        + (slot.slot === 'places' && builtinFlags.outingNearby === true ? '可按需用 action="nearby" 查附近实景。' : ''),
+      promptNote: resolveBuiltinSlotNote(slot)
+        + (slot.slot === 'places' && builtinFlags.outingNearby === true ? NEARBY_SLOT_NOTE : ''),
     };
   }
   return null;
@@ -538,8 +567,9 @@ export function buildFreeWakeText(input: {
   nowMs?: number;
 }): string {
   const cur = input.plan ? findPlanItemAt(input.plan.items, input.nowMinutes)?.item : null;
-  const doneText = input.actual.done.length > 0
-    ? input.actual.done.map((d) => `${d.hm} ${d.activity}`).join('；')
+  const done = input.actual.done.filter(d => input.builtinFlags?.dining || !d.sourceRef?.startsWith('dining:'));
+  const doneText = done.length > 0
+    ? done.map((d) => `${d.hm} ${d.activity}`).join('；')
     : '还没有记录';
 
   if (input.kind === 'busy' && !input.manual) {
@@ -577,7 +607,7 @@ export function buildFreeWakeText(input: {
   const actions = selectSuggestedActions(input.capabilities.actions, {
     dayTypeId: input.plan?.dayType.id,
     window: windowTag,
-    recentActuals: input.actual.done,
+    recentActuals: done,
     nowMs: input.nowMs,
     limit: 3,
     preferCalm,
@@ -778,6 +808,7 @@ export function buildMilestoneInvitationText(input: MilestoneInvitationInput): s
       `请调用 \`companion_milestone\`（action="create"，date="${input.date}"，填写 title、kind、companionNote 与可选 companionMood、repeatYearly；若值得长期珍藏可带 remember=true）。`,
     );
   }
+  lines.push('这张卡片是留给你们一起翻看的，请用第一人称把心里话直接写给「你」，不必写成第三人称日记。');
   lines.push('写完后用自然语气即可，不必念出工具名或卡片 ID。');
   return lines.join('\n');
 }

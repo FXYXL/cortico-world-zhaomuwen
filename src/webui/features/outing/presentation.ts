@@ -86,9 +86,8 @@ export function giftCategories(used: string[], input: string) {
 
 export function interactionText(entry: Pick<OutingInteraction, 'kind' | 'action' | 'text'>) {
   if (entry.kind === 'photo') return entry.text;
-  if (entry.kind === 'action') return entry.action || entry.text;
-  const words = '「' + entry.text + '」';
-  return entry.kind === 'combo' && entry.action ? entry.action + ' · ' + words : words;
+  if (entry.kind === 'action') return '（' + (entry.action || entry.text) + '）';
+  return entry.kind === 'combo' && entry.action ? '（' + entry.action + '）' + entry.text : entry.text;
 }
 
 export function routeText(visited: Pick<OutingVisitStep, 'spot'>[]) {

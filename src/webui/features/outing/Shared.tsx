@@ -295,8 +295,8 @@ export function OutingDialog({ title, close, children, variant = '', turn }: {
 }) {
   const ref = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => focusOutingDialog(ref.current!), []);
-  const theme = document.querySelector<HTMLElement>('.cw-root[data-theme]')?.dataset.theme;
-  return createPortal(
+  const theme = typeof document !== 'undefined' ? document.querySelector<HTMLElement>('.cw-root[data-theme]')?.dataset.theme : undefined;
+  const dialog = (
     <div className={`cw-root cw-outing cw-outing-backdrop ${variant}`} data-theme={theme}
       onWheel={(e) => e.stopPropagation()} onClick={(e) => {
         e.stopPropagation();
@@ -335,9 +335,9 @@ export function OutingDialog({ title, close, children, variant = '', turn }: {
           </>}
         </div>
       </div>
-    </div>,
-    document.body,
+    </div>
   );
+  return typeof document === 'undefined' ? dialog : createPortal(dialog, document.body);
 }
 
 export type Photo = { galleryId: string; angle: string; dataUrl?: string };

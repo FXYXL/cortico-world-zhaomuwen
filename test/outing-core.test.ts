@@ -357,6 +357,40 @@ test('纪念墙旧循环卡片计入每年纪念日，倒数日仍按类型筛�
   assert.deepEqual(cards.filter((c) => matchesMilestoneKind(c, 'countdown')), [cards[3]]);
 });
 
+test('places 按目标时点排序并切换光影，跨夜与零点按目标时间判断，出发仍取当前时刻', async t => {
+  const { dataDir, ctx, call } = setup(t);
+  ctx.now = new Date('2026-04-03T23:00:00+08:00');
+  ctx.weather = null;
+  const place = '午后茶屋';
+  saveCustomOutingPlace(dataDir, { name: place, hours: { open: '10:00', close: '16:00' },
+    timeVibes: { afternoon: '阳光晒暖茶席', night: '月色映茶杯' } });
+  saveCustomOutingPlace(dataDir, { name: '深夜书屋', hours: { open: '22:00', close: '03:00' } });
+  assert.match(await call('places', { place }), /已打烊.*月色映茶杯/);
+  const afternoon = await call('places', { at: '14:00', all: true });
+  assert.match(afternoon, /^按 14:00 的营业状态与光影排序\n午后茶屋.*营业中.*阳光晒暖茶席/);
+  assert.match(afternoon, /深夜书屋.*已打烊/);
+  assert.match(await call('places', { at: '15:40', place }), /即将打烊/);
+  assert.match(await call('places', { at: '00:00' }), /^按 00:00 .*\n深夜书屋.*营业中/);
+  assert.equal(await call('places', { at: '24:01' }), await call('places'));
+  assert.match(await call('go', { place, at: '14:00' }), /已打烊/);
+});
+
+test('买菜地点只在专用列表和点查中出现，营业状态、地址与场景可查询并可出发', async t => {
+  const { dataDir, call } = setup(t);
+  const place = '柳林果店';
+  saveCustomOutingPlace(dataDir, { name: place, usage: 'market', sceneName: '梨花灯', geoMeta: { address: '柳林街8号' } });
+  await call('wish', { place });
+  await call('wish', { place: '白沙滩' });
+  for (const args of [{}, { all: true }, { theme: 'street' }, { purpose: 'outing' }]) {
+    assert.doesNotMatch(await call('places', args), /柳林果店/);
+  }
+  const markets = await call('places', { purpose: 'market' });
+  assert.match(markets, /柳林果店.*营业中.*柳林街8号.*梨花灯/);
+  assert.doesNotMatch(markets, /白沙滩|老街早市/);
+  assert.match(await call('places', { place }), /柳林果店.*柳林街8号/);
+  assert.match(await call('go', { place }), /抵达柳林果店/);
+});
+
 test('地点精选八处，合并同地待赴约备注，过滤时仍列出自由心愿', async (t) => {
   const { dataDir, call } = setup(t);
   assert.equal((await call('places')).split('\n').length, 8);
@@ -498,6 +532,7 @@ test('自由漫游按角落数决定步频和上限，逛完后只在静止三�
   s.visited.push({ spot: '水母厅', at: at(10), note: '' });
   assert.equal(evaluateOutingPulse(s, options(189)), null);
   assert.equal(evaluateOutingPulse(s, options(190))?.returning, true);
+  assert.match(evaluateOutingPulse(s, options(190))!.text, /明信片.*第一人称.*「你」/);
   assert.equal(evaluateOutingPulse({ ...s, returnReminded: true }, options(200)), null);
 });
 
@@ -559,6 +594,7 @@ test('离场提醒识别外出分类及非居家地点，写明下一段时间�
   const pulse = evaluateOutingPulse(s, { now: new Date(s.startedAt + 53 * 60_000), nextSegment })!;
   assert.ok(pulse.returning);
   assert.match(pulse.text, /【朝暮温 · 离场提醒】[\s\S]*16:00–17:00「读诗」 · 图书馆.*深海海洋馆.*companion_outing\(action="home"\)/);
+  assert.match(pulse.text, /明信片.*第一人称.*「你」/);
   assert.doesNotMatch(pulse.text, /该准备回家/);
 });
 

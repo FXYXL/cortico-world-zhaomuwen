@@ -29,11 +29,14 @@ import {
   Send,
   Sparkles,
   Sun,
+  UtensilsCrossed,
   Wand2,
 } from 'lucide-react';
+import { DINING_MODES } from '../../../dining/types';
 import { formatFriendlyDay, formatLocalClock, toErrorMessage } from '../../api/client';
 import type {
   CalendarDayDetailPayload,
+  CalendarDaySummary,
   CalendarGalleryItem,
   CalendarMonthPayload,
   MilestoneKind,
@@ -44,14 +47,15 @@ import type {
 import { CollapsibleSection } from '../../components/CollapsibleSection';
 import { MemoryCard } from '../../components/MemoryCard';
 import type { ModuleRuntimeProps } from '../../shell/types';
-import { GiftTags, TripMeta } from '../outing/Shared';
+import { MealReaderDialog } from '../dining/MealsTab';
+import { GiftTags, localMinute, TripMeta } from '../outing/Shared';
 import { TripReaderDialog } from '../outing/Trips';
 import { fetchFullGalleryImage, getFullImageCache, getThumbCache, setThumbCache } from '../../utils/viewCache';
 import { MilestoneWall } from './MilestoneWall';
 import { collectMilestoneNotes, MilestoneDetailModal } from './MilestoneDetailModal';
 
 type CalendarSubTab = 'month' | 'wall';
-type DetailSectionKey = 'weather' | 'outings' | 'gallery' | 'milestones' | 'todos' | 'actual' | 'plan' | 'journal' | 'memories';
+type DetailSectionKey = 'weather' | 'outings' | 'dining' | 'gallery' | 'milestones' | 'todos' | 'actual' | 'plan' | 'journal' | 'memories';
 
 const WEEKDAYS_MON = ['一', '二', '三', '四', '五', '六', '日'];
 const SHOW_GRID_MEMO = 'cw.cal.showGrid';
@@ -79,6 +83,49 @@ function WeatherGlyph({ code, size = 13 }: { code: number; size?: number }) {
   if (code === 0 || code === 1) return <Sun size={size} />;
   if (code === 2) return <CloudSun size={size} />;
   return <Cloud size={size} />;
+}
+
+export function DiningMark({ cell }: { cell: CalendarDaySummary }) {
+  if ((cell.diningCount ?? 0) <= 0) return null;
+  const title = [`食记 ×${cell.diningCount}`, cell.diningSummary?.join('、')].filter(Boolean).join(' · ');
+  return <span title={title} aria-label={title} style={{ display: 'inline-flex', color: 'var(--cw-amber)' }}>
+    <UtensilsCrossed size={13} />
+  </span>;
+}
+
+export function DayMealsSection({ meals, open, onToggle, ctx, petName, navigate }: Pick<ModuleRuntimeProps, 'ctx' | 'navigate'> & {
+  meals: CalendarDayDetailPayload['meals'];
+  open: boolean;
+  onToggle: (next: boolean) => void;
+  petName: string;
+}) {
+  const [readingId, setReadingId] = useState<string>();
+  if (!meals?.length) return null;
+  const meal = meals.find(item => item.id === readingId);
+  return <>
+    <CollapsibleSection compact title="当日食记" icon={<UtensilsCrossed size={13} />}
+      count={meals.length} open={open} onToggle={onToggle}>
+      <div className="cw-outing cw-stack-sm">
+        {meals.map(item => (
+          <button key={item.id} type="button" className="cw-card cw-stack-sm cw-outing-link cw-outing-paper"
+            onClick={() => setReadingId(item.id)}>
+            <span className="cw-outing-row">
+              <span className="cw-pill tone-warn">{item.mode === 'cook' ? '自己下厨' : DINING_MODES[item.mode]}</span>
+              <small>{localMinute(item.startedAt)} · {item.companion ? '和' + item.companion + '一起' : '独食'}</small>
+            </span>
+            <strong>{item.dishes.map(dish => dish.name).join('、')}</strong>
+            <span className="cw-outing-quote">{item.postcard || item.summary}</span>
+            <span>翻看食记 →</span>
+          </button>
+        ))}
+      </div>
+    </CollapsibleSection>
+    {meal && <MealReaderDialog key={meal.id} ctx={ctx} meal={meal} petName={petName}
+      close={() => setReadingId(undefined)} onOpenDining={() => {
+        setReadingId(undefined);
+        navigate('dining', { subTab: 'meals', date: meal.date, targetId: meal.id });
+      }} />}
+  </>;
 }
 
 export function CalendarView({
@@ -402,6 +449,7 @@ export function CalendarView({
     setSectionOpenMap({
       weather: open,
       outings: open,
+      dining: open,
       gallery: open,
       milestones: open,
       todos: open,
@@ -769,6 +817,7 @@ export function CalendarView({
                               <Compass size={13} />
                             </span>
                           )}
+                          <DiningMark cell={cell} />
                           {cell.actualCount > 0 && (
                             <span
                               className="cw-cal-dot"
@@ -952,6 +1001,10 @@ export function CalendarView({
                       </div>
                     </CollapsibleSection>
                   )}
+
+                  <DayMealsSection key={selectedDate} ctx={ctx} petName={petName} navigate={navigate}
+                    meals={dayDetail.meals} open={isSectionOpen('dining')}
+                    onToggle={(next) => setSectionOpenMap((prev) => ({ ...prev, dining: next }))} />
 
                   {/* 1.5 当日相册照片 */}
                   {(dayDetail.gallery?.length ?? 0) > 0 && (

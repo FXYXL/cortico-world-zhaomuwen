@@ -95,6 +95,31 @@ const EVENTS: EventDescribe[] = [
     trigger: 'flush',
   },
   {
+    type: 'companion.dining.shop',
+    description: { zh: '主人选择分享本次菜场采购。', en: 'The owner shared a grocery trip.' },
+    trigger: 'flush',
+  },
+  {
+    type: 'companion.dining.meal',
+    description: { zh: '一餐开始或收桌归档。', en: 'A meal started or was archived.' },
+    trigger: 'flush',
+  },
+  {
+    type: 'companion.dining.interact',
+    description: { zh: '餐桌投喂或分享。', en: 'A bite or a moment shared at the table.' },
+    trigger: 'flush',
+  },
+  {
+    type: 'companion.dining.pulse',
+    description: { zh: '下厨、用餐时的自动或手动轻唤，以及收桌提醒。', en: 'An automatic or manual cue to cook, enjoy a meal or clear the table.' },
+    trigger: 'debounce',
+  },
+  {
+    type: 'companion.dining.leftover',
+    description: { zh: '伴侣为主人留了一份饭。', en: 'The companion saved a portion for the owner.' },
+    trigger: 'flush',
+  },
+  {
     type: 'companion.outing.dress',
     description: { zh: '主人提醒伴侣出发前挑选外出服。', en: 'The owner asked the companion to dress for an outing.' },
     trigger: 'flush',

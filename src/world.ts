@@ -19,7 +19,20 @@ import {
   createSnapshotBackup, exportAssetBundle, importAssetBundle, listSnapshotBackups, restoreSnapshotBackup,
   type AssetBundleMode, type AssetBundleModule,
 } from './backup.ts';
-import { COMPANION_CONFIG_GROUPS, isLifeSegmentSpeakMode, type CompanionConfig, type SelfBeliefsOrder } from './config.ts';
+import { COMPANION_CONFIG_GROUPS, diningSettings, isLifeSegmentSpeakMode, type CompanionConfig, type SelfBeliefsOrder } from './config.ts';
+import { buildDiningEnvLine, readActiveDiningSession, readDiningNow, readDiningState, readPantry, writeDiningState, writePantry } from './dining/store.ts';
+import { attachDiningDrawPhotos, handleCompanionDiningTool, recordDiningSpeech, type DiningToolContext } from './dining/service.ts';
+import { DINING_MODES, DINING_SLOTS, type DiningMealRecord, type MarketKind } from './dining/types.ts';
+import { searchNearbyMarkets } from './dining/nearby-market.ts';
+import { diningQuickPicks, eatDuringOuting } from './dining/outing-bridge.ts';
+import { editDiningMeal, readDiningPanel, updateDiningCollection } from './dining/panel.ts';
+import { availableLeftovers, remainingLeftovers } from './dining/market.ts';
+import { buildManualDiningPulse, evaluateDiningPulse } from './dining/pulse.ts';
+import { POSTCARD_GUIDE } from './life/postcard.ts';
+import {
+  applyDiningDishSticker, diningDecoration, leaveRoomNoteForLeftover, placeDiningDishInRoom, removeDiningDishFromRoom,
+  syncRoomOnDiningFinish, syncRoomOnDiningStart,
+} from './dining/room-bridge.ts';
 import {
   advance, agendaLine, createInitialState, currentItem, generateAgenda, isSleeping, moodLabel,
   upcomingItem, type AgendaItem, type CompanionState, type PendingTrigger,
@@ -32,7 +45,7 @@ import {
   resolveOutingTimePhase, resolvePlaceSceneName, searchOutingNearby, type OutingToolContext,
 } from './outing/service.ts';
 import {
-  clearNearbyCache, collectNearbyPlace, fetchAmapPoiPhotos, fetchAmapStaticMap, fetchNearbyPhotoDataUrl, findCachedNearbyPlace, NEARBY_DISABLED,
+  clearNearbyCache, collectNearbyPlace, fetchAmapPoiPhotos, fetchAmapStaticMap, fetchNearbyPhotoDataUrl, findCachedNearbyPlace, findCachedMarket, NEARBY_DISABLED,
 } from './outing/nearby.ts';
 import { BUILTIN_OUTING_PLACES } from './outing/presets.ts';
 import { parseClockMinutes } from './life/schedule.ts';
@@ -72,7 +85,7 @@ import { formatLocal, hmToMinutes, humanSpan, inWindow, localParts, startOfLocal
 import { buildLocalHolidaysForYear } from './life/chinese-calendar.ts';
 import { LifeService } from './life/bridge.ts';
 import { appendDayActual } from './life/store.ts';
-import { readMilestones, upsertMilestone } from './life/milestones.ts';
+import { matchMilestonesForDate, readMilestones, upsertMilestone } from './life/milestones.ts';
 import {
   addStudioEntryImage,
   isValidChibiPose,
@@ -295,6 +308,7 @@ export function imageHasContent(path: string): boolean {
 
 interface OutingPanelAction {
   result: OutingActionResult;
+  market?: boolean;
   deferred?: DeferredOutingSegment;
   invitation?: string;
 }
@@ -423,6 +437,7 @@ export class CompanionWorld implements World {
   /** 主动回执与同游共用本轮输出，仅缓存可见话语工具的参数。 */
   private turnSpeechText = '';
   private turnTools: Array<{ id: string; name: string; args: string }> = [];
+  private lastDiningInputAt = 0;
   private lastOutingInputAt = 0;
   private lastOutingEventAt = 0;
   private wakeReason = '';
@@ -508,6 +523,7 @@ export class CompanionWorld implements World {
     this.refreshState();
     const cfg = this.cfg();
     const outing = cfg.builtinOutingEnabled === true ? buildOutingEnvLine(this.dataDir) : '';
+    const dining = cfg.builtinDiningEnabled === true ? buildDiningEnvLine(this.dataDir) : '';
     const count = this.countToday();
     const gates = cfg.proactiveEnabled
       ? `主动联系：开启。由生活/状态事件触发，同一由头 6 小时内不重复；免打扰 ${cfg.quietStart}-${cfg.quietEnd}；每天最多 ${cfg.proactiveDailyCap || '不限'} 次。`
@@ -515,7 +531,7 @@ export class CompanionWorld implements World {
     return {
       'companion.gates': gates,
       'companion.styleNote': trimText(cfg.styleNote, 600),
-      'companion.lifeSummary': [this.life.envSummary(), outing].filter(Boolean).join('\n'),
+      'companion.lifeSummary': [this.life.envSummary(), outing, dining].filter(Boolean).join('\n'),
     };
   }
 
@@ -528,6 +544,7 @@ export class CompanionWorld implements World {
       if (spec.name === 'companion_draw' && !cfg.builtinImggenEnabled) return false;
       if (spec.name === 'companion_room' && !cfg.builtinRoomEnabled) return false;
       if (spec.name === 'companion_outing' && cfg.builtinOutingEnabled !== true) return false;
+      if (spec.name === 'companion_dining' && cfg.builtinDiningEnabled !== true) return false;
       if (spec.name === 'companion_idle_decide' && !cfg.idleActivitiesEnabled) return false;
       if (spec.name === 'companion_proactive' && !cfg.exposeMaintenanceTools) return false;
       if (spec.name === 'companion_memory' && (!cfg.memoryEnabled || !cfg.exposeMaintenanceTools)) return false;
@@ -617,6 +634,10 @@ export class CompanionWorld implements World {
       }
       case 'companion_draw':
         return handleImggenTool(this.dataDir, args, this.studioDrawHooks());
+      case 'companion_dining': {
+        if (this.cfg().builtinDiningEnabled !== true) return Promise.resolve('朝暮小灶未开启。');
+        return handleCompanionDiningTool(this.diningContext(args), args);
+      }
       case 'companion_outing':
         if (this.cfg().builtinOutingEnabled !== true) return Promise.resolve('内置漫游未开启。');
         this.lastOutingInputAt = Date.now();
@@ -625,7 +646,7 @@ export class CompanionWorld implements World {
         const live = this.life.getTodayDashboardLive(new Date());
         return Promise.resolve(
           handleRoomTool(this.dataDir, args, {
-            outingEnabled: this.cfg().builtinOutingEnabled === true,
+            outingEnabled: this.cfg().builtinOutingEnabled === true, diningEnabled: this.cfg().builtinDiningEnabled === true,
             tz: this.tz(),
             sleeping: this.state.sleeping,
             activity: this.state.activity,
@@ -708,6 +729,7 @@ export class CompanionWorld implements World {
             'studio_imggen_overview', 'studio_gallery_image',
             'studio_comfy_probe', 'studio_comfy_queue',
             'room_snapshot', 'room_preset_sprite',
+            ...(this.cfg().builtinDiningEnabled === true ? ['dining_overview', 'dining_menu', 'dining_roll', 'dining_nearby_markets'] : []),
             'outing_overview', 'outing_keepsake_detail', 'outing_nearby_search', 'outing_nearby_map', 'outing_nearby_secret_status',
             ...(this.cfg().builtinOutingEnabled === true && this.cfg().outingNearbyEnabled === true ? ['outing_nearby_photo', 'outing_nearby_poi_photos'] : []),
             'backup_list',
@@ -733,6 +755,8 @@ export class CompanionWorld implements World {
               const key = path.startsWith('worlds.chaomuwen-xishuwen.') ? path.slice('worlds.chaomuwen-xishuwen.'.length) : '';
               if (!key || !COMPANION_CONFIG_GROUPS.some((group) => Object.hasOwn(group.schema.properties, path))) continue;
               if (key === 'lifeSegmentSpeakMode' && !isLifeSegmentSpeakMode(value)) continue;
+              if (key === 'diningCookPace' && value !== 'light' && value !== 'guided') continue;
+              if ((key === 'builtinDiningEnabled' || key === 'diningNearbyMarketEnabled') && typeof value !== 'boolean') continue;
               (patch as Record<string, unknown>)[key] = value;
               count += 1;
             }
@@ -1476,6 +1500,245 @@ export class CompanionWorld implements World {
     return undefined;
   }
 
+  private diningHooks(): NonNullable<DiningToolContext['hooks']> {
+    return {
+      onStart: session => {
+        if (this.cfg().builtinRoomEnabled && !this.getActiveOuting()) syncRoomOnDiningStart(this.dataDir, session);
+      },
+      onLeftover: leftover => {
+        if (this.cfg().builtinRoomEnabled) leaveRoomNoteForLeftover(this.dataDir, leftover);
+      },
+      onFinish: meal => {
+        const cfg = this.cfg();
+        if (cfg.builtinDiningEnabled !== true) return;
+        if (cfg.builtinRoomEnabled && !meal.outingTripId && !meal.quickBite) syncRoomOnDiningFinish(this.dataDir, meal);
+        if (!cfg.lifeEngineEnabled) return;
+        const slot = DINING_SLOTS[meal.mealSlot] || meal.mealSlot;
+        appendDayActual(this.dataDir, meal.date, {
+          sourceRef: 'dining:' + meal.id, at: meal.endedAt, category: 'meal',
+          hm: formatLocal(new Date(meal.endedAt).toISOString(), this.tz()).slice(-5),
+          activity: [slot, meal.quickBite ? '顺手投喂' : DINING_MODES[meal.mode], meal.companion && '和' + meal.companion + '一起'].filter(Boolean).join(' · '),
+          note: [meal.dishes.map(d => d.name).join('、'), meal.summary].join(' · '),
+        });
+      },
+    };
+  }
+
+  private diningContext(args: Record<string, unknown>): DiningToolContext {
+    const cfg = this.cfg();
+    const settings = diningSettings(cfg);
+    const nearby = settings.diningNearbyMarketEnabled && cfg.builtinOutingEnabled === true && cfg.outingNearbyEnabled === true;
+    const outing = cfg.builtinOutingEnabled && (args.mode === 'dine_out' || args.action === 'shop')
+      ? readOutingState(this.dataDir).session : null;
+    const now = new Date();
+    const segment = args.action === 'cook' || args.action === 'eat' ? this.life.getTodayDashboardLive(now)?.currentSegment : null;
+    const hooks = this.diningHooks();
+    if (['cook', 'eat', 'feed', 'add_dish'].includes(String(args.action))) hooks.onChange = () => { this.lastDiningInputAt = Date.now(); };
+    return {
+      dataDir: this.dataDir, tz: this.tz(), now, weather: this.state.weather, ...settings, hooks,
+      segmentEndMinutes: parseClockMinutes(segment?.end) ?? undefined,
+      useNearbyCache: nearby,
+      outingPlace: args.mode === 'dine_out' ? outing?.placeName : undefined,
+      activeMarket: outing?.place.usage === 'market' ? outing.placeName : undefined,
+      nearbyMarket: nearby && (args.action === 'fridge' || args.action === 'shop')
+        ? findCachedMarket(this.dataDir) ?? listOutingPlaces(this.dataDir).find(p => p.source === 'nearby' && /菜场|菜市场|农贸|生鲜/.test(p.name))?.name
+        : undefined,
+      isAnniversary: date => cfg.lifeEngineEnabled && matchMilestonesForDate(readMilestones(this.dataDir), date).length > 0,
+    };
+  }
+
+  private async handleDiningPanelMethod(method: string, args: unknown[]) {
+    const cfg = this.cfg();
+    if (cfg.builtinDiningEnabled !== true) throw new Error('朝暮小灶未开启');
+    const dir = this.dataDir;
+    const first = args[0];
+    const p: Record<string, unknown> = typeof first === 'string' ? { id: first }
+      : first && typeof first === 'object' && !Array.isArray(first) ? { ...first } : {};
+    for (const key of ['notify', 'forOwner', 'together', 'starred', 'setCover', 'clearCover', 'unbind', 'placeInRoom', 'ai']) {
+      if (p[key] !== undefined && typeof p[key] !== 'boolean') throw new Error('请检查开关参数：' + key);
+    }
+    for (const key of ['dish', 'dishId', 'note', 'text', 'action', 'mealId', 'sessionId', 'galleryId', 'roomId', 'label', 'marketName', 'sceneRef']) {
+      if (p[key] !== undefined && typeof p[key] !== 'string') throw new Error('请检查文字参数：' + key);
+    }
+    for (const value of [p.dishes, p.ingredients, p.galleryIds]) {
+      if (value !== undefined && (!Array.isArray(value) || value.length > 100 || value.some(v => !trimText(v)))) {
+        throw new Error('请检查菜品、食材或照片列表');
+      }
+    }
+    if (method === 'dining_nearby_markets') {
+      return searchNearbyMarkets({
+        dataDir: dir, weatherSnapshot: this.state.weather, weatherCity: cfg.weatherCity,
+        outingNearbyEnabled: cfg.builtinOutingEnabled === true && cfg.outingNearbyEnabled === true,
+        diningNearbyMarketEnabled: diningSettings(cfg).diningNearbyMarketEnabled,
+        outingNearbyAnchor: cfg.outingNearbyAnchor, outingNearbyRadiusKm: cfg.outingNearbyRadiusKm,
+        kind: (p.kind ?? p.marketKind ?? p.category ?? 'all') as MarketKind,
+        area: trimText(p.area), query: trimText(p.query), sort: p.sort === 'weight' ? 'weight' : 'distance',
+        latitude: p.latitude as number | undefined, longitude: p.longitude as number | undefined,
+        radiusKm: p.radiusKm as number | undefined, page: p.page as number | undefined,
+      });
+    }
+    if (method === 'dining_shop' && p.tripMode !== undefined && p.tripMode !== 'together' && p.tripMode !== 'companion') {
+      throw new Error('请选择一起逛菜场或让伴侣去买菜');
+    }
+    if (method === 'dining_menu' || method === 'dining_roll' || method === 'dining_overview') {
+      const data = readDiningPanel(this.diningContext({ action: method === 'dining_overview' ? 'fridge' : 'menu' }), method, p);
+      if (method !== 'dining_overview') return data;
+      const room = cfg.builtinRoomEnabled ? readRoomState(dir) : null;
+      const spaces = room ? listRoomSpaces(room) : [];
+      const roomsSummary = room ? summarizeRooms(spaces, inferRoomPresence({
+        state: room, sleeping: this.state.sleeping, activity: this.state.activity, location: this.state.location,
+        currentSegment: this.life.getTodayDashboardLive(new Date())?.currentSegment,
+      }).roomId) : [];
+      const placements = Object.fromEntries(spaces.flatMap(space => space.objects.filter(o => o.id.startsWith('dining:'))
+        .map(o => [o.id.slice(7), { roomId: space.id, objectId: o.id, label: o.label }])));
+      return { ...data, roomsSummary, placements };
+    }
+    if (method === 'outing_dining_bite') {
+      if (cfg.builtinOutingEnabled !== true) throw new Error('内置漫游未开启');
+      const result = await eatDuringOuting(this.diningContext(p), p);
+      const delivered = p.notify !== false && await this.pushInternalEvent('companion.outing.interact',
+        '【朝暮温 · 同游尝鲜】在「' + result.session.placeName + '」，主人' + result.message + '\n这一口尝起来怎么样？',
+        { tripId: result.session.id, mealId: result.meal.id }, 'flush');
+      return { ...result, delivered };
+    }
+    if (method.startsWith('dining_meal_')) return editDiningMeal(dir, method, p);
+    if (['dining_pantry_remove', 'dining_leftover_remove', 'dining_profile_update', 'dining_wish_add', 'dining_wish_toggle',
+      'dining_wish_delete', 'dining_dish_delete', 'dining_dish_like', 'dining_favorite_market_set', 'dining_market_collect_outing',
+      'dining_ingredient_save', 'dining_ingredient_delete'].includes(method)) return updateDiningCollection(dir, method, p);
+    if (['dining_dish_set_sticker', 'dining_dish_place_room', 'dining_dish_remove_room'].includes(method)) {
+      if (!cfg.builtinRoomEnabled && (method !== 'dining_dish_set_sticker' || p.placeInRoom === true)) {
+        throw new Error('内置小房间未开启');
+      }
+      const key = trimText(p.dishId ?? p.id ?? p.dish);
+      const { dish } = diningDecoration(dir, key);
+      if (method === 'dining_dish_remove_room') return { ok: removeDiningDishFromRoom(dir, key) };
+      const opts = { roomId: trimText(p.roomId), label: trimText(p.label), x: p.x as number, y: p.y as number };
+      if (method === 'dining_dish_place_room') return { ok: true, placement: placeDiningDishInRoom(dir, key, opts) };
+      let asset: string;
+      if (p.ai === true) {
+        if (!cfg.builtinImggenEnabled) throw new Error('生图工坊未开启');
+        const res = await executeStudioDraw(dir, {
+          prompt: '单个Q版美食贴纸，' + dish.name + '，柔和暖色，白色描边，纯白背景，无字，' + trimText(p.prompt),
+          profileId: trimText(p.profileId) || undefined, galleryCategory: 'room_object', autoWardrobe: false,
+          count: 1, asyncMode: false, source: 'panel',
+        }, this.studioDrawHooks());
+        if (!res.records.length) throw new Error(res.message || '未生成美食贴纸');
+        p.galleryId = res.records[0].id;
+      }
+      if (p.galleryId) {
+        const image = readGalleryImageDataUrl(dir, trimText(p.galleryId));
+        if (!image.ok) throw new Error('找不到这张贴纸原图');
+        asset = saveRoomAsset(dir, image.dataUrl, 'dish').filename;
+      } else if (typeof p.dataUrl === 'string') asset = saveRoomAsset(dir, p.dataUrl, 'dish').filename;
+      else if (typeof p.asset === 'string') asset = p.asset.trim();
+      else throw new Error('请提供贴纸图片、相册编号或文件名');
+      const item = applyDiningDishSticker(dir, key, asset, cfg.builtinRoomEnabled && p.placeInRoom === undefined);
+      return { ok: true, ...item, ...(p.placeInRoom === true && { placement: placeDiningDishInRoom(dir, key, opts) }) };
+    }
+    if (method === 'dining_leftover_claim') {
+      const pantry = readPantry(dir);
+      const now = Date.now();
+      const item = availableLeftovers(pantry, now, false).find(i => i.id === (p.leftoverId ?? p.id));
+      if (!item) throw new Error('暖心格里没有这份留饭，或已领取、已过期');
+      item.eatenAt = now;
+      writePantry(dir, pantry);
+      const message = ['主人吃掉了你留在冰箱暖心格的「' + item.dishName + '」。' + trimText(p.note),
+        remainingLeftovers(pantry, now, false)].filter(Boolean).join('\n');
+      const delivered = p.notify !== false && await this.pushInternalEvent('companion.dining.leftover', message, { leftoverId: item.id });
+      return { ok: true, leftover: item, message, delivered };
+    }
+    const state = readDiningState(dir);
+    const session = state.session;
+    if (p.sessionId && session?.id !== p.sessionId) throw new Error('餐桌已变化，请刷新后再试');
+    if (method === 'dining_pulse') {
+      if (!session) return { ok: false, message: '现在没有进行中的餐桌。' };
+      if (session.companion) return { ok: false, message: '已经在一起吃饭啦，直接跟她聊聊吧。' };
+      const pulse = buildManualDiningPulse(session, { now: new Date(), tz: this.tz() });
+      writeDiningState(dir, state);
+      const delivered = await this.pushInternalEvent('companion.dining.pulse', pulse.text, { sessionId: session.id }, 'flush');
+      return { ok: true, session, delivered, message: delivered ? '已轻轻喊她啦～' : '已轻唤，宿主尚未确认送达。' };
+    }
+    const note = trimText(p.note ?? p.text, 500);
+    if (method === 'dining_ask_finish' || (method === 'dining_interact' && !p.forOwner && p.kind !== 'feed' && p.kind !== 'leftover')) {
+      if (!session) throw new Error('还没有开饭');
+      const table = session.dishes.map(d => d.name).join('、');
+      let message: string;
+      if (method === 'dining_ask_finish') {
+        if (session.stage === 'cooking') throw new Error('还在下厨，先装盘吧');
+        message = '主人想请你亲笔写下这顿「' + table + '」的食记。' + note
+          + '请调用 companion_dining(action="finish")，用 note 写摘要、postcard 写寄语，顺便用 rating(1-5) 给这顿饭打个分；如果有特别喜欢的菜或新忌口，也可以调 profile 记下。'
+          + POSTCARD_GUIDE;
+      } else {
+        const action = trimText(p.action, 500);
+        if (p.joinAs !== undefined) {
+          if (session.companion || !trimText(p.joinAs)) throw new Error('请确认当前是独食，并填写同行人');
+          session.companion = trimText(p.joinAs, 80);
+        }
+        const galleryId = trimText(p.galleryId);
+        if (galleryId && !session.photos.some(photo => photo.id === galleryId)) throw new Error('这张照片不在餐桌上');
+        if ((!action && !note) || (p.kind && !['action', 'say', 'combo'].includes(String(p.kind)))) throw new Error('请写一句话或一个动作');
+        const kind = action && note ? 'combo' : action || p.kind === 'action' ? 'action' : 'say';
+        const text = note || action;
+        session.interactions.push({
+          at: Date.now(), kind, by: 'owner', target: 'companion', forOwner: false, dishId: session.dishes[0].id,
+          text, note: text, ...(kind === 'combo' && { action }), ...(galleryId && { galleryId }),
+        });
+        writeDiningState(dir, state);
+        message = '【朝暮小灶 · 餐桌互动】主人' + [action, note && '说：「' + note + '」'].filter(Boolean).join('，');
+        if (galleryId) message += '\n说的是这张餐桌图卡：' + galleryId;
+        const request = action + note;
+        if (!galleryId && !/别拍|不(?:要|想|用|必)?拍|先不拍/.test(request)
+          && (requestsOutingPhoto(request) || /拍一?张|手机先吃|给手机吃/.test(request))) {
+          message += '\n可用 companion_draw 拍下这一桌：' + table + '。餐桌场景：'
+            + [session.placeName || '家里的餐桌', DINING_MODES[session.mode], session.mealSlot, session.weatherText,
+              session.kitchenTwist, session.companion].filter(Boolean).join(' · ');
+        }
+      }
+      this.lastDiningInputAt = Date.now();
+      const delivered = (method === 'dining_ask_finish' || p.notify !== false)
+        && await this.pushInternalEvent('companion.dining.interact', message, { sessionId: session.id });
+      return { ok: true, session, delivered, message };
+    }
+    const actions: Record<string, string> = {
+      dining_cook: 'cook', dining_eat: 'eat', dining_finish: 'finish', dining_shop: 'shop',
+      dining_add_dish: 'add_dish', dining_quick_bite: 'quick_bite',
+      dining_feed: 'feed', dining_interact: 'feed', dining_dish_save: 'save_dish',
+    };
+    const action = actions[method];
+    if (!action) throw new Error('未知小灶动作：' + method);
+    const input = {
+      ...p, action, note, feedAction: p.action, dish: p.dish ?? p.dishId ?? p.name ?? p.leftoverId ?? (action === 'quick_bite' ? p.ingredientId : undefined),
+      ingredients: p.ingredients ?? (p.ingredientId ? [p.ingredientId] : undefined),
+      target: p.target ?? 'companion', forOwner: p.forOwner === true || (p.kind === 'leftover' && p.target !== 'companion'),
+      like: Array.isArray(p.flavors) ? p.flavors.join('、') : p.like,
+    };
+    const ctx = this.diningContext(input);
+    let changed = false;
+    let purchaseDelivered = false;
+    let meal: DiningMealRecord | undefined;
+    const hooks = ctx.hooks!;
+    ctx.fromPanel = true;
+    ctx.hooks = {
+      ...hooks,
+      onChange: () => { changed = true; hooks.onChange?.(); },
+      onPurchase: async message => {
+        purchaseDelivered = await this.pushInternalEvent('companion.dining.shop', message, { tripMode: p.tripMode ?? 'together' });
+      },
+      onFinish: record => { meal = record; return hooks.onFinish?.(record); },
+    };
+    const message = await handleCompanionDiningTool(ctx, input);
+    if (!changed) return { ok: false, message };
+    const current = readDiningState(dir).session;
+    const event = action === 'quick_bite' ? 'interact'
+      : action === 'feed' ? input.forOwner || p.kind === 'leftover' ? 'leftover' : 'interact' : 'meal';
+    const delivered = purchaseDelivered || (p.notify !== false && ['feed', 'cook', 'eat', 'finish', 'add_dish', 'quick_bite'].includes(action)
+      && await this.pushInternalEvent('companion.dining.' + event,
+        action === 'quick_bite' ? '【朝暮小灶 · 顺手投喂】' + message
+          : action === 'feed' && event === 'interact' ? '【朝暮小灶 · 餐桌投喂】' + message : '【朝暮小灶】主人在餐桌上：' + message,
+        { sessionId: meal?.id ?? current?.id }));
+    return { ok: true, session: current, meal, message, delivered };
+  }
+
   private getActiveOuting() {
     if (this.cfg().builtinOutingEnabled !== true) return null;
     const { session } = readOutingState(this.dataDir);
@@ -1528,7 +1791,7 @@ export class CompanionWorld implements World {
     const segment = action === 'go' ? live?.currentSegment : null;
     return {
       dataDir: this.dataDir, tz: this.tz(), weather: this.state.weather, hooks: this.outingHooks(panel),
-      now, builtinRoomEnabled, lifeEngineEnabled,
+      now, builtinRoomEnabled, lifeEngineEnabled, builtinDiningEnabled: this.cfg().builtinDiningEnabled === true,
       nextSegment: live?.nextSegment,
       segmentEndMinutes: segment?.category === 'outing' ? parseClockMinutes(segment.end) ?? undefined : undefined,
       outingNearbyEnabled, outingNearbyAnchor, outingNearbyRadiusKm, weatherCity,
@@ -1566,6 +1829,9 @@ export class CompanionWorld implements World {
       keepsakes = readOutingKeepsakes(dataDir);
     }
     return {
+      ...(this.cfg().builtinDiningEnabled === true && state.session && {
+        diningQuickPicks: diningQuickPicks(dataDir, state.session, local.hour),
+      }),
       ...state, places, wishes, currentOutfit, ownerName: this.currentProfile()?.name || '',
       isCurrentOutfitLoungewear: isLoungewearOutfit(dataDir, currentOutfit, outfits),
       outfitOptions: outfits.map((entry) => ({ name: entry.name, isLoungewear: isLoungewearEntry(entry) })),
@@ -1584,6 +1850,7 @@ export class CompanionWorld implements World {
   private async runOutingPanelAction(args: Record<string, unknown>): Promise<OutingActionResult> {
     const result: OutingActionResult = { ok: false, message: '' };
     const panel: OutingPanelAction = { result };
+    if (args.action === 'home') panel.market = readOutingState(this.dataDir).session?.place.usage === 'market';
     result.message = await handleCompanionOutingTool(this.outingContext(args.action, panel), args);
     result.ok = Boolean(result.session ?? result.trip);
     const notice = args.notify !== false && this.cfg().builtinOutingEnabled === true
@@ -1596,7 +1863,7 @@ export class CompanionWorld implements World {
     return result;
   }
 
-  private async notifyOutingPanelAction(args: Record<string, unknown>, { result, invitation }: OutingPanelAction) {
+  private async notifyOutingPanelAction(args: Record<string, unknown>, { result, invitation, market }: OutingPanelAction) {
     const record = result.session ?? result.trip;
     if (!record) return;
     const who = outingOwnerLabel(record.companion);
@@ -1609,7 +1876,9 @@ export class CompanionWorld implements World {
       const finish = result.leaving
         ? `${who}帮你收好了「${record.placeName}」的手账，接下来还在外面，按下一段安排慢慢走吧。`
         : `${who}带你从「${record.placeName}」回家啦，手账已经收好，和他聊聊最喜欢的那一幕吧。`;
-      message = `${finish}${changed}\n${args.action === 'go' ? result.message : result.trip.postcard}`;
+      message = `${finish}${changed}\n${args.action === 'go' || market ? result.message : result.trip.postcard}`;
+    } else if (result.session?.place.usage === 'market') {
+      message = (record.companion ? who + '正和你一起买菜。' : '主人邀你去买菜。') + changed + '\n' + result.message;
     } else if (action === 'go') {
       message = record.companion
         ? `${who}拉着你一起出发去「${record.placeName}」啦，快回应他一声，一起慢慢逛吧！`
@@ -1709,6 +1978,7 @@ export class CompanionWorld implements World {
         if (!session) return { ok: false, message: '现在没有进行中的漫游。' };
         const now = new Date();
         const pulse = buildManualOutingPulse(session, {
+          builtinDiningEnabled: this.cfg().builtinDiningEnabled === true,
           now, tz: this.tz(), weather: this.state.weather, visits: state.footprints[session.placeId]?.visitCount,
           nextSegment: this.life.getTodayDashboardLive(now)?.nextSegment,
         });
@@ -1750,7 +2020,7 @@ export class CompanionWorld implements World {
         } else {
           message = `【朝暮温 · 准备回家】${who}准备带你从「${session.placeName}」回家啦。${askText ? `他对你说：「${askText}」` : ''}请用 ${homeCall} 亲笔写下这趟的手账感言和明信片收好，再和他聊聊最喜欢的那一幕吧~`;
         }
-        const delivered = await this.pushInternalEvent('companion.outing.home', message, {
+        const delivered = await this.pushInternalEvent('companion.outing.home', message + '\n' + POSTCARD_GUIDE, {
           tripId: session.id, handoff: true, finishMode,
         }, 'flush');
         return {
@@ -1961,7 +2231,7 @@ export class CompanionWorld implements World {
     const openPromises = openTodos.filter((t) => t.track === 'promise');
     return buildRoomSnapshot({
       dataDir: this.dataDir,
-      outingEnabled: this.cfg().builtinOutingEnabled === true,
+      outingEnabled: this.cfg().builtinOutingEnabled === true, diningEnabled: this.cfg().builtinDiningEnabled === true,
       tz: this.tz(),
       now,
       sleeping: this.state.sleeping,
@@ -1996,11 +2266,16 @@ export class CompanionWorld implements World {
       return { ...result, backups: listSnapshotBackups(this.dataDir) };
     }
     if (method === 'asset_bundle_export') {
-      const bundle = exportAssetBundle(this.dataDir, (list[0] as { modules: AssetBundleModule[] })?.modules);
+      const modules = (list[0] as { modules: AssetBundleModule[] })?.modules;
+      if (this.cfg().builtinDiningEnabled !== true && modules?.includes('dining_custom')) throw new Error('朝暮小灶未开启');
+      const bundle = exportAssetBundle(this.dataDir, modules);
       return { ok: true, bundle };
     }
     if (method === 'asset_bundle_import') {
       const input = list[0] as { bundle: unknown; mode?: AssetBundleMode };
+      if (this.cfg().builtinDiningEnabled !== true && (input?.bundle as { data?: { dining_custom?: unknown } })?.data?.dining_custom) {
+        throw new Error('朝暮小灶未开启');
+      }
       return importAssetBundle(this.dataDir, input?.bundle, input?.mode);
     }
     if (method === 'context_preview') {
@@ -2047,6 +2322,7 @@ export class CompanionWorld implements World {
       this.save(true);
       return { ok: true, ignoredUserModelKeys: [...ignoredSet] };
     }
+    if (method.startsWith('dining_') || method === 'outing_dining_bite') return this.handleDiningPanelMethod(method, list);
     if (method.startsWith('outing_')) return this.handleOutingPanelMethod(method, list);
     const lifeHandled = await this.life.handlePanelMethod(method, list);
     if (lifeHandled !== undefined) return lifeHandled;
@@ -2198,6 +2474,7 @@ export class CompanionWorld implements World {
         upcomingMilestones: this.life.listUpcomingMilestones(p.date, 30),
         journalConfig: this.life.getJournalConfig(),
         builtins: {
+          dining: this.cfg().builtinDiningEnabled === true,
           outing: this.cfg().builtinOutingEnabled === true,
           outingNearby: this.cfg().builtinOutingEnabled === true && this.cfg().outingNearbyEnabled === true,
           wardrobe: this.cfg().builtinWardrobeEnabled === true,
@@ -2205,12 +2482,13 @@ export class CompanionWorld implements World {
           room: this.cfg().builtinRoomEnabled === true,
           roomShowInNow: this.cfg().roomShowInNow !== false,
         },
+        diningNow: this.cfg().builtinDiningEnabled === true ? readDiningNow(this.dataDir) : undefined,
         wardrobeNow: this.cfg().builtinWardrobeEnabled ? readWardrobeState(this.dataDir) : null,
         roomUnreadNotesCount: this.cfg().builtinRoomEnabled ? countUnreadCompanionNotes(readRoomState(this.dataDir)) : 0,
         roomPreview: this.cfg().builtinRoomEnabled && this.cfg().roomShowInNow !== false
           ? buildRoomNowPreview({
               dataDir: this.dataDir,
-              outingEnabled: this.cfg().builtinOutingEnabled === true,
+              outingEnabled: this.cfg().builtinOutingEnabled === true, diningEnabled: this.cfg().builtinDiningEnabled === true,
               tz: this.tz(),
               now,
               sleeping: this.state.sleeping,
@@ -2633,7 +2911,7 @@ export class CompanionWorld implements World {
     return {
       onEvent: (event) => {
         if (this.wakeTracking) this.wakeTracking.lastAt = new Date().toISOString();
-        else if (this.cfg().builtinOutingEnabled !== true) return;
+        else if (this.cfg().builtinOutingEnabled !== true && this.cfg().builtinDiningEnabled !== true) return;
         if (event.type === 'response.output_text.delta') {
           const delta = (event as { delta?: string }).delta;
           if (delta) this.turnSpeechText += delta;
@@ -2676,6 +2954,10 @@ export class CompanionWorld implements World {
       this.lastOutingEventAt = Date.now();
       this.lastOutingInputAt = this.lastOutingEventAt;
     }
+    if (outcome === 'delivered' && this.cfg().builtinDiningEnabled === true
+      && events.some(event => event.source === this.id && event.type.startsWith('companion.dining.'))) {
+      this.lastDiningInputAt = Date.now();
+    }
     const wake = events.find((event) => event.type === 'companion.proactive' && event.source === this.id);
     if (!wake) return;
     if (outcome === 'discarded') {
@@ -2712,6 +2994,9 @@ export class CompanionWorld implements World {
       const hadTool = this.turnTools.length > 0;
       this.clearTurnOutput();
       if (this.finalizeWake(now, direct, toolSpeech, hadTool)) this.save(true);
+      if (this.cfg().builtinDiningEnabled === true && (direct || toolSpeech.length)) {
+        recordDiningSpeech(this.dataDir, [...toolSpeech, direct], now.getTime(), this.lastDiningInputAt);
+      }
       if (this.cfg().builtinOutingEnabled === true && (direct || toolSpeech.length)) {
         const lastInputAt = Math.max(this.lastOutingInputAt, lastUser ?? 0, Date.parse(this.state.lastTalkAt ?? '') || 0);
         recordOutingSpeech(this.dataDir, [...toolSpeech, direct], now.getTime(), lastInputAt, this.lastOutingEventAt);
@@ -2758,9 +3043,13 @@ export class CompanionWorld implements World {
     const inferredWorkspace = join(this.dataDir, '..', '..', 'workspace');
     return {
       queue: this.comfyQueue,
-      ...(this.cfg().builtinOutingEnabled === true && {
+      ...((this.cfg().builtinOutingEnabled === true || this.cfg().builtinDiningEnabled === true) && {
         onImagesSaved: (records: StudioGalleryRecord[], { source }: { source: 'tool' | 'panel' }) => {
-          if (this.cfg().builtinOutingEnabled === true) attachOutingDrawPhotos(this.dataDir, records, source);
+          try {
+            if (this.cfg().builtinOutingEnabled === true) attachOutingDrawPhotos(this.dataDir, records, source);
+          } finally {
+            if (this.cfg().builtinDiningEnabled === true) attachDiningDrawPhotos(this.dataDir, records, source);
+          }
         },
       }),
       workspaceDir: existsSync(inferredWorkspace) ? inferredWorkspace : undefined,
@@ -2849,6 +3138,29 @@ export class CompanionWorld implements World {
     this.save(false);
   }
 
+  private async tickDining(now: Date): Promise<void> {
+    const cfg = this.cfg();
+    if (this.state.sleeping || inWindow(localParts(now, this.tz()).minutes, cfg.quietStart, cfg.quietEnd)) return;
+    const session = readActiveDiningSession(this.dataDir);
+    if (!session) return;
+    const pulse = evaluateDiningPulse(session, {
+      now, tz: this.tz(),
+      lastUserAt: Math.max(this.lastDiningInputAt, this.probeLastUser(now.getTime()) ?? 0, Date.parse(this.state.lastTalkAt ?? '') || 0),
+    });
+    if (!pulse) return;
+    const delivered = await this.pushInternalEvent('companion.dining.pulse', pulse.text, { sessionId: session.id }, 'debounce');
+    // 投递期间可能已经换桌、装盘或手动轻唤，保留最新互动和进度。
+    const current = readDiningState(this.dataDir);
+    const active = current.session;
+    if (!active || active.id !== session.id || active.stage !== session.stage || active.lastPulseAt !== session.lastPulseAt) return;
+    active.lastPulseAt = now.getTime();
+    if (delivered) {
+      if (pulse.finishing) active.finishReminded = true;
+      else active.pulseCount = (active.pulseCount ?? 0) + 1;
+    }
+    writeDiningState(this.dataDir, current);
+  }
+
   private async tickOuting(now: Date, nextSegment?: OutingToolContext['nextSegment']): Promise<void> {
     const cfg = this.cfg();
     if (this.state.sleeping || inWindow(localParts(now, this.tz()).minutes, cfg.quietStart, cfg.quietEnd)) return;
@@ -2856,6 +3168,7 @@ export class CompanionWorld implements World {
     const { session } = state;
     if (!session) return;
     const pulse = evaluateOutingPulse(session, {
+      builtinDiningEnabled: cfg.builtinDiningEnabled === true,
       now, tz: this.tz(), weather: this.state.weather, visits: state.footprints[session.placeId]?.visitCount,
       nextSegment: nextSegment === undefined ? this.life.getTodayDashboardLive(now)?.nextSegment : nextSegment,
       lastUserAt: Math.max(this.probeLastUser(now.getTime()) ?? 0, Date.parse(this.state.lastTalkAt ?? '') || 0),
@@ -2900,6 +3213,7 @@ export class CompanionWorld implements World {
       await this.pushContext();
       await this.life.tick(now);
       if (this.cfg().builtinOutingEnabled === true) await this.tickOuting(now);
+      if (this.cfg().builtinDiningEnabled === true) await this.tickDining(now);
       this.scheduleProactiveTriggers(now);
       void this.offerIdleActivity(now).catch((error) => this.host?.log.warn('[companion] 闲时活动失败', String(error)));
       const woke = await this.maybeProactive(now);
@@ -3677,7 +3991,7 @@ export class CompanionWorld implements World {
 
   private clearWake(): void {
     this.wakeTracking = null;
-    if (this.cfg().builtinOutingEnabled !== true) this.clearTurnOutput();
+    if (this.cfg().builtinOutingEnabled !== true && this.cfg().builtinDiningEnabled !== true) this.clearTurnOutput();
   }
 
   /** 同一 thread 每天最多真正联系一次（投递成功后才写）。 */

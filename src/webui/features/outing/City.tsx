@@ -4,13 +4,14 @@ import { OUTING_THEME_LABELS } from '../../../outing/types.ts';
 import { actionBasketReducer, departureMode, initialActionBasket, routeText } from './presentation.ts';
 import { Nearby } from './Nearby.tsx';
 import { NearbyPhotos } from './NearbyPhotos.tsx';
-import type { OutingHomeInput, OutingInteractInput, OutingSession } from '../../api/types.ts';
+import type { OutingDiningBiteInput, OutingHomeInput, OutingInteractInput, OutingSession } from '../../api/types.ts';
+import { Choices } from '../dining/Shared.tsx';
 import type { OutingProps } from './OutingView.tsx';
 import { DepartureControls, GiftMark, GiftTags, InteractionBubble, localMinute, OutingDialog, PagedGrid, phases, TripMeta, type Place } from './Shared.tsx';
 
 const hours = { open: '营业中', closing_soon: '即将打烊', closed: '已打烊' };
 export const fits = { indoor: '室内', outdoor: '户外', all: '晴雨皆宜' };
-const filters = { all: '全部', ...OUTING_THEME_LABELS, indoor: '室内', outdoor: '户外', open: '营业中', custom: '我的自建', nearby: '实景', unfinished: '未探索完' };
+const filters = { all: '全部', ...OUTING_THEME_LABELS, indoor: '室内', outdoor: '户外', open: '营业中', custom: '我的自建', nearby: '实景', unfinished: '未探索完', market: '买菜地点' };
 
 function Status({ place }: { place: Place }) {
   if (place.source === 'nearby') return <span className="cw-pill tone-warn"><MapPin size={12} />实景</span>;
@@ -112,10 +113,45 @@ function Solo(props: CurrentProps) {
   );
 }
 
+export function BiteForm({ data, busy, run, close }: Pick<CurrentProps, 'data' | 'busy' | 'run'> & { close: () => void }) {
+  const [dish, setDish] = useState('');
+  const [note, setNote] = useState('');
+  const [mode, setMode] = useState<NonNullable<OutingDiningBiteInput['mode']>>('feed');
+  const picks = data.diningQuickPicks ?? [];
+
+  async function submit(e: FormEvent) {
+    e.preventDefault();
+    if (busy || !dish.trim()) return;
+    const input: OutingDiningBiteInput = { dish: dish.trim(), note: note.trim(), mode };
+    if (await run('outing_dining_bite', input)) close();
+  }
+
+  return <form className="cw-outing-station cw-stack-sm" onSubmit={submit}>
+    {(['place', 'menu'] as const).map(source => {
+      const group = picks.filter(p => p.source === source);
+      return group.length > 0 && <div className="cw-chips" key={source}>
+        <small>{source === 'place' ? '当地风物' : '小灶当令'}</small>
+        {group.map(p => <button key={p.name} type="button" className="cw-chip" title={p.hint}
+          aria-pressed={dish === p.name} disabled={busy} onClick={() => setDish(p.name)}>{p.name}</button>)}
+      </div>;
+    })}
+    <input className="cw-input" aria-label="菜名或小吃名" placeholder="点选或自由输入任意小吃名…"
+      maxLength={80} value={dish} disabled={busy} onChange={e => setDish(e.target.value)} />
+    <input className="cw-input" aria-label="悄悄话" placeholder="捎一句悄悄话（选填）"
+      maxLength={500} value={note} disabled={busy} onChange={e => setNote(e.target.value)} />
+    <div className="cw-outing-row">
+      <Choices label="投喂方式" options={{ feed: '喂她一口', share: '分她一半', eat: '吃一口' }} value={mode} change={setMode} />
+      <button className="cw-btn is-primary is-sm" disabled={busy || !dish.trim()}>尝一尝</button>
+    </div>
+  </form>;
+}
+
 function Conversation(props: CurrentProps) {
   const { busy, run } = props;
   const [{ open, action }, dispatch] = useReducer(actionBasketReducer, initialActionBasket);
   const basket = useRef<HTMLButtonElement>(null);
+  const biteButton = useRef<HTMLButtonElement>(null);
+  const [biting, setBiting] = useState(false);
   const [text, setText] = useState('');
   const [custom, setCustom] = useState(savedActions);
   const [draft, setDraft] = useState<string>();
@@ -150,7 +186,17 @@ function Conversation(props: CurrentProps) {
 
   return (
     <section className="cw-stack-sm">
-      <strong>同行互动</strong>
+      {props.builtins?.dining === true ? <>
+        <div className="cw-outing-row">
+          <strong>同行互动</strong>
+          <button ref={biteButton} type="button" className="cw-chip" aria-expanded={biting}
+            onClick={() => setBiting(!biting)}>🍡 顺手吃一口 / 投喂<ChevronDown size={14} /></button>
+        </div>
+        {biting && <BiteForm data={props.data} busy={busy} run={run} close={() => {
+          setBiting(false);
+          biteButton.current?.focus({ preventScroll: true });
+        }} />}
+      </> : <strong>同行互动</strong>}
       <LiveMessages {...props} />
       <form className="cw-stack-sm" onSubmit={send} onKeyDown={(e) => {
         if (!open || e.key !== 'Escape' || e.nativeEvent.isComposing) return;
@@ -250,7 +296,7 @@ function Together(props: CurrentProps) {
   const [askText, setAskText] = useState('');
   const [nextPlaceId, setNextPlaceId] = useState('');
   const [letCompanionWrite, setLetCompanionWrite] = useState(true);
-  const destinations = data.places.filter((p) => p.id !== session.placeId);
+  const destinations = data.places.filter((p) => p.id !== session.placeId && p.usage !== 'market');
   const destination = destinations.find((p) => p.id === nextPlaceId);
   const journal = { note: reflection, postcard, placeInRoom };
   const pending = !!(spot.trim() || gift.trim() || angle.trim() || note.trim());
@@ -387,11 +433,13 @@ export function City(props: OutingProps & { open: (id: string) => void }) {
       // 存储受限时只保留本次视图状态。
     }
   }
-  const { places, session, weather, timePhase } = data;
+  const { session, weather, timePhase } = data;
+  const places = data.places.filter(p => p.usage !== 'market');
   const Current = session?.companion ? Together : Solo;
   const matches = places.filter((p) => p.wished && p.hoursState !== 'closed' && p.fit >= 0 && weather.text);
-  const visible = places.filter((p) => {
-    const match = filter === 'all' || filter === p.theme || filter === p.weatherFit
+  const pool = filter === 'market' ? data.places.filter(p => p.usage === 'market') : places;
+  const visible = pool.filter((p) => {
+    const match = filter === 'market' || filter === 'all' || filter === p.theme || filter === p.weatherFit
       || (filter === 'nearby' && p.source === 'nearby') || (filter === 'unfinished' && seenCount(p, session) < p.spots.length)
       || (filter === 'open' && p.source !== 'nearby' && p.hoursState !== 'closed') || (filter === 'custom' && p.source === 'custom');
     return match && [p.name, themeName(p), p.geoMeta?.address, ...p.aliases, ...p.tags, p.desc, ...p.spots, ...p.keepsakes.map((k) => k.name)]

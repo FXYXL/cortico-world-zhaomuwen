@@ -4,10 +4,15 @@
 
 import type { AssetBundleModule as BundleModule } from '../../backup-types.ts';
 import type { LifeSegmentSpeakMode } from '../../config.ts';
+import type {
+  Category, CookRole, CookStep, CustomDishes, DiningDish, DiningDishRef, DiningLeftover, DiningMealRecord, DiningPhotoRecord,
+  DiningMarket, DiningProfile, DiningSession, DiningState, DiningWishItem, DishStats, ForWho, Ingredient, MarketKind,
+  Mode, Pantry, RecipeDetail, TasteAxis, TasteProfile, TasteRadar, Weather,
+} from '../../dining/types.ts';
 import type { CalendarOutingItem } from '../../life/types.ts';
 import type {
   OutingActionResult, OutingInteraction, OutingKeepsakeSpec, OutingNearbyMapInput, OutingNearbyMapResult,
-  OutingNearbySearchInput, OutingNearbySearchResult, OutingPoiPhotosResult, OutingOverviewPayload,
+  OutingNearbySearchInput, OutingNearbySearchResult, OutingPoiPhotosResult, OutingOverviewPayload, OutingPlace,
 } from '../../outing/types.ts';
 
 export type {
@@ -15,6 +20,175 @@ export type {
 } from '../../backup-types.ts';
 export type { BundleModule, CalendarOutingItem, LifeSegmentSpeakMode };
 export type * from '../../outing/types.ts';
+export type * from '../../dining/types.ts';
+
+export interface DiningMenuInput {
+  collection?: 'public' | 'private';
+  category?: Category | 'secret';
+  cuisine?: string;
+  mealSlot?: string;
+  temp?: DiningDish['temp'];
+  flavor?: string;
+  tasteAxis?: TasteAxis;
+  ingredient?: string;
+  status?: 'untried' | 'tried' | 'liked' | 'wished' | 'in_fridge' | 'seasonal';
+  sort?: 'relevance' | 'match' | 'most_eaten' | 'top_rated' | 'fridge_ready';
+  query?: string;
+  keyword?: string;
+  inFridge?: boolean;
+  page?: number;
+  pageSize?: number;
+}
+export interface DiningSeasonalMenu {
+  tag: string;
+  title: string;
+  greeting: string;
+  keywords: string[];
+  dishes: DiningDish[];
+}
+export type DiningRadars = Record<'owner' | 'companion', TasteRadar>;
+export interface DiningMenuResult {
+  stickerUrls?: Record<string, string>;
+  dishes: Array<DiningDish & { missing: string[]; dishStats: DishStats }>;
+  dishStats: Record<string, DishStats>;
+  seasonal: DiningSeasonalMenu | null;
+  page: number;
+  pageSize: number;
+  total: number;
+}
+export interface DiningRoomPlacement { roomId: string; objectId: string; label: string }
+export interface DiningOverviewPayload extends DiningState, DiningMenuResult {
+  activeMarketTrip?: { tripId: string; placeName: string; spot?: string; companion?: string; startedAt: number } | null;
+  pantry: Pantry;
+  savedMarkets: Array<{ id: string; name: string; address?: string; businessHours?: string; sceneName?: string; photos?: string[] }>;
+  market: NonNullable<Pantry['marketCache']>;
+  ingredients: Ingredient[];
+  profile: DiningProfile;
+  radars: DiningRadars;
+  wishes: DiningWishItem[];
+  secretCatalog: Array<{ id: string; clue: string; group: string } | (DiningDish & { group: string })>;
+  stats: { total: number; cuisines: string[]; flavors: string[]; categories: Partial<Record<Category, number>> };
+  customDishes: CustomDishes;
+  cookPace: DiningSession['cookPace'];
+  weather: { weather: Weather; text: string; rainy: boolean; cold: boolean };
+  mealSlot: string;
+  roomsSummary: RoomSpaceSummary[];
+  placements: Record<string, DiningRoomPlacement>;
+}
+export interface DiningRollResult {
+  seasonal: DiningSeasonalMenu | null;
+  picks: Array<{ mode: Exclude<Mode, 'leftover'>; dish: DiningDish; missing: string[]; reason: string; matchScore: number }>;
+  combos: Array<{ title: string; dishes: DiningDish[]; reason: string; matchScore: number }>;
+}
+export interface DiningActionResult {
+  ok: boolean;
+  message: string;
+  delivered?: boolean;
+  session?: DiningSession | null;
+  meal?: DiningMealRecord;
+}
+export interface DiningNearbyMarketsInput extends Omit<OutingNearbySearchInput, 'category'> { kind?: MarketKind }
+export interface DiningNearbyMarketsResult extends Omit<OutingNearbySearchResult, 'candidates'> { markets: DiningMarket[] }
+export type DiningFavoriteMarketInput = { market: Pick<DiningMarket, 'name'> & Partial<DiningMarket> | null; sceneRef?: string };
+export type DiningIngredientInput = Partial<Pick<Ingredient, 'id' | 'name' | 'group' | 'defaultZone' | 'aliases'>>;
+interface DiningSelection { dish?: string; dishes?: string[]; ingredients?: string[]; ingredientId?: string }
+export interface DiningShopInput extends DiningSelection {
+  notify?: boolean;
+  tripMode?: 'together' | 'companion';
+  marketName?: string;
+  note?: string;
+}
+export interface DiningCookInput extends DiningSelection {
+  sessionId?: string;
+  cookRole?: CookRole;
+  together?: boolean;
+  step?: CookStep;
+  companion?: string;
+  mealSlot?: string;
+  note?: string;
+  notify?: boolean;
+}
+export interface DiningEatInput extends DiningCookInput { mode?: Mode; placeName?: string; leftoverId?: string }
+export interface DiningInteractInput {
+  joinAs?: string;
+  sessionId?: string;
+  dish?: string;
+  target?: 'owner' | 'companion';
+  forOwner?: boolean;
+  kind?: 'say' | 'combo' | 'action' | 'feed' | 'leftover';
+  galleryId?: string;
+  action?: string;
+  text?: string;
+  note?: string;
+  notify?: boolean;
+}
+export interface DiningFinishInput {
+  sessionId?: string; note?: string; postcard?: string; rating?: number; starred?: boolean; notify?: boolean;
+}
+export interface DiningPhotoBindingInput {
+  sessionId?: string; mealId?: string; galleryId?: string; galleryIds?: string[];
+  setCover?: boolean; clearCover?: boolean; unbind?: boolean;
+}
+export interface OutingDiningBiteInput { dish?: string; mode?: 'eat' | 'feed' | 'share'; note?: string; notify?: boolean }
+export interface OutingDiningBiteResult {
+  ok: true; message: string; delivered: boolean; session: import('../../outing/types.ts').OutingSession;
+  meal: DiningMealRecord; dish: DiningDishRef & RecipeDetail; unlockedSecrets: string[];
+}
+export interface DiningDishSaveInput {
+  dish: string; category?: Category; cuisine?: string; ingredients?: string[]; mealSlot?: string;
+  tags?: string[]; starred?: boolean;
+  flavors?: string[]; like?: string; note?: string; bite?: string;
+  temp?: DiningDish['temp']; tasteScores?: DiningDish['tasteScores'];
+  plating?: string; aroma?: string; texture?: string; aftertaste?: string;
+  steps?: string[] | string; eatingMoments?: string[] | string;
+}
+export interface DiningPlaceInput { dishId: string; roomId?: string; x?: number; y?: number; label?: string }
+export interface DiningStickerInput extends DiningPlaceInput {
+  asset?: string; dataUrl?: string; galleryId?: string; ai?: boolean; prompt?: string; profileId?: string; placeInRoom?: boolean;
+}
+type DiningPreferences = Partial<Pick<TasteProfile, 'likes' | 'dislikes' | 'axisAcceptance' | 'favoriteDishIds'>>;
+export interface DiningProfileInput extends DiningPreferences {
+  target?: 'owner' | 'companion'; owner?: DiningPreferences; companion?: DiningPreferences;
+}
+type DiningProfileResult = { ok: true; profile: DiningProfile; wishes: DiningWishItem[]; radars: DiningRadars };
+export interface DiningPanelMethods {
+  dining_overview: [DiningMenuInput, DiningOverviewPayload];
+  dining_menu: [DiningMenuInput, DiningMenuResult];
+  dining_roll: [{ mealSlot?: string; forWho?: ForWho }, DiningRollResult];
+  dining_nearby_markets: [DiningNearbyMarketsInput, DiningNearbyMarketsResult];
+  dining_market_collect_outing: [{ market: DiningMarket }, { ok: true; place: OutingPlace; alreadySaved: boolean }];
+  dining_favorite_market_set: [DiningFavoriteMarketInput, { ok: true; pantry: Pantry; favoriteMarket: DiningMarket | null }];
+  dining_shop: [DiningShopInput, DiningActionResult];
+  dining_ingredient_save: [DiningIngredientInput, { ok: true; ingredient: Ingredient; ingredients: Ingredient[] }];
+  dining_ingredient_delete: [{ ingredientId: string }, { ok: true; ingredients: Ingredient[] }];
+  dining_pantry_remove: [{ itemId: string }, { ok: true; pantry: Pantry }];
+  dining_cook: [DiningCookInput, DiningActionResult];
+  dining_eat: [DiningEatInput, DiningActionResult];
+  dining_add_dish: [Pick<DiningCookInput, 'dish' | 'dishes' | 'sessionId' | 'note' | 'notify'>, DiningActionResult];
+  dining_quick_bite: [Pick<DiningCookInput, 'dish' | 'ingredientId' | 'note' | 'notify'>, DiningActionResult];
+  dining_feed: [DiningInteractInput, DiningActionResult];
+  dining_pulse: [{ sessionId?: string }, DiningActionResult];
+  dining_interact: [DiningInteractInput, DiningActionResult];
+  dining_finish: [DiningFinishInput, DiningActionResult];
+  dining_ask_finish: [Pick<DiningFinishInput, 'sessionId' | 'note'>, DiningActionResult];
+  dining_leftover_claim: [{ leftoverId: string; notify?: boolean; note?: string }, DiningActionResult & { leftover: DiningLeftover }];
+  dining_leftover_remove: [{ leftoverId: string }, { ok: true; pantry: Pantry }];
+  dining_profile_update: [DiningProfileInput, DiningProfileResult];
+  dining_dish_like: [{ dishId: string; target?: 'owner' | 'companion'; liked?: boolean }, DiningProfileResult];
+  dining_wish_add: [{ dish: string; note?: string }, DiningProfileResult];
+  dining_wish_toggle: [{ wishId: string; done?: boolean }, DiningProfileResult];
+  dining_wish_delete: [{ wishId: string }, DiningProfileResult];
+  dining_dish_save: [DiningDishSaveInput, DiningActionResult];
+  dining_dish_delete: [{ dishId: string }, { ok: true }];
+  dining_meal_bind_photo: [DiningPhotoBindingInput, { ok: true; photos: DiningPhotoRecord[]; coverHidden?: boolean }];
+  dining_meal_star: [{ mealId: string; starred?: boolean }, { ok: true; meal: DiningMealRecord }];
+  dining_meal_delete: [{ mealId: string }, { ok: true; meal: DiningMealRecord }];
+  dining_meal_promote_milestone: [{ mealId: string; title?: string }, { ok: true; card: MilestoneCard }];
+  dining_dish_set_sticker: [DiningStickerInput, { ok: true; stickerAsset: string; placement?: DiningRoomPlacement }];
+  dining_dish_place_room: [DiningPlaceInput, { ok: true; placement: DiningRoomPlacement }];
+  dining_dish_remove_room: [{ dishId: string }, { ok: boolean }];
+  outing_dining_bite: [OutingDiningBiteInput, OutingDiningBiteResult];
+}
 export interface OutingNearbySecretStatus {
   configured: boolean;
   masked: string;
@@ -74,7 +248,7 @@ export interface OutingGoInput extends OutingHomeInput {
 }
 
 /** 现有迁移页的六个可选项，完整资产包使用 BundleModule。 */
-export type AssetBundleModule = Exclude<BundleModule, 'outing_places'>;
+export type AssetBundleModule = BundleModule;
 
 export interface Disposable {
   dispose(): void;
@@ -103,6 +277,8 @@ export interface WebUiPanelContext {
   readonly language?: string;
   readonly root: HTMLElement;
   readonly signal: AbortSignal;
+  invoke<K extends keyof DiningPanelMethods>(method: K, ...args: {} extends DiningPanelMethods[K][0]
+    ? [args?: [DiningPanelMethods[K][0]]] : [args: [DiningPanelMethods[K][0]]]): Promise<DiningPanelMethods[K][1]>;
   invoke(method: 'outing_overview'): Promise<OutingOverviewPayload>;
   invoke(method: 'outing_remind_dress', args?: [OutingRemindDressInput]): Promise<OutingRemindDressResult>;
   invoke(method: 'outing_go', args: [OutingGoInput]): Promise<OutingActionResult>;
@@ -452,6 +628,7 @@ export interface DashboardData {
   upcomingMilestones?: UpcomingMilestone[];
   journalConfig?: JournalConfigPayload;
   builtins?: {
+    dining?: boolean;
     outing?: boolean;
     outingNearby?: boolean;
     wardrobe?: boolean;
@@ -459,6 +636,7 @@ export interface DashboardData {
     room?: boolean;
     roomShowInNow?: boolean;
   };
+  diningNow?: DiningSession['stage'] | 'leftover';
   wardrobeNow?: WardrobeState | null;
   roomPreview?: RoomNowPreview | null;
   roomUnreadNotesCount?: number;
@@ -612,6 +790,7 @@ export interface CapabilitySlotConfig {
   provider: CapabilityProviderMode;
   builtin?: boolean;
   builtinAvailable?: boolean;
+  builtinTool?: string;
   triggerStages: CapabilityTriggerStage[];
   triggerCategories: string[];
   priority: CapabilitySlotPriority;
@@ -658,6 +837,7 @@ export interface LifeOverviewPayload {
   tomorrowWeights: DynamicWeightEntry[];
   capabilities: LifeCapabilitiesConfig;
   builtinFlags?: {
+    dining?: boolean;
     outing?: boolean;
     outingNearby?: boolean;
     wardrobe?: boolean;
@@ -784,6 +964,8 @@ export interface JournalConfigPayload {
 }
 
 export interface CalendarDaySummary {
+  diningCount?: number;
+  diningSummary?: string[];
   outingCount?: number;
   outingPlaces?: string[];
   outingCompanions?: string[];
@@ -855,6 +1037,7 @@ export interface CalendarDayDetailPayload {
   weather: DayWeatherRecord | null;
   milestones: MilestoneCard[];
   gallery?: CalendarGalleryItem[];
+  meals?: DiningMealRecord[];
   outings?: CalendarOutingItem[];
 }
 
@@ -1202,6 +1385,7 @@ export interface MonthBookExportResult {
     milestoneCount: number;
     photoCount: number;
     embeddedImageCount: number;
+    diningCount?: number;
     outingCount?: number;
     outingPlaces?: string[];
     outingCompanionCount?: number;
@@ -1411,6 +1595,7 @@ export interface RoomState {
     manualPose?: StudioChibiPose;
     manualStatus?: string;
     manualSetAt?: number;
+    dining?: { sessionId: string; status: string; at: number };
     outing?: { sessionId: string; status: string; at: number };
   };
   frameGalleryId?: string;

@@ -16,7 +16,9 @@ import {
   Shirt,
   Sparkles,
   Sun,
+  UtensilsCrossed,
 } from 'lucide-react';
+import { DiningView } from '../features/dining/DiningView';
 import { BondView } from '../features/bond/BondView';
 import { CalendarView } from '../features/calendar/CalendarView';
 import { JournalView } from '../features/journal/JournalView';
@@ -61,6 +63,17 @@ export const WORKSPACE_MODULES: readonly WorkspaceModule[] = [
     layout: 'wide',
     enabled: (d) => d?.builtins?.outing === true,
     Component: OutingView,
+  },
+  {
+    id: 'dining',
+    title: '朝暮小灶',
+    shortTitle: '小灶',
+    subtitle: '冰箱菜场、烟火下厨、共餐投喂与隐藏彩蛋食谱',
+    group: 'daily',
+    icon: UtensilsCrossed,
+    layout: 'wide',
+    enabled: (dashboard) => dashboard?.builtins?.dining === true,
+    Component: DiningView,
   },
   {
     id: 'schedule',

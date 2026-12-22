@@ -552,10 +552,11 @@ export const DEFAULT_CAPABILITY_SLOTS: readonly CapabilitySlotConfig[] = [
   {
     slot: 'dining',
     label: '吃饭与菜单',
-    description: '预留给未来的饮食与点餐联动；启用后可在饭点时段自动提示调用菜单或吃饭工具。',
-    provider: 'off',
+    description: '规划三餐时查菜单，饭点下厨、点餐或一起吃饭。',
+    provider: 'builtin',
     builtin: true,
-    builtinAvailable: false,
+    builtinTool: 'companion_dining',
+    builtinAvailable: true,
     triggerStages: ['plan', 'moment', 'free'],
     triggerCategories: ['meal'],
     priority: 'primary',
@@ -805,6 +806,7 @@ export function normalizeCapabilities(raw: unknown): LifeCapabilitiesConfig {
     if (provider === 'builtin' && !def.builtinAvailable) {
       provider = 'off';
     }
+    if (def.slot === 'dining' && provider === 'off' && saved.builtinAvailable !== true) provider = 'builtin';
     const priority = VALID_SLOT_PRIORITIES.includes(saved.priority as CapabilitySlotPriority)
       ? (saved.priority as CapabilitySlotPriority)
       : def.priority;

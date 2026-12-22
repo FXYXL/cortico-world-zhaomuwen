@@ -281,7 +281,7 @@ export function WorkspaceShell({ ctx }: WorkspaceShellProps) {
                         <span className="cw-nav-icon">
                           <Icon size={16} strokeWidth={1.9} />
                         </span>
-                        <span className="cw-nav-title">{mod.title}</span>
+                        <span className="cw-nav-title">{mod.shortTitle ?? mod.title}</span>
                         {badge !== null && badge !== undefined && (
                           <span className="cw-nav-badge">{badge}</span>
                         )}

@@ -110,9 +110,9 @@ test('手账使用本地分钟和出发日分组，组合互动保留动作和�
   assert.equal(tripTime(trip), '2026-12-20 22:09–22:53 · 第 2 次来');
   assert.equal(tripTime({ ...trip, endedAt: startedAt + 30000 }), '2026-12-20 22:09 · 第 2 次来');
   assert.equal(tripTime({ ...trip, endedAt: tomorrow }), '2026-12-20 22:09–2026-12-21 00:07 · 第 2 次来');
-  assert.equal(interactionText({ kind: 'combo', action: '牵住她的手', text: '看那边' }), '牵住她的手 · 「看那边」');
-  assert.equal(interactionText({ kind: 'action', text: '凑近一起看' }), '凑近一起看');
-  assert.equal(interactionText({ kind: 'say', text: '看到了！' }), '「看到了！」');
+  assert.equal(interactionText({ kind: 'combo', action: '牵住她的手', text: '看那边' }), '（牵住她的手）看那边');
+  assert.equal(interactionText({ kind: 'action', text: '凑近一起看' }), '（凑近一起看）');
+  assert.equal(interactionText({ kind: 'say', text: '看到了！' }), '看到了！');
   const items = [{ startedAt }, { startedAt: tomorrow }, { startedAt: endedAt }];
   assert.deepEqual(pageGroups(items, tripDay, 1, 8), [
     { label: '2026-12-20', rows: [items[0], items[2]], offset: 0, total: 2 },

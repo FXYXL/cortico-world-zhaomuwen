@@ -83,6 +83,7 @@ export function findOutingPlace(dataDir: string, query: string): OutingPlace | u
 }
 
 function validatePlace(place: OutingPlace): void {
+  if (place.usage !== undefined && place.usage !== 'outing' && place.usage !== 'market') throw new Error('地点用途无效');
   if (typeof place.id !== 'string' || !place.id.trim()) throw new Error('地点编号无效');
   if (typeof place.name !== 'string' || !place.name.trim() || !Object.hasOwn(OUTING_THEME_LABELS, place.theme)) {
     throw new Error('请填写地点名和有效主题');
@@ -114,7 +115,7 @@ function validatePlace(place: OutingPlace): void {
 export function outingPlaceFields(input: Partial<OutingPlace>): Partial<OutingPlace> {
   const keys = [
     'id', 'name', 'theme', 'aliases', 'tags', 'desc', 'hours', 'weatherFit', 'timeVibes', 'rainVibe',
-    'customThemeLabel', 'moments',
+    'customThemeLabel', 'moments', 'usage',
     'spots', 'photoAngles', 'keepsakes', 'sceneName', 'source', 'geoMeta', 'builtin', 'overridden', 'updatedAt',
   ] as const;
   const fields = Object.fromEntries(keys.filter((k) => Object.hasOwn(input, k)).map((k) => [k, input[k]]));

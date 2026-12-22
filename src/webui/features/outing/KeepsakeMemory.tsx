@@ -10,7 +10,7 @@ export function KeepsakeStamp({ item }: { item: OutingKeepsakeItem }) {
     : <span className="cw-outing-stamp"><GiftMark item={item} size={28} /></span>;
 }
 
-async function readSticker(file: File) {
+export async function readSticker(file: File) {
   const url = URL.createObjectURL(file);
   try {
     const image = new Image();

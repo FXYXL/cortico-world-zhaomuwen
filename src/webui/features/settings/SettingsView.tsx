@@ -60,6 +60,7 @@ const SECTIONS: SectionDef[] = [
     keys: [
       'builtinWardrobeEnabled', 'builtinImggenEnabled', 'builtinRoomEnabled', 'roomShowInNow',
       'builtinOutingEnabled', 'outingNearbyEnabled', 'outingNearbyAnchor', 'outingNearbyRadiusKm',
+      'builtinDiningEnabled', 'diningCookPace', 'diningNearbyMarketEnabled',
     ],
     more: [
       'wardrobeListIncludeTags',
@@ -378,11 +379,14 @@ export function SettingsView({ ctx }: SettingsViewProps) {
   }, [query, categoryKeys, fields]);
 
   const outingEnabled = draft.get('builtinOutingEnabled') ?? fields.get('builtinOutingEnabled')?.value;
+  const diningEnabled = draft.get('builtinDiningEnabled') ?? fields.get('builtinDiningEnabled')?.value;
   const renderRow = (field: SettingFieldItem) => {
+    if (field.key.startsWith('dining') && diningEnabled !== true) return null;
     if (field.key.startsWith('outingNearby') && outingEnabled !== true) return null;
     const value = draft.has(field.key) ? draft.get(field.key) : field.value;
     const s = field.schema;
-    const enumLabels = field.key === 'lifeSegmentSpeakMode' ? SEGMENT_SPEAK_LABELS : ENUM_LABELS;
+    const enumLabels: Record<string, string> = field.key === 'diningCookPace' ? { light: '轻快互动', guided: '四步下厨' }
+      : field.key === 'lifeSegmentSpeakMode' ? SEGMENT_SPEAK_LABELS : ENUM_LABELS;
     const inputId = `cw-set-${field.key}`;
     const isNumeric = s.type === 'number' || s.type === 'integer';
     const isDirty = draft.has(field.key);
@@ -554,7 +558,7 @@ export function SettingsView({ ctx }: SettingsViewProps) {
 
           <div className="cw-settings-body">
             {showMigration ? (
-              <MigrationSection ctx={ctx} />
+              <MigrationSection ctx={ctx} diningEnabled={fields.get('builtinDiningEnabled')?.value === true} />
             ) : loading ? (
               <div className="cw-empty">正在读取配置项…</div>
             ) : searchResults !== null ? (

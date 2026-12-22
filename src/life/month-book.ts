@@ -4,6 +4,7 @@
  * 支持输出自包含奶油手账风 HTML（浏览器直赏 / 打印 PDF）与清爽 Markdown 归档。
  */
 import type { JournalEntry } from '../store.ts';
+import { DINING_MODES, type DiningMealRecord } from '../dining/types.ts';
 import type { OutingTrip } from '../outing/types.ts';
 import type { StudioGalleryRecord } from '../studio/imggen-types.ts';
 import { readGalleryImageDataUrl } from '../studio/imggen-store.ts';
@@ -23,6 +24,7 @@ export interface MonthBookExportInput {
   journal: JournalEntry[];
   milestones: MilestoneCard[];
   gallery: StudioGalleryRecord[];
+  meals?: DiningMealRecord[];
   outings?: OutingTrip[];
   /** HTML 格式是否内嵌图片 Data URL（默认 true）。 */
   includeImages?: boolean;
@@ -46,6 +48,7 @@ export interface MonthBookExportResult {
     milestoneCount: number;
     photoCount: number;
     embeddedImageCount: number;
+    diningCount?: number;
     outingCount?: number;
     outingPlaces?: string[];
     outingCompanionCount?: number;
@@ -198,6 +201,7 @@ export function buildMonthMemoryBook(input: MonthBookExportInput): MonthBookExpo
     weatherText: string;
     journals: Array<{ hm: string; kind: string; text: string }>;
     photos: StudioGalleryRecord[];
+    meals: DiningMealRecord[];
     outings: string[];
   }>();
 
@@ -212,7 +216,7 @@ export function buildMonthMemoryBook(input: MonthBookExportInput): MonthBookExpo
       } else if (typeof w?.latestTemp === 'number') {
         wBits.push(`${Math.round(w.latestTemp)}℃`);
       }
-      d = { date, weatherText: wBits.join(' '), journals: [], photos: [], outings: [] };
+      d = { date, weatherText: wBits.join(' '), journals: [], photos: [], outings: [], meals: [] };
       dayMap.set(date, d);
     }
     return d;
@@ -224,6 +228,12 @@ export function buildMonthMemoryBook(input: MonthBookExportInput): MonthBookExpo
   for (const p of monthPhotos) {
     ensureDay(p.date).photos.push(p);
   }
+  const meals = (input.meals ?? []).filter(m => m.date.startsWith(month + '-')).sort((a, b) => a.startedAt - b.startedAt);
+  const mealLine = (m: DiningMealRecord) => [
+    formatLocalHm(new Date(m.startedAt).toISOString(), input.tz), DINING_MODES[m.mode], m.placeName,
+    m.companion && '和' + m.companion + '一起', m.dishes.map(d => d.name).join('、'),
+  ].filter(Boolean).join(' · ');
+  for (const meal of meals) ensureDay(meal.date).meals.push(meal);
   for (const trip of outings) {
     const who = trip.companion ? `和${trip.companion}一起` : '独自';
     ensureDay(trip.date).outings.push(`${who}漫游「${trip.placeName}」 · ${trip.note || trip.postcard}`);
@@ -258,6 +268,9 @@ export function buildMonthMemoryBook(input: MonthBookExportInput): MonthBookExpo
     for (const c of monthMilestones) {
       if (c.coverGalleryId) tryEmbedImage(c.coverGalleryId);
     }
+    for (const meal of meals) {
+      for (const photo of meal.photos) tryEmbedImage(photo.id);
+    }
     for (const p of monthPhotos) {
       if (embeddedImageCount >= maxImages) break;
       tryEmbedImage(p.id);
@@ -269,6 +282,7 @@ export function buildMonthMemoryBook(input: MonthBookExportInput): MonthBookExpo
     journalCount: monthJournals.length,
     milestoneCount: monthMilestones.length,
     photoCount: monthPhotos.length,
+    ...(meals.length ? { diningCount: meals.length } : {}),
     ...(outings.length ? { outingCount: outings.length, outingPlaces, outingCompanionCount } : {}),
     embeddedImageCount,
   };
@@ -321,6 +335,14 @@ export function buildMonthMemoryBook(input: MonthBookExportInput): MonthBookExpo
           mdLines.push('');
         }
         for (const text of day.outings) mdLines.push(`- ${text.replace(/\r?\n/g, ' ')}`, '');
+        if (day.meals.length) mdLines.push('#### 当日食记', '');
+        for (const meal of day.meals) {
+          mdLines.push('- ' + mealLine(meal), '', '> ' + meal.postcard.replace(/\r?\n/g, ' '), '');
+          for (const photo of meal.photos) {
+            const filename = allPhotosById.get(photo.id)?.filename ?? photo.id;
+            mdLines.push('![餐桌配图](' + encodeURIComponent(filename) + ')', '');
+          }
+        }
         if (day.photos.length > 0) {
           mdLines.push(`**当日相册（${day.photos.length} 张）**`);
           mdLines.push('');
@@ -407,6 +429,17 @@ export function buildMonthMemoryBook(input: MonthBookExportInput): MonthBookExpo
           <div class="journal-block">
             <div class="journal-meta">漫游手账</div>
             <div class="journal-text">${escapeHtml(text)}</div>
+          </div>`).join('')}
+        ${day.meals.map(meal => `
+          <div class="journal-block">
+            <div class="journal-meta">当日食记 · ${escapeHtml(mealLine(meal))}</div>
+            <div class="journal-text">${escapeHtml(meal.postcard)}</div>
+            <div class="photo-grid">${meal.photos.map(photo => {
+              const url = imageCache.get(photo.id);
+              const caption = escapeHtml(photo.caption || allPhotosById.get(photo.id)?.filename || photo.id);
+              return url ? `<figure class="photo-card"><img src="${escapeHtml(url)}" alt="${caption}" /></figure>`
+                : `<div class="photo-cap">配图 · ${caption}</div>`;
+            }).join('')}</div>
           </div>`).join('')}
         ${day.photos.length > 0 ? `
           <div class="photo-grid">

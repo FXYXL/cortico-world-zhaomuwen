@@ -24,6 +24,7 @@ export interface OutingKeepsakeSpec {
 }
 
 export interface OutingPlace {
+  usage?: 'outing' | 'market';
   id: string;
   name: string;
   theme: OutingTheme;
@@ -238,6 +239,7 @@ export interface KeepsakeMemoryDetail {
 }
 
 export interface OutingOverviewPayload {
+  diningQuickPicks?: Array<{ name: string; source: 'place' | 'menu'; hint?: string }>;
   ownerName: string;
   currentOutfit: string;
   isCurrentOutfitLoungewear: boolean;

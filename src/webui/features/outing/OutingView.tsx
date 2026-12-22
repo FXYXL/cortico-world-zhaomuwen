@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { BookHeart, Compass, Heart, PackageOpen, Plus, RefreshCw } from 'lucide-react';
 import { toErrorMessage } from '../../api/client.ts';
-import type { DashboardData, OutingActionResult, OutingOverviewPayload, OutingPlace, WebUiPanelContext } from '../../api/types.ts';
+import type { DashboardData, OutingActionResult, OutingDiningBiteResult, OutingOverviewPayload, OutingPlace, WebUiPanelContext } from '../../api/types.ts';
 import type { ModuleRuntimeProps } from '../../shell/types.ts';
 import { setViewCache } from '../../utils/viewCache.ts';
 import { City, PlaceDetail } from './City.tsx';
@@ -16,12 +16,12 @@ const tabs = [
 ] as const;
 type Tab = typeof tabs[number][0];
 type Mutation = 'outing_interact' | 'outing_go' | 'outing_wander' | 'outing_home' | 'outing_place_save' | 'outing_place_delete'
-  | 'outing_pulse' | 'outing_join' | 'outing_ask_finish'
+  | 'outing_pulse' | 'outing_join' | 'outing_ask_finish' | 'outing_dining_bite'
   | 'outing_place_reset' | 'outing_trip_bind_photo' | 'outing_trip_star' | 'outing_trip_promote_milestone'
   | 'outing_nearby_collect' | 'outing_keepsake_collect' | 'outing_keepsake_set_sticker'
   | 'outing_trip_delete' | 'outing_keepsake_place_room' | 'outing_keepsake_remove_room'
   | 'outing_wish_add' | 'outing_wish_toggle' | 'outing_wish_delete' | 'room_space_update';
-type Result = Partial<OutingActionResult> & { place?: OutingPlace };
+type Result = Partial<OutingActionResult & Pick<OutingDiningBiteResult, 'dish' | 'unlockedSecrets'>> & { place?: OutingPlace };
 export interface OutingProps {
   ctx: WebUiPanelContext;
   petName: string;
@@ -111,10 +111,15 @@ export function OutingView({ ctx, dashboard, initialSubTab, initialDate, targetI
       const args = Array.isArray(payload) ? payload : [payload];
       const res = await ctx.invoke<Result>(method, args);
       if (res.ok === false) throw new Error(res.message || '记录已变化，请刷新后再试。');
-      if (res.session && ['outing_interact', 'outing_keepsake_collect', 'outing_pulse', 'outing_join', 'outing_ask_finish'].includes(method)) {
+      if (res.session && ['outing_interact', 'outing_keepsake_collect', 'outing_pulse', 'outing_join', 'outing_ask_finish', 'outing_dining_bite'].includes(method)) {
         const session = res.session;
         setData((previous) => previous && { ...previous, session });
-        setNotice(res.message || '互动已记下。');
+        if (method === 'outing_dining_bite') {
+          setNotice(res.unlockedSecrets?.length
+            ? `🎉 这一口解锁了 ${res.unlockedSecrets.length} 道彩蛋菜，已收进小灶食记。`
+            : [res.dish?.bite, '这一口已写进小灶食记。'].filter(Boolean).join(' · '));
+          void refreshDashboard();
+        } else setNotice(res.message || '互动已记下。');
         return res;
       }
       if (res.trip) {

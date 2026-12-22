@@ -3,6 +3,7 @@
  * 单独放一个文件，是为了让 describe（扩展自描述）和运行时工具表共用同一份定义，不会漂。
  */
 import type { ToolSpec } from 'cortico/core/types.ts';
+import { TASTE_AXES } from './dining/types.ts';
 
 const obj = (properties: Record<string, unknown>, required: string[]): Record<string, unknown> => ({
   type: 'object',
@@ -13,24 +14,51 @@ const obj = (properties: Record<string, unknown>, required: string[]): Record<st
 
 const REF_PURPOSE_ENUM = ['pose', 'outfit', 'composition', 'style', 'scene', 'general'];
 
+export function diningToolSpec(): ToolSpec {
+  const str = { type: 'string' };
+  const list = { type: 'array', items: str };
+  const flag = { type: 'boolean' };
+  return {
+    name: 'companion_dining',
+    description: '朝暮小灶。menu摇签，forWho口味，category=secret已解锁，inFridge可做。taste试味。fridge查库存或搜食材。shop补料或买ingredients，category=veg/meat/dairy/staple/fruit/flavor建档。cook/eat开1–6道或加1–3道，together共餐。cook自配用dish命名，guided从prep起。eat外卖/堂食/剩菜。feed投喂或forOwner留饭。finish收桌打分写明信片。profile按target记偏好，dish收藏，dislike=unlike取消。save_dish存私房菜，like风味，tags标签，starred收藏。',
+    parameters: obj({
+      action: { ...str, enum: ['menu', 'taste', 'fridge', 'shop', 'cook', 'eat', 'feed', 'finish', 'profile', 'save_dish'] },
+      forWho: { ...str, enum: ['both', 'owner', 'companion'] },
+      query: str, category: str, cuisine: str, mealSlot: str, inFridge: flag, random: flag,
+      mode: { ...str, enum: ['cook', 'delivery', 'dine_out', 'leftover'] },
+      dish: str, dishes: list, ingredients: list, note: str, companion: str, together: flag, forOwner: flag,
+      temp: { ...str, enum: ['热', '温', '凉', '冰'] }, plating: str, aroma: str, texture: str, aftertaste: str,
+      tags: list, steps: list, eatingMoments: { ...list, maxItems: 3 },
+      tasteScores: { type: 'object', required: TASTE_AXES, maxProperties: 10, additionalProperties: { type: 'number', minimum: 0, maximum: 5 } },
+      dislike: str, like: str, wish: str, rating: { type: 'integer', minimum: 1, maximum: 5 },
+      cookRole: { ...str, enum: ['owner_chef', 'companion_chef', 'together'] },
+      step: { ...str, enum: ['prep', 'heat', 'season', 'plate'] },
+      placeName: str, marketName: str, target: { ...str, enum: ['owner', 'companion'] }, postcard: str, starred: flag,
+    }, ['action']),
+    tags: ['read', 'write'],
+  };
+}
+
 export function outingToolSpec(nearby: boolean): ToolSpec {
   return {
     name: 'companion_outing',
-    description: '城中漫游。places 按心愿、天气和营业推荐8处，all 看全部，place 看图鉴。go 默认只抵达，等聊天或轻唤再 wander 逛角落、拾物、记旅拍。明确要求时才用 steps 连逛或 autoHome。home 收好手账，finishMode=continue 询问续逛。journal 看最近手账或按 id 读详情。wish 管想去清单。save_place 按名收录或更新自建地点。'
+    description: '漫游 places 推荐8处，at 按 HH:MM 查营业与光影，purpose=market 查买菜地点，all 看全部，place 点查。go 默认只抵达，等聊天或轻唤再 wander 逛角落、拾物、记旅拍。明确要求时才用 steps 连逛或 autoHome。home 收好手账，finishMode=continue 询问续逛。journal 看最近手账或按 id 读详情。wish 管想去清单。save_place 按名收录或更新自建地点。'
       + (nearby ? 'nearby 用 query 查附近实景，按名 go 自动收录，save 可收录本次列表。' : ''),
     parameters: obj(
       {
         action: { type: 'string', enum: ['places', 'go', 'wander', 'home', 'journal', 'wish', 'save_place', ...(nearby ? ['nearby'] : [])] },
         ...(nearby && {
-          query: { type: 'string', description: '类型或关键词' },
-          area: { type: 'string', description: '临时城市或商圈' },
+          query: { type: 'string' },
+          area: { type: 'string' },
           save: { type: 'boolean' },
         }),
         place: { type: 'string', description: '地点名或别名' },
         all: { type: 'boolean' },
+        purpose: { type: 'string', enum: ['outing', 'market'] },
+        at: { type: 'string' },
         customThemeLabel: { type: 'string' },
         theme: { type: 'string', enum: ['street', 'nature', 'culture', 'cozy', 'joy'] },
-        companion: { type: 'string', description: '同行者' },
+        companion: { type: 'string' },
         steps: { type: 'integer', minimum: 1, maximum: 4 },
         autoHome: { type: 'boolean' },
         finishMode: { type: 'string', enum: ['home', 'continue'] },
@@ -39,7 +67,7 @@ export function outingToolSpec(nearby: boolean): ToolSpec {
         nextPlaceName: { type: 'string' },
         spot: { type: 'string', description: '角落简称或现场新角落，留空选未逛处' },
         keepsake: { type: 'string', description: '图鉴拾物正名或现场小物' },
-        category: { type: 'string', description: '拾物自由分类' },
+        category: { type: 'string' },
         emoji: { type: 'string' },
         postcard: { type: 'string' },
         placeInRoom: { type: 'boolean', description: '最新拾物摆进小房间' },
@@ -50,10 +78,10 @@ export function outingToolSpec(nearby: boolean): ToolSpec {
         starred: { type: 'boolean' },
         op: { type: 'string', enum: ['list', 'add', 'done', 'remove'], description: 'wish 操作，有地点默认添加' },
         id: { type: 'string' },
-        desc: { type: 'string', description: '自建地点空间陈设' },
+        desc: { type: 'string' },
         aliases: { type: 'array', items: { type: 'string' } },
         spots: { type: 'array', items: { type: 'string' } },
-        moments: { type: 'array', items: { type: 'string' }, description: '现场小瞬间' },
+        moments: { type: 'array', items: { type: 'string' } },
         photoAngles: { type: 'array', items: { type: 'string' } },
         open: { type: 'string', description: '与 close 同填 HH:MM，可跨夜，默认全天' },
         close: { type: 'string' },
@@ -346,7 +374,7 @@ export const TOOL_SPECS: ToolSpec[] = [
   },
   {
     name: 'companion_milestone',
-    description: '纪念日与纪念卡片：list/create/append（推荐续写，保留原寄语）/update（overwrite=true 才改首条）。',
+    description: '纪念日与纪念卡片：list/create/append（推荐续写，保留原寄语）/update（overwrite=true 才改首条）。寄语留给两人共看，请用第一人称直接写给「你」。',
     parameters: obj(
       {
         action: { type: 'string', enum: ['list', 'create', 'update', 'append'] },
@@ -464,6 +492,7 @@ export const TOOL_SPECS: ToolSpec[] = [
     tags: ['read', 'write'],
   },
   outingToolSpec(true),
+  diningToolSpec(),
   {
     name: 'companion_room',
     description: '2D 小房间（多房间）：look 看房间/角落/姿态/挂画/纸条；move 换角落与姿态；note 留纸条；lamp 调暖灯；frame 换挂画。',
@@ -503,4 +532,5 @@ export const TOOL_SUMMARIES: Record<string, string> = {
   companion_draw: '使用内置生图工坊画图、存相册、管理参考图或发往 QQ。',
   companion_room: '查看或同步 2D 温馨小房间位置、暖灯、墙上挂画与桌上小纸条。',
   companion_outing: '探索城中风物，记录漫游手账、旅拍、拾物与想去清单。',
+  companion_dining: '朝暮小灶选菜、采购、下厨、共餐与留饭。',
 };

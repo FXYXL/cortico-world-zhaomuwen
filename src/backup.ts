@@ -9,6 +9,7 @@ import {
   listRoomSpaces, MAX_TOTAL_ROOMS, normalizeRoomState, readRoomState, roomAssetsDir, roomStatePath, writeRoomState,
 } from './room/store.ts';
 import type { RoomSpace } from './room/types.ts';
+import { exportDiningCustom, importDiningCustom } from './dining/portable.ts';
 import { portableOutingPlaces, readOutingPlacesFile, writeOutingPlacesFile } from './outing/store.ts';
 import { writeJsonAtomic } from './store.ts';
 import { readLoraCatalog, studioLoraCatalogPath, writeLoraCatalog, type StudioLoraCatalog } from './studio/comfy-lora-meta.ts';
@@ -24,7 +25,7 @@ export type * from './backup-types.ts';
 const BACKUP_ID = /^backup-[a-zA-Z0-9_-]+$/;
 const META = 'backup-meta.json';
 const MODULES: AssetBundleModule[] = [
-  'imggen_profiles', 'style_presets', 'prompt_vocab', 'wardrobe_library', 'custom_refs', 'room_layout', 'outing_places',
+  'imggen_profiles', 'style_presets', 'prompt_vocab', 'wardrobe_library', 'custom_refs', 'room_layout', 'outing_places', 'dining_custom',
 ];
 const LIBRARY_LIMIT = 8 * 1024 * 1024;
 
@@ -254,6 +255,12 @@ export function exportAssetBundle(dataDir: string, rawModules: AssetBundleModule
     const items = readCustomRefs(dataDir);
     data.custom_refs = { items, files: exportImages(dataDir, studioRefsDir(dataDir), items.map((item) => item.filename)) };
   }
+  if (modules.includes('dining_custom')) {
+    checked(dataDir, join(dataDir, 'dining', 'custom-ingredients.json'));
+    checked(dataDir, join(dataDir, 'dining', 'custom-dishes.json'));
+    checked(dataDir, join(dataDir, 'dining', 'profile.json'));
+    data.dining_custom = exportDiningCustom(dataDir);
+  }
   if (modules.includes('outing_places')) {
     checked(dataDir, join(dataDir, 'outing', 'places.json'));
     data.outing_places = portableOutingPlaces(readOutingPlacesFile(dataDir));
@@ -262,6 +269,14 @@ export function exportAssetBundle(dataDir: string, rawModules: AssetBundleModule
     checked(dataDir, roomStatePath(dataDir));
     const state = readRoomState(dataDir);
     // 离房纸条与拾物属于本机手账，不能随布局迁移。
+    if (state.character.dining) {
+      delete state.character.dining;
+      delete state.character.manualRoomId;
+      delete state.character.manualPose;
+      delete state.character.manualSpot;
+      delete state.character.manualStatus;
+      delete state.character.manualSetAt;
+    }
     if (state.character.outing) {
       delete state.character.outing;
       delete state.character.manualSpot;
@@ -269,7 +284,7 @@ export function exportAssetBundle(dataDir: string, rawModules: AssetBundleModule
       delete state.character.manualStatus;
     }
     for (const room of listRoomSpaces(state)) {
-      const objects = room.objects.filter((o) => o.action.type !== 'souvenir');
+      const objects = room.objects.filter((o) => o.action.type !== 'souvenir' && !o.id.startsWith('dining:'));
       if (room.builtin) state.objects = objects;
       else room.objects = objects;
     }
@@ -533,6 +548,13 @@ export function importAssetBundle(
     }
     writeAssetImages(dataDir, roomAssetsDir(dataDir), data.room_layout.files, LIBRARY_LIMIT);
     summary.room_layout = counts;
+  }
+
+  if (data.dining_custom) {
+    checkJson(dataDir, join(dataDir, 'dining', 'custom-ingredients.json'));
+    checkJson(dataDir, join(dataDir, 'dining', 'custom-dishes.json'));
+    checkJson(dataDir, join(dataDir, 'dining', 'profile.json'));
+    summary.dining_custom = importDiningCustom(dataDir, data.dining_custom, mode);
   }
 
   if (data.outing_places) {

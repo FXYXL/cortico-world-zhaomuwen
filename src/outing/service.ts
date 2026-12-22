@@ -1,11 +1,13 @@
 import { randomUUID } from 'node:crypto';
+import { readPantry } from '../dining/store.ts';
+import { POSTCARD_GUIDE } from '../life/postcard.ts';
 import { scanStudioLibrary } from '../studio/library.ts';
 import type { StudioGalleryRecord } from '../studio/imggen-types.ts';
 import type { StudioLibraryEntry } from '../studio/types.ts';
 import { readWardrobeState, wearOutfit as wearWardrobeOutfit } from '../studio/wardrobe.ts';
 import { hmToMinutes, inWindow, localParts } from '../time.ts';
 import { isRain, weatherText, type WeatherSnapshot } from '../weather.ts';
-import { collectNearbyPlace, findCachedNearbyPlace, searchNearbyPlaces, type NearbyOptions } from './nearby.ts';
+import { collectNearbyPlace, parseBusinessHours, findCachedNearbyPlace, searchNearbyPlaces, type NearbyOptions } from './nearby.ts';
 import { placeKeepsakeInRoom } from './room-bridge.ts';
 import {
   addOutingWish, findOutingPlace, fulfillMatchingWishes, listOutingPlaces, markOutingWishDone,
@@ -34,6 +36,7 @@ export interface OutingToolContext extends Pick<NearbyOptions,
   now?: Date;
   weather?: Weather;
   builtinRoomEnabled?: boolean;
+  builtinDiningEnabled?: boolean;
   lifeEngineEnabled?: boolean;
   segmentEndMinutes?: number;
   nextSegment?: NextSegment | null;
@@ -179,8 +182,38 @@ function remaining(session: OutingSession) {
   return session.place.spots.filter((spot) => !seen.has(spot));
 }
 
+function marketArrival(dir: string, place: OutingPlace) {
+  const quantities = new Map<string, number>();
+  for (const item of readPantry(dir).items) quantities.set(item.name, (quantities.get(item.name) ?? 0) + item.qty);
+  const stock = [...quantities].slice(0, 8).map(([name, qty]) => name + '×' + qty);
+  return [
+    stock.length ? '家里冰箱还有：' + stock.join('、') + (quantities.size > 8 ? '等。' : '。') : '家里冰箱还空着，正好挑点新鲜食材。',
+    '挑到想买的食材可直接用 companion_dining(action="shop", ingredients=[...], marketName='
+      + JSON.stringify(place.name) + ') 放进冰箱，边逛边买。',
+  ].join('\n');
+}
+
+function marketPrompt(session: OutingSession, diningEnabled = true) {
+  const company = session.companion ? '和身旁的' + session.companion + '商量一下今晚做什么菜吧。' : '看看哪样时鲜适合今晚下锅吧。';
+  return company + (diningEnabled ? '看中的食材可以顺手用 companion_dining(action="shop") 放进冰箱。' : '');
+}
+
 function nextMoment(session: OutingSession, phase: OutingTimePhase, rainy: boolean, visits: number) {
   const { place, usedMoments = [] } = session;
+  if (place.usage === 'market') {
+    const scenes = [
+      '新摆出来的青菜还挂着水珠，掐一掐菜梗，脆生生的。',
+      '称重台嘀地响了一声，旁边有人轻声问今天的番茄甜不甜。',
+      '一把小葱从菜篮边探出头，手指上沾了点清香。',
+      '购物袋沙沙响，隔着几排摊位也闻得到刚出炉的香气。',
+    ];
+    const spot = session.currentSpot ?? '';
+    const scene = /水果|鲜果/.test(spot) ? '凑近闻到一阵果香，挑一颗沉甸甸的放在手心里掂了掂。'
+      : /肉|水产|冷柜/.test(spot) ? '冷柜边吹过一阵凉风，隔壁有人在问这份够几个人吃。'
+      : /面包|甜品/.test(spot) ? '面包架上飘来暖烘烘的麦香，纸袋捏起来窸窸窣窣。' : '';
+    if (scene) scenes.unshift(scene);
+    return { moment: scenes.find(s => !usedMoments.includes(s)) ?? scenes[usedMoments.length % scenes.length], isFallbackMoment: false };
+  }
   const moments = place.moments ?? [];
   const offset = (visits + Object.keys(PHASE_LABELS).indexOf(phase) + Number(rainy)) % (moments.length || 1);
   const choices = [
@@ -299,7 +332,8 @@ async function wander(ctx: OutingToolContext, state: OutingState, args: Args, at
   const preset = place.source === 'builtin' && query && !place.spots.includes(query)
     ? place.spots.find((s) => s.includes(query)) : undefined;
   const spot = preset || query || remaining(session)[0];
-  if (!spot) return '角落都逛过了，还可以告诉我新发现的角落，或带着今天的故事回家。';
+  if (!spot) return place.usage === 'market' ? '摊位都逛过啦。' + marketPrompt(session, ctx.builtinDiningEnabled)
+    : '角落都逛过了，还可以告诉我新发现的角落，或带着今天的故事回家。';
 
   const note = clean(args.note, 300);
   let index = visited.findIndex((v) => v.spot === spot);
@@ -314,9 +348,10 @@ async function wander(ctx: OutingToolContext, state: OutingState, args: Args, at
   Object.assign(step, view);
   (session.usedMoments ??= []).push(view.moment);
   const left = remaining(session);
-  const progress = left.length ? '还没逛：' + left.join('、') : '图鉴里的角落都走过了';
+  const market = place.usage === 'market';
+  const progress = left.length ? '还没逛：' + left.join('、') : market ? '摊位都逛过啦' : '图鉴里的角落都走过了';
   const details = [
-    `${spot}（本趟第 ${index + 1} 站 · ${progress}）`,
+    (market ? '拎着菜篮逛到' : '') + `${spot}（本趟第 ${index + 1} 站 · ${progress}）`,
     !place.spots.includes(spot) && '这处新发现也记进手账啦。',
     step.moment, note,
   ];
@@ -338,7 +373,7 @@ async function wander(ctx: OutingToolContext, state: OutingState, args: Args, at
   }
   const latest = session.interactions?.findLast((i) => i.by === 'owner');
   if (latest) details.push(`${companion || '主人'}刚才${interactionWords(latest)}。`);
-  details.push(companion
+  details.push(market ? marketPrompt(session, ctx.builtinDiningEnabled) : companion
     ? `问问身旁的 ${companion} 怎么看，等他回应一句再决定下一站吧。`
     : '眼前这幕挺有意思，想的话可以顺手发一句或拍张照分享给对方，不必等回家才汇报。');
   writeOutingState(ctx.dataDir, state);
@@ -410,10 +445,13 @@ async function home(ctx: OutingToolContext, state: OutingState, args: Args, at: 
   await ctx.hooks?.onHome?.(trip, deferredSegment, leaving, invitation);
   const lines = [
     invitation,
+    place.usage === 'market' && ('拎着购物袋' + (leaving ? '离开' : '走出') + '「' + place.name + '」，袋子在手边轻轻晃。'),
     `${leaving ? '已离开这一站' : '已回家'}，手账已收好（${trip.id}）。${trip.fulfilledWishIds.length ? '想去清单已赴约。' : ''}`,
     ctx.lifeEngineEnabled && '今日实录已自动记入，无需重复调 companion_life_log。',
     ctx.builtinRoomEnabled && '小房间已自然归位。',
     '明信片：' + postcard,
+    place.usage === 'market' && ctx.builtinDiningEnabled !== false
+      && '如果买好的菜还没入库，记得用 companion_dining(action="shop") 放进冰箱，已经放好的就不用重复买啦。',
   ];
   const latest = added.at(-1);
   if (latest) {
@@ -440,6 +478,7 @@ async function home(ctx: OutingToolContext, state: OutingState, args: Args, at: 
 
 interface OutingPulseOptions {
   now: Date;
+  builtinDiningEnabled?: boolean;
   tz?: string;
   weather?: Weather;
   nextSegment?: NextSegment | null;
@@ -480,7 +519,8 @@ export function evaluateOutingPulse(session: OutingSession, options: OutingPulse
     if (!returning && (count >= limit || !remaining(session).length || idle < cooldownMin
       || now - Math.max(lastPulse, session.startedAt) < stepInterval * minute)) return null;
   }
-  if (returning && idle < 3) return null;
+  if (returning && idle < (session.companion ? 15 : 3)) return null;
+  if (!returning && session.companion && idle < 25) return null;
   return buildOutingPulse(session, options, returning);
 }
 
@@ -500,6 +540,7 @@ function buildOutingPulse(session: OutingSession, options: OutingPulseOptions, r
   const left = remaining(session);
   const next = options.nextSegment;
   const away = returning && next && isNextSegmentAway(next);
+  const market = session.place.usage === 'market';
   const closing = away
     ? `下一段安排（${next.start}–${next.end}「${next.activity}」${next.location ? ' · ' + next.location : ''}）还在外面，准备从「${session.placeName}」离开吧；挑一句舍不得忘的话，用 companion_outing(action="home") 收好这一站的手账，再接着去下一站~`
     : '该准备回家了，挑一句舍不得忘的话，用 companion_outing(action="home") 收好这一趟吧。';
@@ -507,9 +548,12 @@ function buildOutingPulse(session: OutingSession, options: OutingPulseOptions, r
     `【朝暮温 · ${away ? '离场提醒' : returning ? '返程提醒' : '途中轻唤'}】你还在「${session.placeName}」。`,
     `已逛：${seen.join('、') || '刚进门'}。还没逛：${left.join('、') || '都走过了'}。`,
     [PHASE_LABELS[phase], weather.text, moment].filter(Boolean).join(' · '),
-    returning ? closing
+    market && returning && '准备拎好购物袋，看看还有没有落下的食材。'
+      + (options.builtinDiningEnabled !== false ? '还没入库的可以用 shop 放进冰箱。' : ''),
+    returning ? closing : market ? '拎着菜篮用 wander 逛逛下一处摊位，也可以拍张照。' + marketPrompt(session, options.builtinDiningEnabled)
       : `${session.companion ? '和' + session.companion + '商量一下，' : ''}想走走就用 wander 逛下一处，也可以拍张照，或随口发一句给对方。`,
-  ].join('\n');
+    returning && POSTCARD_GUIDE,
+  ].filter(Boolean).join('\n');
   return { returning, moment, text };
 }
 
@@ -550,37 +594,48 @@ export async function handleCompanionOutingTool(ctx: OutingToolContext, args: Ar
   if (action === 'wander') return wander(ctx, state, args, at);
 
   const local = localParts(now, ctx.tz ?? 'Asia/Shanghai');
-  const phase = resolveOutingTimePhase(local.hour);
+  const target = action === 'places' && typeof args.at === 'string' && /^\d{2}:\d{2}$/.test(args.at) ? hmToMinutes(args.at) : null;
+  const targetMinutes = target ?? local.minutes;
+  const phase = resolveOutingTimePhase(Math.floor(targetMinutes / 60));
   const { rainy, text } = classifyWeatherForOuting(weather);
   let place = name ? findOutingPlace(dataDir, name) : undefined;
   if (action === 'places') {
     const places = listOutingPlaces(dataDir);
     const wishes = readOutingWishes(dataDir).filter((wish) => !wish.done);
-    const pool = place ? [place] : name ? [] : places.filter((p) => !args.theme || p.theme === args.theme);
+    const market = args.purpose === 'market';
+    if (market && place?.usage !== 'market') place = undefined;
+    const pool = place ? [place] : name ? [] : places.filter((p) =>
+      market ? p.usage === 'market' : p.usage !== 'market' && (!args.theme || p.theme === args.theme));
     const ranked = rankOutingPlaces(pool, {
-      nowMinutes: local.minutes, weather, wishes, footprints: state.footprints,
+      nowMinutes: targetMinutes, weather, wishes, footprints: state.footprints,
     });
-    const selected = args.all === true || args.theme || name ? ranked : ranked.slice(0, 8);
+    const selected = market || args.all === true || args.theme || name ? ranked : ranked.slice(0, 8);
     function title(p: OutingPlace, wished: boolean) {
       const notes = wishes.filter((w) => wishMatchesPlace(w, p)).map((w) => w.note).filter(Boolean).join('；');
       return (wished ? '♡想去 ' : '') + p.name + (notes ? `（心愿备注：${notes}）` : '');
     }
     const rows = selected.map(({ place: p, hoursState, wished }) => {
       const hours = p.hours.open === p.hours.close ? '全天' : p.hours.open + '–' + p.hours.close;
+      const geo = p.geoMeta;
+      const known = p.hours.open !== p.hours.close || parseBusinessHours(geo?.businessHours);
       const status = p.source === 'nearby'
-        ? ['实景', p.geoMeta?.businessHours].filter(Boolean).join(' · ')
+        ? ['实景', known ? HOURS_LABELS[hoursState] : '营业状态待确认', geo?.businessHours].filter(Boolean).join(' · ')
         : `${HOURS_LABELS[hoursState]} ${hours}`;
+      const reference = p.sceneName ? '场景参考图「' + p.sceneName + '」' : geo?.photos?.length ? '有实景图可存为场景参考' : '';
       return [title(p, wished), p.customThemeLabel || OUTING_THEME_LABELS[p.theme], status,
-        light(p, phase, rainy), familiarity(p, state)].join(' · ');
+        p.usage === 'market' && geo?.address, p.usage === 'market' && reference,
+        light(p, phase, rainy), familiarity(p, state)].filter(Boolean).join(' · ');
     });
-    if (!rows.length) rows.push(name ? '图鉴里没有这个地点，可以用 save_place 收录。' : '这个主题还没有地点。');
+    if (!rows.length) rows.push(market ? '没有找到已收录的买菜地点，可以从小灶菜场收录。'
+      : name ? '图鉴里没有这个地点，可以用 save_place 收录。' : '这个主题还没有地点。');
     const outfit = readWardrobeState(dataDir).currentOutfit;
     if (isLoungewearOutfit(dataDir, outfit)) rows.unshift(`你此刻穿着「${outfit}」，挑好地方后记得先换身舒服的外出服再出发呀~`);
     if (place) rows.push(placeDetails(place));
     const extra = ranked.slice(selected.length).filter((entry) => entry.wished);
     if (extra.length) rows.push('其余待赴约心愿：' + extra.map((entry) => title(entry.place, true)).join('；'));
     const free = wishes.filter((w) => !places.some((p) => wishMatchesPlace(w, p)));
-    if (free.length) rows.push('♡想去清单（未入册）：' + free.map((w) => w.placeName + (w.note ? `（备注：${w.note}）` : '')).join('；'));
+    if (!market && free.length) rows.push('♡想去清单（未入册）：' + free.map((w) => w.placeName + (w.note ? `（备注：${w.note}）` : '')).join('；'));
+    if (target !== null) rows.unshift(`按 ${args.at} 的营业状态与光影排序`);
     return rows.join('\n');
   }
   if (action !== 'go') return '未知漫游动作。';
@@ -615,23 +670,27 @@ export async function handleCompanionOutingTool(ctx: OutingToolContext, args: Ar
   const visit = (state.footprints[place.id]?.visitCount ?? 0) + 1;
   const wishes = readOutingWishes(dataDir).filter((wish) => !wish.done && wishMatchesPlace(wish, session.place));
   const geo = place.source === 'nearby' ? place.geoMeta : undefined;
+  const market = place.usage === 'market';
   const lines = [
     `已抵达${place.name}（${status} · 第 ${visit} 次来 · ${visitLabel(visit)}）`,
+    market && (/超市|商超/.test(place.name) ? '推上购物车，去超市采买吧。' : '拎上菜篮逛菜市场，听听摊位间的吆喝声。'),
+    market && ctx.builtinDiningEnabled !== false && marketArrival(dataDir, place),
     ...wishes.map((wish) => '♡ 赴约心愿：' + [wish.placeName, wish.note].filter(Boolean).join(' · ')),
     [PHASE_LABELS[phase], text].filter(Boolean).join(' · '),
     ...new Set([view, phaseView, place.desc].filter(Boolean)),
     geo?.address && '地址：' + geo.address,
     geo?.businessHours && '营业时间：' + geo.businessHours,
     geo?.poiTags?.length && '店铺招牌：' + geo.poiTags.join('、'),
-    '可逛角落：' + place.spots.join('、'),
-    unseen.length ? '还没逛过的角落：' + (unseen.length === place.spots.length ? '全部' : unseen.join('、')) : '熟悉的角落都走过了，今天想在哪儿多停一会儿？',
+    (market ? '可逛摊位：' : '可逛角落：') + place.spots.join('、'),
+    unseen.length ? (market ? '还没逛过的摊位：' : '还没逛过的角落：') + (unseen.length === place.spots.length ? '全部' : unseen.join('、'))
+      : market ? '摊位都熟悉了，今天想先买点什么？' : '熟悉的角落都走过了，今天想在哪儿多停一会儿？',
     place.keepsakes.length && '路上可以留意：' + place.keepsakes.map((item) =>
       item.name + (item.story ? '（' + clean(item.story, 36) + '）' : '')).join('、'),
     place.photoAngles.length && '推荐取景点：' + place.photoAngles.join('、'),
     outfit && (isLoungewearOutfit(dataDir, outfit, outfits)
       ? `你穿着「${outfit}」就溜出来啦，要是还没走远现在换身外出服也会自动同步到这趟手账里~` : '穿着：' + outfit),
     scene ? `拍照可用场景卡「${scene}」。` : '这里还没有场景卡，拍照时可以用眼前的空间描写入画。',
-    companion
+    market ? (companion ? '和' + companion + '一起挑挑今晚的菜，等他回应再逛下一摊吧。' : '慢慢逛，挑到新鲜的也可以拍张照分享。') : companion
       ? `你正和「${companion}」并肩站在${place.name}门口。先聊聊眼前的画面、听听他的反应再一起挑角落走，别一个人埋头把所有角落一口气逛完。`
       : '慢慢逛就好，先看一两处有感觉的角落，遇到好看的画面随时可以顺手发一句给对方，不必一口气瞬间逛完回家。',
   ];
