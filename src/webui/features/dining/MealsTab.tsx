@@ -217,10 +217,15 @@ function Profile({ controls, target }: { controls: DiningProps; target: 'compani
     {favorites.length > 0 && <div className="cw-stack-sm cw-outing-rule">
       <strong><Heart size={14} /> 收藏的最爱菜（{favorites.length}）</strong>
       <div className="cw-chips">
-        {favorites.map(id => <button type="button" className="cw-chip" key={id} disabled={busy}
-          onClick={() => run('dining_dish_like', { dishId: id, target, liked: false }, '已移出最爱。')}>
-          ♥ {dishNameById.get(id) || id} ×
-        </button>)}
+        {favorites.map(id => {
+          const dishName = dishNameById.get(id) || id;
+          return <span className="cw-outing-custom" key={id}>
+            <button type="button" className="cw-chip" title="去食谱图鉴查看这道菜"
+              onClick={() => controls.openDishInMenu?.(dishName)}>♥ {dishName}</button>
+            <button type="button" className="cw-btn is-sm is-ghost" disabled={busy} aria-label={'移出最爱 ' + dishName}
+              onClick={() => run('dining_dish_like', { dishId: id, target, liked: false }, '已移出最爱。')}>×</button>
+          </span>;
+        })}
       </div>
     </div>}
     {(['likes', 'dislikes'] as const).map(key => <div className="cw-stack-sm cw-outing-rule" key={key}>
@@ -244,7 +249,7 @@ function Profile({ controls, target }: { controls: DiningProps; target: 'compani
   </article>;
 }
 
-function Wishes({ data, busy, run, start, addToBasket }: DiningProps) {
+function Wishes({ data, busy, run, start, basket = [], addToBasket, removeFromBasket }: DiningProps) {
   const [dish, setDish] = useState('');
   const [note, setNote] = useState('');
   return <>
@@ -269,7 +274,14 @@ function Wishes({ data, busy, run, start, addToBasket }: DiningProps) {
               run('dining_wish_toggle', { wishId: w.id, done: !done })} /> <b>{w.dishName}</b></label>
             {w.note && <div>{w.note}</div>}
             <div className="cw-chips">
-              <button className="cw-chip" disabled={busy || !!data.session} onClick={() => addToBasket(w.dishName)}>＋ 放进待摆菜篮</button>
+              {(() => {
+                const inBasket = basket.includes(w.dishName);
+                return <button type="button" className="cw-chip" aria-pressed={inBasket}
+                  disabled={busy || !!data.session || (!inBasket && basket.length >= 6)}
+                  onClick={() => (inBasket ? removeFromBasket(w.dishName) : addToBasket(w.dishName))}>
+                  {inBasket ? '✓ 已在菜篮' : '＋ 放进待摆菜篮'}
+                </button>;
+              })()}
               <button className="cw-chip" disabled={busy || !!data.session} onClick={() => start({ dish: w.dishName, mode: 'dine_out' })}>去开吃</button>
               <button className="cw-chip" disabled={busy} onClick={() => run('dining_shop', { dish: w.dishName })}>配菜</button>
               <DeleteButton label="删除" busy={busy} detail={'从清单移除「' + w.dishName + '」？'} remove={() => run('dining_wish_delete', { wishId: w.id })} />

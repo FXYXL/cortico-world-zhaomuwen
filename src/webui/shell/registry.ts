@@ -62,6 +62,7 @@ export const WORKSPACE_MODULES: readonly WorkspaceModule[] = [
     icon: Compass,
     layout: 'wide',
     enabled: (d) => d?.builtins?.outing === true,
+    badge: (d) => (d?.outingNow ? (d.outingNow.isMarket ? '买菜' : '漫游') : null),
     Component: OutingView,
   },
   {
@@ -73,6 +74,7 @@ export const WORKSPACE_MODULES: readonly WorkspaceModule[] = [
     icon: UtensilsCrossed,
     layout: 'wide',
     enabled: (dashboard) => dashboard?.builtins?.dining === true,
+    badge: (d) => (d?.diningNow === 'cooking' ? '下厨' : d?.diningNow === 'dining' ? '用餐' : d?.diningNow === 'leftover' ? '留饭' : null),
     Component: DiningView,
   },
   {

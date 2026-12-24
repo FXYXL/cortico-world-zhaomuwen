@@ -18,7 +18,7 @@ export function marketDetails(name: string, favorite?: DiningMarket, cacheDir?: 
 }
 
 export function savedMarkets(dir: string) {
-  return listOutingPlaces(dir).filter(p => p.usage === 'market').map(({ id, name, geoMeta, sceneName }) => ({
+  return listOutingPlaces(dir).filter(p => p.usage === 'market' && (!p.builtin || p.overridden)).map(({ id, name, geoMeta, sceneName }) => ({
     id, name, address: geoMeta?.address, businessHours: geoMeta?.businessHours, sceneName,
     photos: geoMeta?.photos?.map(photo => photo.url),
   }));

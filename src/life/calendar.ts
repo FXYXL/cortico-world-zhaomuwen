@@ -3,6 +3,8 @@
  * 按月或按日汇聚日程计划、实际实录、记忆情绪与条数、生活手记、三轨待办、
  * 纯本地农历/24节气/完整节日、法定「休/班」、天气归档/明日预报与纪念卡片。
  */
+import { readdirSync } from 'node:fs';
+import { join } from 'node:path';
 import type { MemoryRecord } from '../memory-store.ts';
 import type { DiningMealRecord } from '../dining/types.ts';
 import type { OutingTrip } from '../outing/types.ts';
@@ -14,7 +16,7 @@ import { getChineseCalendarDay } from './chinese-calendar.ts';
 import { listUpcomingMilestones, matchMilestonesForDate, readMilestones } from './milestones.ts';
 import { isValidDateKey } from './schedule.ts';
 import { getStatutoryYearDays, type StatutoryDayInfo } from './statutory-holidays.ts';
-import { readDayActual, readDayPlan } from './store.ts';
+import { emptyDayActual, lifeRootDir, readDayActual, readDayPlan } from './store.ts';
 import { readWeatherHistory, resolveWeatherForDate } from './weather-archive.ts';
 import type {
   CalendarDaySummary,
@@ -172,11 +174,27 @@ export function buildCalendarMonth(month: string, src: CalendarSourceInput): Cal
     outingsByDay.set(trip.date, trips);
   }
 
+  // 先单次列目录收集当月实际存在的文件，避免对无记录日期反复触发无效同步读盘。
+  const listMonthDateFiles = (subDir: string) => {
+    const out = new Set<string>();
+    try {
+      const prefix = `${targetMonth}-`;
+      for (const name of readdirSync(join(lifeRootDir(src.dataDir), subDir))) {
+        if (name.startsWith(prefix) && name.endsWith('.json')) out.add(name.slice(0, -5));
+      }
+    } catch {
+      // 目录尚未创建时按空集合处理。
+    }
+    return out;
+  };
+  const planFiles = listMonthDateFiles('plans');
+  const actualFiles = listMonthDateFiles('actual');
+
   const days: CalendarDaySummary[] = [];
   for (let i = 1; i <= count; i += 1) {
     const date = `${targetMonth}-${String(i).padStart(2, '0')}`;
-    const plan = readDayPlan(src.dataDir, date);
-    const actual = readDayActual(src.dataDir, date);
+    const plan = planFiles.has(date) ? readDayPlan(src.dataDir, date) : null;
+    const actual = actualFiles.has(date) ? readDayActual(src.dataDir, date) : emptyDayActual(date);
     const dayRecords = recordsByDay.get(date) ?? [];
     const meals = mealsByDay.get(date);
     const trips = outingsByDay.get(date);

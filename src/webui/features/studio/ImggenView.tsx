@@ -33,6 +33,7 @@ import {
   Zap,
 } from 'lucide-react';
 import { toErrorMessage } from '../../api/client';
+import { confirmAction, useEscapeClose } from '../../utils/hooks';
 import type {
   ComfyProbeResult,
   ComfyQueueSnapshot,
@@ -240,9 +241,16 @@ export function ImggenView({ ctx, petDisplayName, initialSubTab }: ModuleRuntime
   const [lightbox, setLightbox] = useState<{ url: string; record?: StudioGalleryRecord; loadingFull?: boolean } | null>(null);
   const [sendingQqId, setSendingQqId] = useState<string>('');
 
+  const toastTimerRef = useRef<number | null>(null);
+
+  useEscapeClose(Boolean(lightbox), () => setLightbox(null));
+  useEscapeClose(Boolean(collectTarget) && !collecting, () => setCollectTarget(null));
+
   const showToast = useCallback((msg: string) => {
     setNotice(msg);
-    window.setTimeout(() => {
+    if (toastTimerRef.current !== null) window.clearTimeout(toastTimerRef.current);
+    toastTimerRef.current = window.setTimeout(() => {
+      toastTimerRef.current = null;
       setNotice((cur) => (cur === msg ? '' : cur));
     }, 3600);
   }, []);
@@ -253,6 +261,7 @@ export function ImggenView({ ctx, petDisplayName, initialSubTab }: ModuleRuntime
 
   useEffect(() => () => {
     stopBatch.current = true;
+    if (toastTimerRef.current !== null) window.clearTimeout(toastTimerRef.current);
   }, []);
 
   const load = useCallback(async () => {
@@ -671,6 +680,8 @@ export function ImggenView({ ctx, petDisplayName, initialSubTab }: ModuleRuntime
   };
 
   const handleDeleteWorkflow = async (id: string) => {
+    const wf = data?.comfyWorkflows?.find((w) => w.id === id);
+    if (!await confirmAction(ctx, '删除自定义工作流', `确认删除已导入的 ComfyUI 工作流「${wf?.name || id}」吗？删除后无法恢复。`)) return;
     const res = await ctx.invoke<{ removed: boolean; workflows: StudioComfyWorkflowMeta[] }>('studio_comfy_delete_workflow', [id]);
     setData((prev) => (prev ? { ...prev, comfyWorkflows: res.workflows } : prev));
     showToast('已删除自定义工作流');

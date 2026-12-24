@@ -209,6 +209,15 @@ export function deleteCustomOutingPlace(dataDir: string, id: string): boolean {
   if (index < 0) return false;
   data.custom.splice(index, 1);
   writeOutingPlacesFile(dataDir, data);
+  // 清理指向已删除自建地点的旧 placeId，保留心愿名称以便以后按名赴约。
+  const wishes = readOutingWishes(dataDir);
+  let wishChanged = false;
+  for (const wish of wishes) {
+    if (wish.placeId !== id) continue;
+    delete wish.placeId;
+    wishChanged = true;
+  }
+  if (wishChanged) writeJsonAtomic(file(dataDir, 'wishes'), wishes);
   return true;
 }
 

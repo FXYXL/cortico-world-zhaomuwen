@@ -22,6 +22,7 @@ import type {
   UnifiedTodoItem,
 } from '../../api/types';
 import type { ModuleRuntimeProps } from '../../shell/types';
+import { confirmAction } from '../../utils/hooks';
 
 type TrackFilter = 'all' | TodoTrack;
 type StatusFilter = 'open' | 'overdue' | 'done' | 'all';
@@ -171,6 +172,11 @@ export function TodoView({ ctx, refreshDashboard, petDisplayName }: ModuleRuntim
   };
 
   const removeOrDrop = async (item: UnifiedTodoItem) => {
+    const title = item.track === 'promise' ? '搁置共同约定' : '删除待办条目';
+    const detail = item.track === 'promise'
+      ? `确认将共同约定「${item.text}」标为搁置吗？（记忆原文仍会保留）`
+      : `确认删除待办「${item.text}」吗？删除后无法恢复。`;
+    if (!await confirmAction(ctx, title, detail)) return;
     setSaving(true);
     setNotice('');
     try {

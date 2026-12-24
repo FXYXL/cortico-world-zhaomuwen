@@ -6,6 +6,7 @@
 import { createHash } from 'node:crypto';
 import type { LifePlanItem } from '../life/types.ts';
 import { readMilestones } from '../life/milestones.ts';
+import { readActiveDiningSession } from '../dining/store.ts';
 import { readOutingKeepsakes, readOutingState } from '../outing/store.ts';
 import type { JournalEntry } from '../store.ts';
 import {
@@ -554,7 +555,7 @@ export function summarizeRooms(spaces: RoomSpace[], occupiedRoomId: string) {
 function roomViewState(dataDir: string, outingEnabled?: boolean, diningEnabled?: boolean) {
   const state = readRoomState(dataDir);
   const ch = state.character;
-  if (ch.dining && diningEnabled === false) {
+  if (ch.dining && (diningEnabled === false || readActiveDiningSession(dataDir)?.id !== ch.dining.sessionId)) {
     delete ch.manualRoomId;
     delete ch.manualSpot;
     delete ch.manualPose;
@@ -968,6 +969,7 @@ export function handleRoomTool(
         manualRoomId: finalRoomId === MAIN_ROOM_ID ? undefined : finalRoomId,
         manualSpot: matchedSpot!.id,
         outing: undefined,
+        dining: undefined,
         manualPose: pose,
         manualStatus: note || undefined,
         manualSetAt: Date.now(),

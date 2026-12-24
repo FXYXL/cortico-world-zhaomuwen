@@ -65,8 +65,8 @@ function copyTree(source: string, target: string) {
     for (const entry of readdirSync(from, { withFileTypes: true })) {
       const src = join(from, entry.name);
       const rel = relative(source, src).split(sep).join('/').toLowerCase();
-      // 本机快照保留已提交的独立密钥，跳过写入中的临时文件。
-      if (rel.startsWith('outing/nearby-secrets.json.tmp-')) continue;
+      // 跳过原子写盘过程中可能残留的临时文件。
+      if (entry.name.includes('.tmp-')) continue;
       if (rel === META || rel === 'backups' || rel === 'studio/.thumbs' || rel === 'studio/gallery') continue;
       const dst = checked(to, join(to, entry.name));
       if (entry.isDirectory()) {

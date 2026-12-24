@@ -7,6 +7,7 @@ import {
   Brain,
   CalendarClock,
   CalendarHeart,
+  Compass,
   Heart,
   Home,
   LampDesk,
@@ -174,14 +175,34 @@ export function NowView({
                 ? `还有 ${d.counts.unanswered} 个待回应的主动联系`
                 : '暂无待回应的主动联系'}
             </div>
-            {d.builtins?.dining === true && d.diningNow && (
-              <button type="button" className="cw-btn is-sm is-ghost" style={{ marginTop: 6 }}
-                onClick={() => navigate('dining', { subTab: 'table' })}>
-                <UtensilsCrossed size={13} />
-                {d.diningNow === 'leftover' ? '她给你留了饭' : d.diningNow === 'cooking' ? '厨房里正飘着香' : '饭菜上桌啦'}
-                · 去朝暮小灶 <ArrowRight size={13} />
+            {d.builtins?.outing === true && d.outingNow && (
+              <button type="button" className="cw-btn is-sm is-ghost" style={{ marginTop: 6, marginRight: 6 }}
+                onClick={() => navigate('outing', { subTab: 'city' })}>
+                <Compass size={13} />
+                {d.outingNow.isMarket ? `正在「${d.outingNow.placeName}」买菜` : `正在「${d.outingNow.placeName}」漫游`}
+                {d.outingNow.spot ? ` · ${d.outingNow.spot}` : ''}
+                {d.outingNow.companion ? ' · 同行中' : ''}
+                · 去看看 <ArrowRight size={13} />
               </button>
             )}
+            {d.builtins?.dining === true && d.diningNow && (() => {
+              const info = d.diningNowDetail;
+              const dishLabel = info?.dishes?.length
+                ? (info.dishes.length > 1 ? `「${info.dishes[0]}」等 ${info.dishes.length} 道` : `「${info.dishes[0]}」`)
+                : '';
+              const label = d.diningNow === 'cooking'
+                ? `厨房里正飘着香${dishLabel ? ' · ' + dishLabel : ''}`
+                : d.diningNow === 'dining'
+                  ? `饭菜上桌啦${dishLabel ? ' · ' + dishLabel : ''}`
+                  : `她给你留了饭${info?.leftoversForOwner && info.leftoversForOwner > 1 ? `（${info.leftoversForOwner} 份）` : ''}`;
+              return (
+                <button type="button" className="cw-btn is-sm is-ghost" style={{ marginTop: 6 }}
+                  onClick={() => navigate('dining', { subTab: d.diningNow === 'leftover' ? 'pantry' : 'table' })}>
+                  <UtensilsCrossed size={13} />
+                  {label} · 去朝暮小灶 <ArrowRight size={13} />
+                </button>
+              );
+            })()}
           </div>
 
           <div className="cw-gauges">

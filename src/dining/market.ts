@@ -124,7 +124,7 @@ function avoid(d: DiningDish, words: string[], index: IngredientIndex) {
 
 export interface RollOptions {
   pantry: Pantry; profile: DiningProfile; state: DiningState; now: number; mealSlot: string; weather: Weather;
-  date?: string; forWho?: ForWho; index?: IngredientIndex; seasonal?: ReturnType<typeof seasonalMenu>;
+  date?: string; tz?: string; forWho?: ForWho; index?: IngredientIndex; seasonal?: ReturnType<typeof seasonalMenu>;
   radars?: ReturnType<typeof tasteRadars>;
 }
 
@@ -136,7 +136,7 @@ export function rankDishes(dishes: DiningDish[], options: RollOptions) {
   const taboo = people.flatMap(p => p.dislikes);
   const likes = people.flatMap(p => p.likes);
   const radars = options.radars ?? tasteRadars(profile, state.meals, dishes);
-  const date = options.date ?? new Date(now + 8 * 3600000).toISOString().slice(0, 10);
+  const date = options.date ?? localParts(new Date(now), options.tz ?? 'Asia/Shanghai').date;
   const seasonal = options.seasonal ?? seasonalMenu(date, dishes, state.unlockedSecrets);
   const ranked = dishes.filter(d => (!d.secret || Object.hasOwn(state.unlockedSecrets, d.id))
     && !recent.has(d.id) && !recent.has(d.name) && !avoid(d, taboo, index)).map(d => {
@@ -209,7 +209,7 @@ export function rollTableCombo(dishes: DiningDish[], options: RollOptions, ranke
       [...flavors].map(k => TASTE_LABELS[k]).join('配'), '口味契合 ' + matchScore + ' 分'].filter(Boolean).join('，');
     menus.push({ title, dishes, matchScore, reason });
   }
-  const seasonal = options.seasonal ?? seasonalMenu(options.date ?? new Date(options.now + 28800000).toISOString().slice(0, 10),
+  const seasonal = options.seasonal ?? seasonalMenu(options.date ?? localParts(new Date(options.now), options.tz ?? 'Asia/Shanghai').date,
     dishes, options.state.unlockedSecrets);
   if (seasonal && ranked.some(r => r.timely)) table(seasonal.tag + '应景桌', d => seasonal.dishes.includes(d), veg, soup);
   if (mealSlot === 'breakfast') table('早茶三件套', breakfast, breakfast, drink);

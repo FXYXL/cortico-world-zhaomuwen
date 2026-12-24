@@ -2,7 +2,7 @@
  * 记忆库主模块：
  * 集成全部记忆、观察视角、此刻上下文、时间轴、记忆脉络、搜索与归并和健康体检。
  */
-import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { getViewCache, setViewCache } from '../../utils/viewCache';
 import {
   CalendarDays,
@@ -157,8 +157,11 @@ export function MemoryView({ ctx, initialSubTab }: ModuleRuntimeProps) {
     }
   }, [ctx]);
 
+  const recordsReqRef = useRef(0);
+
   const loadRecords = useCallback(
     async (targetPage: number, size: number) => {
+      const reqId = ++recordsReqRef.current;
       const isDefaultFirstPage = targetPage === 1 && filter === 'all' && !includeArchived;
       if (!(isDefaultFirstPage && getViewCache('memory_records_p1'))) {
         setLoadingRecords(true);
@@ -172,7 +175,7 @@ export function MemoryView({ ctx, initialSubTab }: ModuleRuntimeProps) {
           filter,
           includeArchived,
         ]);
-        if (ctx.signal.aborted) return;
+        if (ctx.signal.aborted || reqId !== recordsReqRef.current) return;
         const incoming = Array.isArray(res?.records) ? res.records : [];
         const nextTotal = res?.total ?? incoming.length;
         if (isDefaultFirstPage) {
@@ -181,9 +184,9 @@ export function MemoryView({ ctx, initialSubTab }: ModuleRuntimeProps) {
         setRecords(incoming);
         setTotal(nextTotal);
       } catch (err) {
-        if (!ctx.signal.aborted) setRecordsError(toErrorMessage(err));
+        if (!ctx.signal.aborted && reqId === recordsReqRef.current) setRecordsError(toErrorMessage(err));
       } finally {
-        if (!ctx.signal.aborted) setLoadingRecords(false);
+        if (!ctx.signal.aborted && reqId === recordsReqRef.current) setLoadingRecords(false);
       }
     },
     [ctx, filter, includeArchived],

@@ -7,6 +7,7 @@
 import { useState } from 'react';
 import { ArrowDown, ArrowUp, Home, Plus, Sparkles, Trash2, X } from 'lucide-react';
 import type { RoomLayoutPreset, RoomSpaceSummary, RoomTheme } from '../../api/types';
+import { useEscapeClose } from '../../utils/hooks';
 
 export const LAYOUT_PRESET_LABELS: Record<RoomLayoutPreset, { title: string; desc: string }> = {
   bedroom: { title: '温馨卧室壳', desc: '落地窗、书桌、懒人沙发、软床与小衣架' },
@@ -114,6 +115,8 @@ export function RoomSpaceModal({
     [swapped[idx], swapped[nextIdx]] = [swapped[nextIdx], swapped[idx]];
     await onReorder(['main', ...swapped]);
   };
+
+  useEscapeClose(!saving, onCancel);
 
   const canCreateMore = rooms.length < 8;
 

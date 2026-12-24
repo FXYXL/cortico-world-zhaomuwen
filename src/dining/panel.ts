@@ -10,7 +10,7 @@ import { diningWeather } from './kitchen.ts';
 import { findIngredient } from './ingredients.ts';
 import { missing, refreshMarket, rankDishes, rollPicks, rollTableCombo } from './market.ts';
 import { collectMarketOuting, normalizeMarket, savedMarkets } from './nearby-market.ts';
-import { diningStickerUrls } from './room-bridge.ts';
+import { diningStickerUrls, removeDiningDishFromRoom } from './room-bridge.ts';
 import { SECRET_DISHES, secretVariant } from './secrets.ts';
 import { mealAt, type DiningToolContext } from './service.ts';
 import {
@@ -69,7 +69,8 @@ export function readDiningPanel(ctx: DiningToolContext, method: string, p: Args)
   const pageSize = Number.isSafeInteger(p.pageSize) ? Math.max(1, Math.min(100, Number(p.pageSize))) : 24;
   const start = (page - 1) * pageSize;
   const dishes = selected.slice(start, start + pageSize).map(d => ({ ...d, dishStats: dishStats[d.id], missing: missing(pantry, d.ingredients) }));
-  const menu = { dishes, page, pageSize, total: selected.length, seasonal, stickerUrls: diningStickerUrls(dir, state.stickers) };
+  const stickerIds = method === 'dining_menu' ? dishes.map(d => d.id) : undefined;
+  const menu = { dishes, page, pageSize, total: selected.length, seasonal, stickerUrls: diningStickerUrls(dir, state.stickers, stickerIds) };
   if (method === 'dining_menu') return { ...menu, dishStats: Object.fromEntries(dishes.map(d => [d.id, d.dishStats])) };
   const trip = readOutingState(dir).session;
   const activeMarketTrip = trip?.place.usage === 'market' ? {
@@ -172,6 +173,11 @@ export function updateDiningCollection(dir: string, method: string, p: Args) {
     data.custom = data.custom.filter(d => d.id !== dish.id);
     writeCustomDishes(dir, data);
     if (dish.id.startsWith('custom-')) {
+      if (state.stickers && state.stickers[dish.id]) {
+        delete state.stickers[dish.id];
+        writeDiningState(dir, state);
+      }
+      removeDiningDishFromRoom(dir, dish.id);
       const profile = readDiningProfile(dir);
       let changed = false;
       for (const person of [profile.owner, profile.companion]) {
@@ -275,6 +281,32 @@ function bindPhotos(dir: string, target: DiningSession, p: Args) {
     if (!r || (r.category && r.category !== 'photo')) throw new Error('没有找到这张相册照片');
     target.photos.push({ id: galleryId, at: r.createdAt, caption: clean(r.scene || r.prompt, 120) });
   }
+}
+
+export function readDiningDishDetail(dir: string, key: string) {
+  const state = readDiningState(dir);
+  const all = catalog(dir, state);
+  const cleanKey = key.startsWith('dining:') ? key.slice(7) : key;
+  const dish = lookup(all, cleanKey);
+  if (!dish) return null;
+  const profile = readDiningProfile(dir);
+  const stats = dishStatistics([dish], profile, state.meals)[dish.id];
+  const latestMeal = state.meals.find(m => m.dishes.some(d => d.id === dish.id || d.name === dish.name));
+  const stickerUrl = diningStickerUrls(dir, state.stickers, [dish.id])[dish.id];
+  return {
+    dish,
+    stats,
+    stickerUrl,
+    latestMeal: latestMeal ? {
+      id: latestMeal.id,
+      date: latestMeal.date,
+      mode: latestMeal.mode,
+      companion: latestMeal.companion,
+      rating: latestMeal.rating,
+      postcard: latestMeal.postcard,
+      summary: latestMeal.summary,
+    } : null,
+  };
 }
 
 export function editDiningMeal(dir: string, method: string, p: Args) {

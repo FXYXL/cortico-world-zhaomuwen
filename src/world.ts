@@ -25,7 +25,7 @@ import { attachDiningDrawPhotos, handleCompanionDiningTool, recordDiningSpeech, 
 import { DINING_MODES, DINING_SLOTS, type DiningMealRecord, type MarketKind } from './dining/types.ts';
 import { searchNearbyMarkets } from './dining/nearby-market.ts';
 import { diningQuickPicks, eatDuringOuting } from './dining/outing-bridge.ts';
-import { editDiningMeal, readDiningPanel, updateDiningCollection } from './dining/panel.ts';
+import { editDiningMeal, readDiningDishDetail, readDiningPanel, updateDiningCollection } from './dining/panel.ts';
 import { availableLeftovers, remainingLeftovers } from './dining/market.ts';
 import { buildManualDiningPulse, evaluateDiningPulse } from './dining/pulse.ts';
 import { POSTCARD_GUIDE } from './life/postcard.ts';
@@ -84,7 +84,7 @@ import {
 import { formatLocal, hmToMinutes, humanSpan, inWindow, localParts, startOfLocalDayMs, type LocalParts } from './time.ts';
 import { buildLocalHolidaysForYear } from './life/chinese-calendar.ts';
 import { LifeService } from './life/bridge.ts';
-import { appendDayActual } from './life/store.ts';
+import { appendDayActual, readLocalTodos } from './life/store.ts';
 import { matchMilestonesForDate, readMilestones, upsertMilestone } from './life/milestones.ts';
 import {
   addStudioEntryImage,
@@ -456,6 +456,7 @@ export class CompanionWorld implements World {
     this.life = new LifeService({
       dataDir: this.dataDir,
       getActiveOuting: () => this.getActiveOuting(),
+      getActiveDining: () => this.getActiveDining(),
       tz: () => this.tz(),
       cfg: () => this.cfg(),
       persistCfg: (patch) => this.ctx.persist(patch),
@@ -729,7 +730,7 @@ export class CompanionWorld implements World {
             'studio_imggen_overview', 'studio_gallery_image',
             'studio_comfy_probe', 'studio_comfy_queue',
             'room_snapshot', 'room_preset_sprite',
-            ...(this.cfg().builtinDiningEnabled === true ? ['dining_overview', 'dining_menu', 'dining_roll', 'dining_nearby_markets'] : []),
+            ...(this.cfg().builtinDiningEnabled === true ? ['dining_overview', 'dining_menu', 'dining_roll', 'dining_nearby_markets', 'dining_dish_detail'] : []),
             'outing_overview', 'outing_keepsake_detail', 'outing_nearby_search', 'outing_nearby_map', 'outing_nearby_secret_status',
             ...(this.cfg().builtinOutingEnabled === true && this.cfg().outingNearbyEnabled === true ? ['outing_nearby_photo', 'outing_nearby_poi_photos'] : []),
             'backup_list',
@@ -1245,7 +1246,9 @@ export class CompanionWorld implements World {
       return { ok: true, id, starred, record };
     }
     if (method === 'studio_gallery_delete') {
-      const removed = deleteGalleryRecord(this.dataDir, String(args[0] ?? ''));
+      const id = String(args[0] ?? '');
+      const removed = deleteGalleryRecord(this.dataDir, id);
+      if (removed && id) this.cleanupDeletedGalleryRefs(id);
       return { removed, gallery: this.compactGalleryForList(readGalleryRecords(this.dataDir)) };
     }
     if (method === 'studio_gallery_reconcile') {
@@ -1500,7 +1503,7 @@ export class CompanionWorld implements World {
     return undefined;
   }
 
-  private diningHooks(): NonNullable<DiningToolContext['hooks']> {
+  private diningHooks(panelDeferred?: { value?: DeferredOutingSegment }): NonNullable<DiningToolContext['hooks']> {
     return {
       onStart: session => {
         if (this.cfg().builtinRoomEnabled && !this.getActiveOuting()) syncRoomOnDiningStart(this.dataDir, session);
@@ -1508,20 +1511,62 @@ export class CompanionWorld implements World {
       onLeftover: leftover => {
         if (this.cfg().builtinRoomEnabled) leaveRoomNoteForLeftover(this.dataDir, leftover);
       },
-      onFinish: meal => {
+      onFinish: async (meal, deferred) => {
         const cfg = this.cfg();
         if (cfg.builtinDiningEnabled !== true) return;
         if (cfg.builtinRoomEnabled && !meal.outingTripId && !meal.quickBite) syncRoomOnDiningFinish(this.dataDir, meal);
-        if (!cfg.lifeEngineEnabled) return;
-        const slot = DINING_SLOTS[meal.mealSlot] || meal.mealSlot;
-        appendDayActual(this.dataDir, meal.date, {
-          sourceRef: 'dining:' + meal.id, at: meal.endedAt, category: 'meal',
-          hm: formatLocal(new Date(meal.endedAt).toISOString(), this.tz()).slice(-5),
-          activity: [slot, meal.quickBite ? '顺手投喂' : DINING_MODES[meal.mode], meal.companion && '和' + meal.companion + '一起'].filter(Boolean).join(' · '),
-          note: [meal.dishes.map(d => d.name).join('、'), meal.summary].join(' · '),
-        });
+        if (cfg.lifeEngineEnabled) {
+          const slot = DINING_SLOTS[meal.mealSlot] || meal.mealSlot;
+          appendDayActual(this.dataDir, meal.date, {
+            sourceRef: 'dining:' + meal.id, at: meal.endedAt, category: 'meal',
+            hm: formatLocal(new Date(meal.endedAt).toISOString(), this.tz()).slice(-5),
+            activity: [slot, meal.quickBite ? '顺手投喂' : DINING_MODES[meal.mode], meal.companion && '和' + meal.companion + '一起'].filter(Boolean).join(' · '),
+            note: [meal.dishes.map(d => d.name).join('、'), meal.summary].join(' · '),
+          });
+        }
+        if (!deferred) return;
+        if (panelDeferred) panelDeferred.value = deferred;
+        else await this.life.flushDeferredDiningSegment(deferred, meal, new Date(meal.endedAt));
       },
     };
+  }
+
+  /** 相册原图删除后，同步清理漫游、小灶和纪念卡片里指向该 ID 的死引用。 */
+  private cleanupDeletedGalleryRefs(galleryId: string): void {
+    const outing = readOutingState(this.dataDir);
+    let outingChanged = false;
+    const cleanTrip = (trip: { photos: { galleryId?: string }[]; interactions?: { galleryId?: string }[]; coverGalleryId?: string }) => {
+      for (const p of trip.photos) {
+        if (p.galleryId === galleryId) { delete p.galleryId; outingChanged = true; }
+      }
+      for (const i of trip.interactions ?? []) {
+        if (i.galleryId === galleryId) { delete i.galleryId; outingChanged = true; }
+      }
+      if (trip.coverGalleryId === galleryId) { delete trip.coverGalleryId; outingChanged = true; }
+    };
+    if (outing.session) cleanTrip(outing.session);
+    for (const trip of outing.trips) cleanTrip(trip);
+    if (outingChanged) writeOutingState(this.dataDir, outing);
+
+    const dining = readDiningState(this.dataDir);
+    let diningChanged = false;
+    const cleanMeal = (meal: { photos: { id: string }[]; interactions: { galleryId?: string }[] }) => {
+      const before = meal.photos.length;
+      meal.photos = meal.photos.filter(p => p.id !== galleryId);
+      if (meal.photos.length !== before) diningChanged = true;
+      for (const i of meal.interactions) {
+        if (i.galleryId === galleryId) { delete i.galleryId; diningChanged = true; }
+      }
+    };
+    if (dining.session) cleanMeal(dining.session);
+    for (const meal of dining.meals) cleanMeal(meal);
+    if (diningChanged) writeDiningState(this.dataDir, dining);
+
+    for (const card of readMilestones(this.dataDir)) {
+      if (card.coverGalleryId === galleryId) {
+        upsertMilestone(this.dataDir, { id: card.id, coverGalleryId: '' });
+      }
+    }
   }
 
   private diningContext(args: Record<string, unknown>): DiningToolContext {
@@ -1536,6 +1581,7 @@ export class CompanionWorld implements World {
     if (['cook', 'eat', 'feed', 'add_dish'].includes(String(args.action))) hooks.onChange = () => { this.lastDiningInputAt = Date.now(); };
     return {
       dataDir: this.dataDir, tz: this.tz(), now, weather: this.state.weather, ...settings, hooks,
+      petName: this.resolvedDisplayName(),
       segmentEndMinutes: parseClockMinutes(segment?.end) ?? undefined,
       useNearbyCache: nearby,
       outingPlace: args.mode === 'dine_out' ? outing?.placeName : undefined,
@@ -1579,6 +1625,11 @@ export class CompanionWorld implements World {
     }
     if (method === 'dining_shop' && p.tripMode !== undefined && p.tripMode !== 'together' && p.tripMode !== 'companion') {
       throw new Error('请选择一起逛菜场或让伴侣去买菜');
+    }
+    if (method === 'dining_dish_detail') {
+      const key = trimText(p.dishId ?? p.id ?? p.dish);
+      if (!key) throw new Error('请指定菜品编号或菜名');
+      return { ok: true, detail: readDiningDishDetail(dir, key) };
     }
     if (method === 'dining_menu' || method === 'dining_roll' || method === 'dining_overview') {
       const data = readDiningPanel(this.diningContext({ action: method === 'dining_overview' ? 'fridge' : 'menu' }), method, p);
@@ -1712,11 +1763,13 @@ export class CompanionWorld implements World {
       target: p.target ?? 'companion', forOwner: p.forOwner === true || (p.kind === 'leftover' && p.target !== 'companion'),
       like: Array.isArray(p.flavors) ? p.flavors.join('、') : p.like,
     };
+    const panelDeferred: { value?: DeferredOutingSegment } = {};
     const ctx = this.diningContext(input);
     let changed = false;
     let purchaseDelivered = false;
     let meal: DiningMealRecord | undefined;
-    const hooks = ctx.hooks!;
+    const hooks = this.diningHooks(panelDeferred);
+    if (['cook', 'eat', 'feed', 'add_dish'].includes(action)) hooks.onChange = () => { this.lastDiningInputAt = Date.now(); };
     ctx.fromPanel = true;
     ctx.hooks = {
       ...hooks,
@@ -1724,19 +1777,32 @@ export class CompanionWorld implements World {
       onPurchase: async message => {
         purchaseDelivered = await this.pushInternalEvent('companion.dining.shop', message, { tripMode: p.tripMode ?? 'together' });
       },
-      onFinish: record => { meal = record; return hooks.onFinish?.(record); },
+      onFinish: (record, deferred) => { meal = record; return hooks.onFinish?.(record, deferred); },
     };
     const message = await handleCompanionDiningTool(ctx, input);
     if (!changed) return { ok: false, message };
     const current = readDiningState(dir).session;
     const event = action === 'quick_bite' ? 'interact'
       : action === 'feed' ? input.forOwner || p.kind === 'leftover' ? 'leftover' : 'interact' : 'meal';
-    const delivered = purchaseDelivered || (p.notify !== false && ['feed', 'cook', 'eat', 'finish', 'add_dish', 'quick_bite'].includes(action)
-      && await this.pushInternalEvent('companion.dining.' + event,
-        action === 'quick_bite' ? '【朝暮小灶 · 顺手投喂】' + message
-          : action === 'feed' && event === 'interact' ? '【朝暮小灶 · 餐桌投喂】' + message : '【朝暮小灶】主人在餐桌上：' + message,
-        { sessionId: meal?.id ?? current?.id }));
+    const noticePromise = (purchaseDelivered || p.notify === false || !['feed', 'cook', 'eat', 'finish', 'add_dish', 'quick_bite'].includes(action))
+      ? undefined
+      : this.pushInternalEvent('companion.dining.' + event,
+          action === 'quick_bite' ? '【朝暮小灶 · 顺手投喂】' + message
+            : action === 'feed' && event === 'interact' ? '【朝暮小灶 · 餐桌投喂】' + message : '【朝暮小灶】主人在餐桌上：' + message,
+          { sessionId: meal?.id ?? current?.id });
+    const reminder = panelDeferred.value && meal
+      ? this.life.flushDeferredDiningSegment(panelDeferred.value, meal, new Date(meal.endedAt), noticePromise?.then(() => undefined))
+      : undefined;
+    const [noticeDelivered] = await Promise.all([noticePromise, reminder]);
+    const delivered = purchaseDelivered || Boolean(noticeDelivered);
     return { ok: true, session: current, meal, message, delivered };
+  }
+
+  private getActiveDining() {
+    if (this.cfg().builtinDiningEnabled !== true) return null;
+    const session = readActiveDiningSession(this.dataDir);
+    if (!session) return null;
+    return { id: session.id, dishes: session.dishes.map(d => d.name).join('、'), companion: session.companion };
   }
 
   private getActiveOuting() {
@@ -2483,6 +2549,31 @@ export class CompanionWorld implements World {
           roomShowInNow: this.cfg().roomShowInNow !== false,
         },
         diningNow: this.cfg().builtinDiningEnabled === true ? readDiningNow(this.dataDir) : undefined,
+        diningNowDetail: this.cfg().builtinDiningEnabled === true ? (() => {
+          const s = readActiveDiningSession(this.dataDir);
+          const pantry = readPantry(this.dataDir);
+          const nowMs = now.getTime();
+          const forOwner = availableLeftovers(pantry, nowMs, false).length;
+          const forCompanion = availableLeftovers(pantry, nowMs, true).length;
+          if (!s && !forOwner && !forCompanion) return null;
+          return {
+            stage: s?.stage ?? null,
+            dishes: s ? s.dishes.map(d => d.name) : [],
+            companion: s?.companion || undefined,
+            leftoversForOwner: forOwner,
+            leftoversForCompanion: forCompanion,
+          };
+        })() : null,
+        outingNow: this.cfg().builtinOutingEnabled === true ? (() => {
+          const s = readOutingState(this.dataDir).session;
+          if (!s) return null;
+          return {
+            placeName: s.placeName,
+            spot: s.currentSpot || s.visited.at(-1)?.spot || undefined,
+            companion: s.companion || undefined,
+            isMarket: s.place.usage === 'market',
+          };
+        })() : null,
         wardrobeNow: this.cfg().builtinWardrobeEnabled ? readWardrobeState(this.dataDir) : null,
         roomUnreadNotesCount: this.cfg().builtinRoomEnabled ? countUnreadCompanionNotes(readRoomState(this.dataDir)) : 0,
         roomPreview: this.cfg().builtinRoomEnabled && this.cfg().roomShowInNow !== false
@@ -2497,7 +2588,7 @@ export class CompanionWorld implements World {
               weather: this.state.weather,
               currentSegment: this.life.getTodayDashboardLive(now)?.currentSegment ?? null,
               journal,
-              openTodosCount: 0,
+              openTodosCount: readLocalTodos(this.dataDir).filter((t) => t.status === 'open').length,
               openPromisesCount: store.openThreads(0).length,
             })
           : null,

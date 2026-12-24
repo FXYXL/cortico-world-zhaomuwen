@@ -177,12 +177,24 @@ export function buildMonthMemoryBook(input: MonthBookExportInput): MonthBookExpo
     .filter((x) => x.date.startsWith(`${month}-`) && x.entry.text?.trim())
     .sort((a, b) => Date.parse(a.entry.ts) - Date.parse(b.entry.ts));
 
-  // 2. 筛选当月常规照片（不含 Q 版贴纸、摆件或房间底图）
+  // 2. 筛选当月常规照片（不含 Q 版贴纸、摆件或房间底图），统一按部署时区归日
   const allPhotosById = new Map<string, StudioGalleryRecord>();
   for (const r of input.gallery ?? []) allPhotosById.set(r.id, r);
+  const photoDateKey = (r: StudioGalleryRecord) => (
+    Number.isFinite(r.createdAt) && r.createdAt > 0
+      ? formatLocalDate(new Date(r.createdAt).toISOString(), input.tz)
+      : String(r.date ?? '')
+  );
+
+  const meals = (input.meals ?? []).filter(m => m.date.startsWith(month + '-')).sort((a, b) => a.startedAt - b.startedAt);
+  const mealPhotoIds = new Set(meals.flatMap(m => m.photos.map(p => p.id)));
+  const diningCompanionCount = meals.filter(m => m.companion.trim()).length;
+  const diningSummary = meals.length
+    ? `朝暮小灶 ${meals.length} 顿${diningCompanionCount ? ` · 共餐 ${diningCompanionCount} 次` : ''}`
+    : '';
 
   const monthPhotos = (input.gallery ?? [])
-    .filter((r) => (!r.category || r.category === 'photo') && String(r.date ?? '').startsWith(`${month}-`))
+    .filter((r) => (!r.category || r.category === 'photo') && photoDateKey(r).startsWith(`${month}-`))
     .sort((a, b) => a.createdAt - b.createdAt);
 
   // 3. 筛选当月纪念卡片
@@ -226,9 +238,10 @@ export function buildMonthMemoryBook(input: MonthBookExportInput): MonthBookExpo
     ensureDay(j.date).journals.push({ hm: j.hm, kind: j.entry.kind || '日常', text: j.entry.text.trim() });
   }
   for (const p of monthPhotos) {
-    ensureDay(p.date).photos.push(p);
+    // 已挂在当日食记里的餐桌照片不再在当日常规相册中重复贴出。
+    if (mealPhotoIds.has(p.id)) continue;
+    ensureDay(photoDateKey(p)).photos.push(p);
   }
-  const meals = (input.meals ?? []).filter(m => m.date.startsWith(month + '-')).sort((a, b) => a.startedAt - b.startedAt);
   const mealLine = (m: DiningMealRecord) => [
     formatLocalHm(new Date(m.startedAt).toISOString(), input.tz), DINING_MODES[m.mode], m.placeName,
     m.companion && '和' + m.companion + '一起', m.dishes.map(d => d.name).join('、'),
@@ -295,6 +308,7 @@ export function buildMonthMemoryBook(input: MonthBookExportInput): MonthBookExpo
     mdLines.push('');
 
     if (outingSummary) mdLines.push(`> ${outingSummary}`, '');
+    if (diningSummary) mdLines.push(`> ${diningSummary}`, '');
     if (monthMilestones.length > 0) {
       mdLines.push('## 一、本月纪念卡片');
       mdLines.push('');
@@ -434,12 +448,13 @@ export function buildMonthMemoryBook(input: MonthBookExportInput): MonthBookExpo
           <div class="journal-block">
             <div class="journal-meta">当日食记 · ${escapeHtml(mealLine(meal))}</div>
             <div class="journal-text">${escapeHtml(meal.postcard)}</div>
-            <div class="photo-grid">${meal.photos.map(photo => {
+            ${meal.photos.length > 0 ? `<div class="photo-grid">${meal.photos.map(photo => {
               const url = imageCache.get(photo.id);
-              const caption = escapeHtml(photo.caption || allPhotosById.get(photo.id)?.filename || photo.id);
-              return url ? `<figure class="photo-card"><img src="${escapeHtml(url)}" alt="${caption}" /></figure>`
-                : `<div class="photo-cap">配图 · ${caption}</div>`;
-            }).join('')}</div>
+              const caption = photo.caption || allPhotosById.get(photo.id)?.filename || photo.id;
+              if (!url) return `<div class="photo-cap">配图 · ${escapeHtml(caption)}</div>`;
+              const idx = lbSeq++;
+              return `<figure class="photo-card"><div class="photo-thumb-wrap"><img class="zoomable-img" src="${escapeHtml(url)}" alt="${escapeHtml(caption)}" data-lb-idx="${idx}" data-lb-title="${escapeHtml(`${day.date} · 当日食记`)}" data-lb-meta="${escapeHtml(mealLine(meal))}" data-lb-cap="${escapeHtml(caption)}" /></div><figcaption><div class="photo-cap">${escapeHtml(caption.slice(0, 64))}${caption.length > 64 ? '…' : ''}</div></figcaption></figure>`;
+            }).join('')}</div>` : ''}
           </div>`).join('')}
         ${day.photos.length > 0 ? `
           <div class="photo-grid">
@@ -477,8 +492,13 @@ export function buildMonthMemoryBook(input: MonthBookExportInput): MonthBookExpo
     `).join('')
     : '<div class="empty-book">这个月还没有留下手记或相册记录，下个月一起写满它吧。</div>';
 
-  const photoNotice = stats.photoCount > stats.embeddedImageCount && includeImages
-    ? `<p class="footer-note">本月共有 ${stats.photoCount} 张常规照片，本册已内嵌前 ${stats.embeddedImageCount} 张图片。</p>`
+  const totalEmbedCandidates = new Set<string>([
+    ...monthMilestones.map((m) => m.coverGalleryId).filter((id): id is string => Boolean(id)),
+    ...monthPhotos.map((p) => p.id),
+    ...meals.flatMap((m) => m.photos.map((p) => p.id)),
+  ]).size;
+  const photoNotice = totalEmbedCandidates > stats.embeddedImageCount && includeImages
+    ? `<p class="footer-note">本月共有 ${totalEmbedCandidates} 张待装订图片，本册已内嵌前 ${stats.embeddedImageCount} 张。</p>`
     : '';
 
   const html = `<!doctype html>
@@ -821,6 +841,7 @@ export function buildMonthMemoryBook(input: MonthBookExportInput): MonthBookExpo
         <span class="stat-pill">纪念卡片 <strong>${stats.milestoneCount}</strong> 张</span>
         <span class="stat-pill">相册照片 <strong>${stats.photoCount}</strong> 张</span>
         ${outingSummary ? `<span class="stat-pill">${escapeHtml(outingSummary)}</span>` : ''}
+        ${diningSummary ? `<span class="stat-pill">${escapeHtml(diningSummary)}</span>` : ''}
       </div>
     </header>
     ${milestoneHtml}

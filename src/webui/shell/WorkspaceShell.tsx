@@ -269,18 +269,23 @@ export function WorkspaceShell({ ctx }: WorkspaceShellProps) {
                     const Icon = mod.icon;
                     const badge = mod.badge ? mod.badge(dashboard) : null;
                     const isActive = activeModule?.id === mod.id;
+                    const showCollapsedDot = collapsed && badge !== null && badge !== undefined
+                      && (mod.id === 'outing' || mod.id === 'dining' || mod.id === 'room');
                     return (
                       <button
                         key={mod.id}
                         type="button"
                         className={`cw-nav-item${isActive ? ' is-active' : ''}`}
-                        title={collapsed ? mod.title : undefined}
+                        title={collapsed ? (badge !== null && badge !== undefined ? `${mod.title} · ${badge}` : mod.title) : undefined}
                         aria-current={isActive ? 'page' : undefined}
                         onClick={() => navigate(mod.id)}
                       >
                         <span className="cw-nav-icon">
                           <Icon size={16} strokeWidth={1.9} />
                         </span>
+                        {showCollapsedDot && (
+                          <span className={`cw-nav-dot${mod.id === 'room' ? ' is-note' : ' is-live'}`} aria-hidden="true" />
+                        )}
                         <span className="cw-nav-title">{mod.shortTitle ?? mod.title}</span>
                         {badge !== null && badge !== undefined && (
                           <span className="cw-nav-badge">{badge}</span>

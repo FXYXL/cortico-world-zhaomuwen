@@ -108,7 +108,12 @@ export interface DiningCookInput extends DiningSelection {
   note?: string;
   notify?: boolean;
 }
-export interface DiningEatInput extends DiningCookInput { mode?: Mode; placeName?: string; leftoverId?: string }
+export interface DiningEatInput extends DiningCookInput {
+  mode?: Mode;
+  placeName?: string;
+  leftoverId?: string;
+  extraFreeDishes?: Array<{ dish?: string; ingredients: string[] }>;
+}
 export interface DiningInteractInput {
   joinAs?: string;
   sessionId?: string;
@@ -151,10 +156,28 @@ export interface DiningProfileInput extends DiningPreferences {
   target?: 'owner' | 'companion'; owner?: DiningPreferences; companion?: DiningPreferences;
 }
 type DiningProfileResult = { ok: true; profile: DiningProfile; wishes: DiningWishItem[]; radars: DiningRadars };
+export interface DiningDishDetailResult {
+  ok: true;
+  detail: {
+    dish: DiningDish;
+    stats: DishStats;
+    stickerUrl?: string;
+    latestMeal: {
+      id: string;
+      date: string;
+      mode: Mode;
+      companion: string;
+      rating?: number;
+      postcard: string;
+      summary: string;
+    } | null;
+  } | null;
+}
 export interface DiningPanelMethods {
   dining_overview: [DiningMenuInput, DiningOverviewPayload];
   dining_menu: [DiningMenuInput, DiningMenuResult];
   dining_roll: [{ mealSlot?: string; forWho?: ForWho }, DiningRollResult];
+  dining_dish_detail: [{ dishId?: string; id?: string; dish?: string }, DiningDishDetailResult];
   dining_nearby_markets: [DiningNearbyMarketsInput, DiningNearbyMarketsResult];
   dining_market_collect_outing: [{ market: DiningMarket }, { ok: true; place: OutingPlace; alreadySaved: boolean }];
   dining_favorite_market_set: [DiningFavoriteMarketInput, { ok: true; pantry: Pantry; favoriteMarket: DiningMarket | null }];
@@ -164,7 +187,7 @@ export interface DiningPanelMethods {
   dining_pantry_remove: [{ itemId: string }, { ok: true; pantry: Pantry }];
   dining_cook: [DiningCookInput, DiningActionResult];
   dining_eat: [DiningEatInput, DiningActionResult];
-  dining_add_dish: [Pick<DiningCookInput, 'dish' | 'dishes' | 'sessionId' | 'note' | 'notify'>, DiningActionResult];
+  dining_add_dish: [Pick<DiningCookInput, 'dish' | 'dishes' | 'ingredients' | 'sessionId' | 'note' | 'notify'>, DiningActionResult];
   dining_quick_bite: [Pick<DiningCookInput, 'dish' | 'ingredientId' | 'note' | 'notify'>, DiningActionResult];
   dining_feed: [DiningInteractInput, DiningActionResult];
   dining_pulse: [{ sessionId?: string }, DiningActionResult];
@@ -637,6 +660,19 @@ export interface DashboardData {
     roomShowInNow?: boolean;
   };
   diningNow?: DiningSession['stage'] | 'leftover';
+  diningNowDetail?: {
+    stage: DiningSession['stage'] | null;
+    dishes: string[];
+    companion?: string;
+    leftoversForOwner: number;
+    leftoversForCompanion: number;
+  } | null;
+  outingNow?: {
+    placeName: string;
+    spot?: string;
+    companion?: string;
+    isMarket?: boolean;
+  } | null;
   wardrobeNow?: WardrobeState | null;
   roomPreview?: RoomNowPreview | null;
   roomUnreadNotesCount?: number;

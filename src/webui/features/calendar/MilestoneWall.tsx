@@ -2,7 +2,7 @@
  * 双向纪念墙与纪念卡片编辑器组件：
  * 被日历页「纪念墙」子页签与「关系与画像」页共享复用。
  */
-import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import {
   BookOpen,
   CalendarHeart,
@@ -116,6 +116,8 @@ export function MilestoneWall({
     void load();
   }, [load]);
 
+  const thumbInflightRef = useRef<Set<string>>(new Set());
+
   const ensureGalleryThumb = useCallback(async (id: string) => {
     if (!id) return '';
     const cached = getThumbCache(id);
@@ -123,6 +125,8 @@ export function MilestoneWall({
       setGalleryThumbs((prev) => (prev[id] ? prev : { ...prev, [id]: cached }));
       return cached;
     }
+    if (thumbInflightRef.current.has(id)) return '';
+    thumbInflightRef.current.add(id);
     try {
       const res = await ctx.invoke<{ ok: boolean; dataUrl?: string }>('studio_gallery_image', [id, 'thumb']);
       if (!ctx.signal.aborted && res?.ok && res.dataUrl) {
@@ -132,6 +136,8 @@ export function MilestoneWall({
       }
     } catch {
       // 忽略单张加载失败
+    } finally {
+      thumbInflightRef.current.delete(id);
     }
     return '';
   }, [ctx]);
@@ -150,9 +156,7 @@ export function MilestoneWall({
   useEffect(() => {
     if (!data?.items) return;
     let cancelled = false;
-    const ids = data.items
-      .map((card) => card.coverGalleryId)
-      .filter((id): id is string => Boolean(id && !galleryThumbs[id]));
+    const ids = [...new Set(data.items.map((card) => card.coverGalleryId).filter((id): id is string => Boolean(id)))];
     if (ids.length === 0) return;
     void runWithConcurrency(
       ids,
@@ -165,7 +169,7 @@ export function MilestoneWall({
     return () => {
       cancelled = true;
     };
-  }, [data, galleryThumbs, ensureGalleryThumb, ctx.signal]);
+  }, [data, ensureGalleryThumb, ctx.signal]);
 
   useEffect(() => {
     if (!coverPickerOpen) return;
@@ -179,15 +183,13 @@ export function MilestoneWall({
       3,
       () => cancelled || ctx.signal.aborted,
       async (g) => {
-        if (!galleryThumbs[g.id]) {
-          await ensureGalleryThumb(g.id);
-        }
+        await ensureGalleryThumb(g.id);
       },
     );
     return () => {
       cancelled = true;
     };
-  }, [coverPickerOpen, galleryList, dateInput, galleryThumbs, ensureGalleryThumb, ctx.signal]);
+  }, [coverPickerOpen, galleryList, dateInput, ensureGalleryThumb, ctx.signal]);
 
   const openCreate = (seedDate?: string) => {
     setEditingId('');

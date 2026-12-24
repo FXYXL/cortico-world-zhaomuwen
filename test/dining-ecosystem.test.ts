@@ -135,7 +135,8 @@ test('不开房间也可单存菜谱贴纸，菜单、总览按菜号返回图�
   const view = await overview();
   assert.deepEqual(view.placements, {});
   assert.deepEqual(view.stickerUrls, { [dishId]: dataUrl });
-  assert.deepEqual((await rpc<DiningMenuResult>('dining_menu')).stickerUrls, view.stickerUrls);
+  // 分页菜单仅序列化当前页命中的贴纸，减少翻页读盘体积。
+  assert.deepEqual((await rpc<DiningMenuResult>('dining_menu', { query: '拍黄瓜' })).stickerUrls, view.stickerUrls);
   await assert.rejects(rpc('dining_dish_set_sticker', { dishId, dataUrl, placeInRoom: true }), /未开启/);
   for (const together of [false, true]) {
     await rpc('dining_eat', { dish: dishId, mode: 'delivery', together });

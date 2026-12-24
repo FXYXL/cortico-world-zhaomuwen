@@ -44,8 +44,10 @@ export function useMenu({ ctx, data }: DiningProps, input: DiningMenuInput | nul
   useEffect(() => {
     let alive = true;
     setError('');
-    setResult(undefined);
-    if (!input) return;
+    if (!input) {
+      setResult(undefined);
+      return;
+    }
     const timer = window.setTimeout(async () => {
       try {
         const next = await ctx.invoke('dining_menu', [input]);
@@ -260,10 +262,16 @@ export function DishCard({ dish: d, stickerUrls, controls, open }: {
   </article>;
 }
 
-export function MenuTab(props: DiningProps) {
-  const { data } = props;
-  const [section, setSection] = useState<Collection>('public');
-  const [filter, setFilter] = useState<DiningMenuInput>({ sort: 'relevance' });
+export function MenuTab(props: DiningProps & { initialQuery?: string }) {
+  const { data, initialQuery } = props;
+  const initSection: Collection = initialQuery && data.customDishes.custom.some(d => d.name === initialQuery || d.id === initialQuery)
+    ? 'private'
+    : 'public';
+  const [section, setSection] = useState<Collection>(initSection);
+  const [filter, setFilter] = useState<DiningMenuInput>(() => ({
+    sort: 'relevance',
+    ...(initialQuery ? { query: initialQuery } : {}),
+  }));
   const [page, setPage] = useState(1);
   const [selected, setSelected] = useState<DishSelection>();
   const top = useRef<HTMLDivElement>(null);

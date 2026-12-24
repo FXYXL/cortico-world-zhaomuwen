@@ -1,6 +1,7 @@
-import { useEffect, useReducer, useRef, useState, type FormEvent } from 'react';
-import { Camera, Check, ChevronDown, Compass, Footprints, Handshake, Heart, Home, Image, MapPin, Send, Sparkles, Sun, X } from 'lucide-react';
+import { useReducer, useRef, useState, type FormEvent } from 'react';
+import { Camera, Check, ChevronDown, Compass, Footprints, Handshake, Heart, Home, Image, MapPin, Pencil, Send, Sparkles, Sun, X } from 'lucide-react';
 import { OUTING_THEME_LABELS } from '../../../outing/types.ts';
+import { useAutoStickBottom } from '../../utils/hooks.ts';
 import { actionBasketReducer, departureMode, initialActionBasket, routeText } from './presentation.ts';
 import { Nearby } from './Nearby.tsx';
 import { NearbyPhotos } from './NearbyPhotos.tsx';
@@ -49,9 +50,7 @@ function LiveMessages({ ctx, session, busy, run, petName, builtins, data }: Curr
     }
     entries.sort((a, b) => a.at - b.at);
   }
-  useEffect(() => {
-    if (messages.current) messages.current.scrollTop = messages.current.scrollHeight;
-  }, [entries.length]);
+  useAutoStickBottom(messages, entries.length);
 
   return <div className="cw-stack-sm cw-outing-messages" ref={messages} role="log" aria-label={session.companion ? '同行对话' : '沿途分享'}>
     {!entries.length && !session.companion && <span>等她捎来路上的第一条分享吧。</span>}
@@ -155,12 +154,28 @@ function Conversation(props: CurrentProps) {
   const [text, setText] = useState('');
   const [custom, setCustom] = useState(savedActions);
   const [draft, setDraft] = useState<string>();
+  const [editingAction, setEditingAction] = useState<string | null>(null);
+  const [editDraft, setEditDraft] = useState('');
 
   function save(items: string[]) {
     setCustom(items);
     try { localStorage.setItem(actionKey, JSON.stringify(items)); } catch {
       // 存储受限时保留本次同游的动作。
     }
+  }
+
+  function commitEdit() {
+    if (!editingAction) return;
+    const next = editDraft.trim();
+    if (!next || next === editingAction) {
+      setEditingAction(null);
+      return;
+    }
+    if (!actions.includes(next) && !custom.includes(next)) {
+      save(custom.map((item) => (item === editingAction ? next : item)));
+      if (action === editingAction) dispatch({ type: 'select', item: next });
+    }
+    setEditingAction(null);
   }
 
   function add() {
@@ -217,17 +232,38 @@ function Conversation(props: CurrentProps) {
           <div className="cw-chips">
             {[...actions, ...custom].map((item, i) => (
               <span className="cw-outing-custom" key={item}>
-                <button type="button" className="cw-chip" disabled={busy} aria-pressed={action === item}
-                  onClick={() => {
-                    dispatch({ type: 'select', item });
-                    basket.current?.focus();
-                  }}>{item}</button>
-                {i >= actions.length && <button type="button" className="cw-btn is-sm is-ghost" disabled={busy}
-                  aria-label={'删除动作「' + item + '」'} onClick={() => {
-                    dispatch({ type: 'delete', item });
-                    save(custom.filter((s) => s !== item));
-                    basket.current?.focus({ preventScroll: true });
-                  }}><X size={13} /></button>}
+                {editingAction === item ? (
+                  <>
+                    <input className="cw-input" style={{ width: 150, padding: '2px 8px' }} maxLength={600} value={editDraft}
+                      autoFocus aria-label="编辑自定义动作" onChange={(e) => setEditDraft(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' && !e.nativeEvent.isComposing) { e.preventDefault(); commitEdit(); }
+                        if (e.key === 'Escape' && !e.nativeEvent.isComposing) { e.preventDefault(); e.stopPropagation(); setEditingAction(null); }
+                      }} />
+                    <button type="button" className="cw-btn is-sm is-ghost" aria-label="保存动作修改" onClick={commitEdit}><Check size={13} /></button>
+                  </>
+                ) : (
+                  <>
+                    <button type="button" className="cw-chip" disabled={busy} aria-pressed={action === item}
+                      onClick={() => {
+                        dispatch({ type: 'select', item });
+                        basket.current?.focus();
+                      }}>{item}</button>
+                    {i >= actions.length && <>
+                      <button type="button" className="cw-btn is-sm is-ghost" disabled={busy}
+                        aria-label={'编辑动作「' + item + '」'} onClick={() => {
+                          setEditingAction(item);
+                          setEditDraft(item);
+                        }}><Pencil size={12} /></button>
+                      <button type="button" className="cw-btn is-sm is-ghost" disabled={busy}
+                        aria-label={'删除动作「' + item + '」'} onClick={() => {
+                          dispatch({ type: 'delete', item });
+                          save(custom.filter((s) => s !== item));
+                          basket.current?.focus({ preventScroll: true });
+                        }}><X size={13} /></button>
+                    </>}
+                  </>
+                )}
               </span>
             ))}
             <button type="button" className="cw-chip" disabled={busy} aria-expanded={draft !== undefined}

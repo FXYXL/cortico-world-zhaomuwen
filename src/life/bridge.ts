@@ -9,7 +9,8 @@ import { moodLabel } from '../state.ts';
 import { readJournal, type Profile } from '../store.ts';
 import { hmToMinutes, localDate, localParts, minutesToHm } from '../time.ts';
 import { isRain, weatherText, type WeatherSnapshot } from '../weather.ts';
-import { readDiningState } from '../dining/store.ts';
+import { readDiningState, writeDiningState } from '../dining/store.ts';
+import type { DiningMealRecord } from '../dining/types.ts';
 import { buildCalendarDayDetail, buildCalendarMonth } from './calendar.ts';
 import { readOutingState, writeOutingState } from '../outing/store.ts';
 import type { DeferredOutingSegment, OutingTrip } from '../outing/types.ts';
@@ -98,6 +99,7 @@ import type {
 export interface LifeServiceHost {
   dataDir: string;
   getActiveOuting?: () => Pick<OutingTrip, 'id' | 'placeName' | 'companion'> | null;
+  getActiveDining?: () => { id: string; dishes: string; companion: string } | null;
   tz: () => string;
   cfg: () => CompanionConfig;
   persistCfg: (patch: Partial<CompanionConfig>) => void;
@@ -282,6 +284,52 @@ export class LifeService {
       reason: 'deferred_outing', tripId: trip.id, deferredOuting,
     }, cfg.lifeSegmentNotifyMode === 'debounce' ? 'debounce' : 'flush');
     this.host.mind('trigger', `漫游结束后补推原定安排：${current.start}–${current.end} ${current.activity}`, { tripId: trip.id, date: p.date });
+    return delivered;
+  }
+
+  /** 下厨或共餐期间暂缓自然时段切换提醒，待收桌后再温和补推。 */
+  private deferDiningSegment(id: string, plan: DayPlan, now: Date, current: LifePlanItem, previous: LifePlanItem | null) {
+    const state = readDiningState(this.host.dataDir);
+    if (state.session?.id !== id) return false;
+    const prior = state.session.deferredSegment;
+    state.session.deferredSegment = {
+      date: plan.date, triggeredAt: now.getTime(), nowHm: minutesToHm(this.nowParts(now).minutes),
+      current, previous, skipped: prior?.date === plan.date ? skippedBefore(prior, current, plan.items) : [],
+    };
+    writeDiningState(this.host.dataDir, state);
+    return true;
+  }
+
+  async flushDeferredDiningSegment(
+    deferred: DeferredOutingSegment | undefined,
+    meal: Pick<DiningMealRecord, 'id' | 'dishes' | 'companion'>,
+    now = new Date(),
+    finishNotice?: Promise<void>,
+  ): Promise<boolean> {
+    const cfg = this.host.cfg();
+    if (!deferred || cfg.lifeEngineEnabled !== true || cfg.lifeSegmentNotifyMode === 'off') return false;
+    const p = this.nowParts(now);
+    if (deferred.date !== p.date) return false;
+    const plan = readDayPlan(this.host.dataDir, p.date);
+    const items = plan && plan.source !== 'pending' ? plan.items : [];
+    const hit = findPlanItemAt(items, p.minutes);
+    const latest = p.minutes >= (parseClockMinutes(deferred.current.end) ?? 1440) ? hit?.item : undefined;
+    const current = latest ?? deferred.current;
+    const skipped = latest ? skippedBefore(deferred, current, items) : deferred.skipped;
+    const next = hit ? items[hit.index + 1] : items.find((item) => (parseClockMinutes(item.start) ?? 0) > p.minutes);
+    const dishes = meal.dishes.map((d) => d.name).join('、') || '这顿饭';
+    const deferredDining = { dishes, companion: meal.companion, originalHm: current.start, skipped };
+    this.syncSegmentKeyQuietly(plan, now);
+    if (finishNotice) await finishNotice;
+    const text = buildSegmentMomentText({
+      date: p.date, nowHm: minutesToHm(p.minutes), reason: 'deferred_dining', deferredDining,
+      current, next, capabilities: readCapabilities(this.host.dataDir), builtinFlags: this.builtinFlags(),
+    });
+    const delivered = await this.host.pushInternalEvent('companion.life.moment', text, {
+      date: p.date, start: current.start, end: current.end, activity: current.activity, category: current.category,
+      reason: 'deferred_dining', mealId: meal.id, deferredDining,
+    }, cfg.lifeSegmentNotifyMode === 'debounce' ? 'debounce' : 'flush');
+    this.host.mind('trigger', `小灶收桌后补推原定安排：${current.start}–${current.end} ${current.activity}`, { mealId: meal.id, date: p.date });
     return delivered;
   }
 
@@ -746,7 +794,10 @@ export class LifeService {
         // 连续两段都是睡觉时不打扰；从清醒切入入睡轻推一次，进入任意非睡眠段按配置推送
         if (notifyMode !== 'off' && cur && !(curIsSleep && prevIsSleep)) {
           const outing = this.host.getActiveOuting?.();
-          if (!outing || !this.deferOutingSegment(outing.id, todayPlan, now, cur, prevItem)) {
+          const dining = !outing ? this.host.getActiveDining?.() : null;
+          const deferredByOuting = Boolean(outing && this.deferOutingSegment(outing.id, todayPlan, now, cur, prevItem));
+          const deferredByDining = Boolean(!deferredByOuting && dining && this.deferDiningSegment(dining.id, todayPlan, now, cur, prevItem));
+          if (!deferredByOuting && !deferredByDining) {
             await this.pushSegmentMoment(todayPlan, now, 'advance', {
               previous: prevItem,
               trigger: notifyMode === 'debounce' ? 'debounce' : 'flush',

@@ -15,6 +15,7 @@ import {
   X,
 } from 'lucide-react';
 import type { MilestoneCard, MilestoneKind, WebUiPanelContext } from '../../api/types';
+import { confirmAction, useEscapeClose } from '../../utils/hooks';
 import { fetchFullGalleryImage, getFullImageCache } from '../../utils/viewCache';
 
 export type MilestoneNoteSortOrder = 'asc' | 'desc';
@@ -240,8 +241,11 @@ export function MilestoneDetailModal({
     }
   };
 
+  useEscapeClose(true, onClose);
+
   const handleEntryDelete = async (entryId: string) => {
     if (!onDeleteEntry || submitting) return;
+    if (!await confirmAction(ctx, '删除续写条目', '确认删除这条纪念卡片续写吗？删除后无法恢复。')) return;
     setSubmitting(true);
     try {
       await onDeleteEntry(card.id, entryId);
@@ -291,7 +295,7 @@ export function MilestoneDetailModal({
         )}
 
         {/* 右侧（或无图时主栏）：双人时光信笺时间线 */}
-        {(!pureImage || !coverUrl) && (
+        {(!pureImage || !displayCoverUrl) && (
           <div className="cw-milestone-book-letter">
             <div className="cw-milestone-book-head">
               <div style={{ minWidth: 0 }}>

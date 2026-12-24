@@ -2,7 +2,8 @@
  * 落盘：状态 JSON、关系卡 JSON、日记 JSONL。
  * 写盘一律先写临时文件再 rename，避免进程被杀时留下半个 JSON。
  */
-import { appendFileSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { randomUUID } from 'node:crypto';
+import { appendFileSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 
 export function ensureDir(dir: string): void {
@@ -19,13 +20,16 @@ export function readJson<T>(file: string, fallback: T): T {
 
 export function writeJsonAtomic(file: string, value: unknown): void {
   ensureDir(dirname(file));
-  const tmp = `${file}.tmp-${process.pid}`;
-  writeFileSync(tmp, JSON.stringify(value, null, 2), 'utf8');
+  const payload = JSON.stringify(value, null, 2);
+  const tmp = `${file}.tmp-${process.pid}-${randomUUID().slice(0, 8)}`;
+  writeFileSync(tmp, payload, 'utf8');
   try {
     renameSync(tmp, file);
   } catch {
     // Windows 上目标被占用时 rename 会失败：退化为直接覆盖。
-    writeFileSync(file, JSON.stringify(value, null, 2), 'utf8');
+    writeFileSync(file, payload, 'utf8');
+  } finally {
+    rmSync(tmp, { force: true });
   }
 }
 

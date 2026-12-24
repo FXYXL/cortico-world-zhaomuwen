@@ -835,9 +835,15 @@ function formatSlotExecutionLine(
 export function buildSegmentMomentText(input: {
   date: string;
   nowHm: string;
-  reason: 'advance' | 'owner_adjust' | 'deferred_outing';
+  reason: 'advance' | 'owner_adjust' | 'deferred_outing' | 'deferred_dining';
   deferredOuting?: {
     placeName: string;
+    companion?: string;
+    originalHm: string;
+    skipped?: ReadonlyArray<{ start: string; end: string; activity: string }>;
+  };
+  deferredDining?: {
+    dishes: string;
     companion?: string;
     originalHm: string;
     skipped?: ReadonlyArray<{ start: string; end: string; activity: string }>;
@@ -892,6 +898,20 @@ export function buildSegmentMomentText(input: {
     ];
     if (skipped?.length) {
       lines.push('漫游期间略过的原定安排：' + skipped.map((s) => `${s.start}–${s.end}「${s.activity}」`).join('、') + '。');
+    }
+    if (extras.length) lines.push('原定设定：' + extras.join(' · '));
+    if (input.next) lines.push(`下一件事：${input.next.start}–${input.next.end}「${input.next.activity}」。`);
+    return lines.join('\n');
+  }
+
+  if (input.deferredDining) {
+    const { dishes, companion, originalHm, skipped } = input.deferredDining;
+    const lines = [
+      `【朝暮温 · 时段补推 · 这是之前的安排 · ${input.nowHm}】`,
+      `【这是之前的安排】${companion ? '你们' : '你'}刚才在小灶享用「${dishes}」时（原定 ${originalHm} 切换），日程原本安排的是：${cur.start}–${cur.end}「${cur.activity}」（${cur.location}）${cur.detail ? '——' + cur.detail : ''}。这顿饭已经收好桌啦，按你此刻的心情继续或自由调整都行，不用生硬照搬。`,
+    ];
+    if (skipped?.length) {
+      lines.push('用餐期间略过的原定安排：' + skipped.map((s) => `${s.start}–${s.end}「${s.activity}」`).join('、') + '。');
     }
     if (extras.length) lines.push('原定设定：' + extras.join(' · '));
     if (input.next) lines.push(`下一件事：${input.next.start}–${input.next.end}「${input.next.activity}」。`);

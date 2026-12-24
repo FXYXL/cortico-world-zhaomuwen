@@ -64,6 +64,8 @@ import type {
 import { AiStickerModal } from '../../components/AiStickerModal';
 import { GalleryPickerModal } from '../../components/GalleryPickerModal';
 import type { ModuleRuntimeProps } from '../../shell/types';
+import { confirmAction } from '../../utils/hooks';
+import { DiningPropMemory } from '../dining/DiningPropMemory';
 import { KeepsakeMemory, SouvenirBadge } from '../outing/KeepsakeMemory';
 import { BUILTIN_ROOM_PROPS, RoomPropSvg, type BuiltinRoomPropMeta } from './RoomPropCatalog';
 import { RoomSceneSvg } from './RoomSceneSvg';
@@ -163,7 +165,9 @@ export function RoomView({
   const [spaceModal, setSpaceModal] = useState<'create' | 'manage' | null>(null);
   const [immersiveOpen, setImmersiveOpen] = useState<boolean>(false);
   const [souvenirId, setSouvenirId] = useState('');
+  const [diningProp, setDiningProp] = useState<{ dishId: string; label: string; cueText?: string } | null>(null);
   const [stageZoom, setStageZoom] = useState<number>(1);
+  const toastTimerRef = useRef<number | null>(null);
   const [stagePan, setStagePan] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
   const [panDrag, setPanDrag] = useState<{ startX: number; startY: number; origX: number; origY: number } | null>(null);
 
@@ -176,10 +180,16 @@ export function RoomView({
 
   const showToast = (msg: string) => {
     setNotice(msg);
-    window.setTimeout(() => {
+    if (toastTimerRef.current !== null) window.clearTimeout(toastTimerRef.current);
+    toastTimerRef.current = window.setTimeout(() => {
+      toastTimerRef.current = null;
       setNotice((cur) => (cur === msg ? '' : cur));
     }, 3400);
   };
+
+  useEffect(() => () => {
+    if (toastTimerRef.current !== null) window.clearTimeout(toastTimerRef.current);
+  }, []);
 
   const load = useCallback(async (roomIdOverride?: string, shuffleSeed?: string) => {
     if (!getViewCache<RoomSnapshot>('room_snapshot')) setLoading(true);
@@ -227,7 +237,7 @@ export function RoomView({
   }, [load]);
 
   useEffect(() => {
-    if (!immersiveOpen || souvenirId) return;
+    if (!immersiveOpen || souvenirId || diningProp) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         setImmersiveOpen(false);
@@ -237,7 +247,7 @@ export function RoomView({
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [immersiveOpen, souvenirId]);
+  }, [immersiveOpen, souvenirId, diningProp]);
 
   const loadGalleryChoices = useCallback(async () => {
     try {
@@ -656,6 +666,10 @@ export function RoomView({
   };
 
   const handleDeleteNote = async (id: string) => {
+    const target = snap?.state.notes.find((n) => n.id === id);
+    const preview = target?.text ? `：「${target.text.slice(0, 28)}${target.text.length > 28 ? '…' : ''}」` : '';
+    const who = target?.by === 'companion' ? `${petName}留下的` : '这张';
+    if (!await confirmAction(ctx, '撕下留言纸条', `确认撕下${who}小纸条${preview}吗？撕下后无法恢复。`)) return;
     try {
       const updated = await ctx.invoke<RoomSnapshot>('room_delete_note', [id, snap?.viewingRoomId]);
       setSnap(updated);
@@ -666,6 +680,14 @@ export function RoomView({
 
   const runObjectAction = async (obj: RoomObject) => {
     if (!snap) return;
+    if (obj.id.startsWith('dining:') && dashboard?.builtins?.dining) {
+      setDiningProp({
+        dishId: obj.id.slice(7),
+        label: obj.label,
+        cueText: obj.action.type === 'send_cue' ? obj.action.text : undefined,
+      });
+      return;
+    }
     const act = obj.action;
     switch (act.type) {
       case 'souvenir':
@@ -2805,6 +2827,23 @@ export function RoomView({
             if (editingObj?.action.type === 'souvenir' && editingObj.action.keepsakeId === souvenirId) setEditingObj(null);
             await Promise.all([load(), refreshDashboard()]);
           }} />
+      )}
+
+      {diningProp && (
+        <DiningPropMemory
+          ctx={ctx}
+          dishId={diningProp.dishId}
+          label={diningProp.label}
+          cueText={diningProp.cueText}
+          petName={petName}
+          close={() => setDiningProp(null)}
+          onSendCue={async (text) => {
+            const res = await ctx.invoke<{ delivered: boolean }>('room_send_cue', [text]);
+            showToast(res?.delivered ? `已把「${diningProp.label}」的想吃信号发给${petName}` : '轻互动已记录');
+          }}
+          onOpenMenu={(dishName) => navigate('dining', { subTab: 'menu', targetId: dishName })}
+          onOpenMeal={(date, mealId) => navigate('dining', { subTab: 'meals', date, targetId: mealId })}
+        />
       )}
 
       {/* 相框大图灯箱 */}

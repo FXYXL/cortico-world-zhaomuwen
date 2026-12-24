@@ -1,8 +1,9 @@
-import { useState } from 'react';
-import { Apple, ChevronDown, MapPin, Plus, Refrigerator, Search, ShoppingBag, ShoppingBasket, Snowflake, Star, Wheat, X } from 'lucide-react';
+import { useRef, useState } from 'react';
+import { Apple, ChevronDown, Flame, MapPin, Plus, Refrigerator, Search, ShoppingBag, ShoppingBasket, Snowflake, Star, Trash2, Wheat, X } from 'lucide-react';
 import { evaluateFreshness, ingredientsById } from '../../../dining/ingredients.ts';
 import type { DiningMarket, Ingredient, MarketKind, Zone } from '../../api/types.ts';
 import { toErrorMessage } from '../../api/client.ts';
+import { confirmAction } from '../../utils/hooks.ts';
 import { localDateTime, OutingDialog } from '../outing/Shared.tsx';
 import type { DiningProps } from './DiningView.tsx';
 import { Choices, DeleteButton, DishStickerThumb, ingredientGroups, IngredientPicker, MarketPhotoStrip, Notes, SelectField } from './Shared.tsx';
@@ -154,7 +155,11 @@ function NearbyMarketsSection({
     }
   }
 
+  const searchReqRef = useRef(0);
+
   async function searchMarkets() {
+    if (searching) return;
+    const reqId = ++searchReqRef.current;
     setSearching(true);
     setError('');
     setInfo('');
@@ -164,6 +169,7 @@ function NearbyMarketsSection({
         query: query.trim() || undefined,
         kind,
       }]);
+      if (reqId !== searchReqRef.current) return;
       if (!res.ok) {
         setError(res.message);
         setMarkets([]);
@@ -172,9 +178,9 @@ function NearbyMarketsSection({
         setInfo(res.message);
       }
     } catch (err) {
-      setError(toErrorMessage(err));
+      if (reqId === searchReqRef.current) setError(toErrorMessage(err));
     } finally {
-      setSearching(false);
+      if (reqId === searchReqRef.current) setSearching(false);
     }
   }
 
@@ -277,13 +283,39 @@ function LeftoverShelf({ data, run, busy }: Pick<DiningProps, 'data' | 'run' | '
 }
 
 export function PantryTab(props: DiningProps) {
-  const { data, run, busy, navigate, petName = '伴侣' } = props;
+  const { ctx, data, run, busy, navigate, petName = '伴侣', cookUrgentIngredients } = props;
   const [cart, setCart] = useState<string[]>([]);
   const [dish, setDish] = useState('');
   const [shopNote, setShopNote] = useState('');
   const [pickedMarket, setPickedMarket] = useState<string>();
+  const [cleaningUrgent, setCleaningUrgent] = useState(false);
   const { pantry, ingredients, market, activeMarketTrip: trip } = data;
   const activeMarketName = pickedMarket || pantry.favoriteMarket?.name || market.name;
+  const nowMs = Date.now();
+  const fridgeItems = pantry.items.filter(i => i.zone === 'fridge');
+  const urgentItems = fridgeItems.filter(i => evaluateFreshness(i, nowMs) === 'urgent');
+  const expiringItems = fridgeItems.filter(i => {
+    const f = evaluateFreshness(i, nowMs);
+    return f === 'urgent' || f === 'soon';
+  });
+
+  async function clearUrgentItems() {
+    if (!urgentItems.length || cleaningUrgent || busy) return;
+    const ok = await confirmAction(
+      ctx,
+      '清理快放不住的食材',
+      `确认从冷藏层批量移除 ${urgentItems.length} 份快放不住的食材（${urgentItems.slice(0, 4).map(i => i.name).join('、')}${urgentItems.length > 4 ? '等' : ''}）吗？`,
+    );
+    if (!ok) return;
+    setCleaningUrgent(true);
+    try {
+      for (const item of urgentItems) {
+        await run('dining_pantry_remove', { itemId: item.id }, '已批量清理快放不住的食材。');
+      }
+    } finally {
+      setCleaningUrgent(false);
+    }
+  }
 
   async function submitCart(tripMode?: 'together' | 'companion') {
     if (!cart.length) return;
@@ -320,16 +352,42 @@ export function PantryTab(props: DiningProps) {
         {zones.map(([key, title, Icon]) => {
           const items = pantry.items.filter(i => i.zone === key).sort((a, b) => a.boughtAt - b.boughtAt);
           return <section key={key} className={'cw-stack-sm cw-dining-shelf is-' + key}>
-            <div className="cw-chips"><Icon size={16} /><b>{title}</b><small>{items.length} 份</small></div>
+            <div className="cw-outing-row">
+              <div className="cw-chips">
+                <Icon size={16} /><b>{title}</b><small>{items.length} 份</small>
+                {key === 'fridge' && expiringItems.length > 0 && (
+                  <small className="is-urgent">临期 {expiringItems.length} 份</small>
+                )}
+              </div>
+              {key === 'fridge' && expiringItems.length > 0 && (
+                <div className="cw-chips">
+                  {!data.session && cookUrgentIngredients && (
+                    <button type="button" className="cw-btn is-sm" disabled={busy || cleaningUrgent}
+                      onClick={() => cookUrgentIngredients(expiringItems.map(i => i.ingredientId))}>
+                      <Flame size={13} />拿临期去乱炖 →
+                    </button>
+                  )}
+                  {urgentItems.length > 0 && (
+                    <button type="button" className="cw-btn is-sm is-ghost" disabled={busy || cleaningUrgent}
+                      onClick={() => void clearUrgentItems()}>
+                      <Trash2 size={13} />清理快放不住的（{urgentItems.length}）
+                    </button>
+                  )}
+                </div>
+              )}
+            </div>
             {!items.length && <small>这层还空着，去菜场挑几样吧。</small>}
             <div className="cw-chips cw-dining-bin">
               {items.map(item => {
-                const freshness = evaluateFreshness(item, Date.now());
+                const freshness = evaluateFreshness(item, nowMs);
                 return <span className="cw-dining-stock" key={item.id} title={item.sourceMarket}>
                   {item.name}{item.qty > 1 && ' × ' + item.qty}
                   {key === 'fridge' && <small className={'is-' + freshness}>{labels[freshness]}</small>}
-                  <button className="cw-btn is-sm is-ghost" disabled={busy} aria-label={'移除' + item.name}
-                    onClick={() => run('dining_pantry_remove', { itemId: item.id }, '已移除' + item.name)}><X size={13} /></button>
+                  <button type="button" className="cw-btn is-sm is-ghost" disabled={busy || cleaningUrgent} aria-label={'移除' + item.name}
+                    onClick={async () => {
+                      if (!await confirmAction(ctx, '移除食材', `确认把「${item.name}」从冰箱里移除吗？`)) return;
+                      await run('dining_pantry_remove', { itemId: item.id }, '已移除' + item.name);
+                    }}><X size={13} /></button>
                 </span>;
               })}
             </div>

@@ -253,6 +253,8 @@ function savePlace(dataDir: string, name: string, args: Args): string {
   if (!name) return '请填写要收录的地点名。';
   const input: Partial<OutingPlace> = {};
   if (args.theme) input.theme = args.theme as OutingTheme;
+  const usage = args.usage ?? args.purpose;
+  if (usage === 'market' || usage === 'outing') input.usage = usage;
   if (typeof args.customThemeLabel === 'string') input.customThemeLabel = clean(args.customThemeLabel);
   if (args.weatherFit) input.weatherFit = args.weatherFit as OutingWeatherFit;
   if (args.desc) input.desc = clean(args.desc, 300);
@@ -502,7 +504,9 @@ export function evaluateOutingPulse(session: OutingSession, options: OutingPulse
   let returning: boolean;
   if (session.segmentEndMinutes !== undefined) {
     const start = localParts(new Date(session.startedAt), tz).minutes;
-    const duration = Math.max(15, session.segmentEndMinutes - start);
+    const rawDiff = session.segmentEndMinutes - start;
+    const crossMidnight = rawDiff < 0 && start >= 18 * 60 && session.segmentEndMinutes <= 6 * 60;
+    const duration = Math.max(15, crossMidnight ? rawDiff + 1440 : rawDiff);
     const elapsed = (now - Math.floor(session.startedAt / minute) * minute) / minute;
     const returnLead = Math.min(8, Math.max(5, Math.round(duration * 0.12)));
     const available = duration - returnLead;

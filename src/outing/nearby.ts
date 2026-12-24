@@ -477,8 +477,15 @@ export async function fetchAmapPoiPhotos(options: NearbyOptions, providerId: str
   const result = amap(options.fetchImpl ?? fetch, key, 'place/detail', { id, extensions: 'all' })
     .then((data) => {
       const poi = Array.isArray(data.pois) && data.pois.find((p: AmapPoi) => p && (!p.id || p.id === id));
-      return poi ? { ok: true, photos: extractAmapPhotos(poi, key) } : empty;
-    }).catch(() => empty);
+      if (!poi) {
+        poiPhotos.delete(cacheKey);
+        return empty;
+      }
+      return { ok: true, photos: extractAmapPhotos(poi, key) };
+    }).catch(() => {
+      poiPhotos.delete(cacheKey);
+      return empty;
+    });
   poiPhotos.set(cacheKey, { expires: Date.now() + TTL, result });
   return result;
 }

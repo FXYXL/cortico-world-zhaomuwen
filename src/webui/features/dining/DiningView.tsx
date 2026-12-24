@@ -20,7 +20,7 @@ const tabs = [
 ] as const;
 type Tab = typeof tabs[number][0];
 type Inputs = {
-  [K in keyof DiningPanelMethods as K extends 'dining_overview' | 'dining_menu' | 'dining_roll' | 'dining_nearby_markets' | 'outing_dining_bite' ? never : K]:
+  [K in keyof DiningPanelMethods as K extends 'dining_overview' | 'dining_menu' | 'dining_roll' | 'dining_dish_detail' | 'dining_nearby_markets' | 'outing_dining_bite' ? never : K]:
     DiningPanelMethods[K][0]
 } & { room_space_update: [string, { frameGalleryId: string; frameMode: 'pinned' }] };
 
@@ -38,6 +38,10 @@ export interface DiningProps {
   addToBasket: (dishName: string) => void;
   removeFromBasket: (dishName: string) => void;
   clearBasket: () => void;
+  seedFreeIngredients?: string[];
+  clearSeedFree?: () => void;
+  cookUrgentIngredients?: (ids: string[]) => void;
+  openDishInMenu?: (dishName: string) => void;
   run: <K extends keyof Inputs>(method: K, payload: Inputs[K], message?: string) => Promise<boolean>;
   start: (input: DiningEatInput) => Promise<boolean>;
   serve: (session: DiningSession) => Promise<boolean>;
@@ -51,6 +55,8 @@ export function DiningView({ ctx, dashboard, initialSubTab, initialDate, targetI
   const [data, setData] = useState<DiningOverviewPayload>();
   const [editor, setEditor] = useState<{ dish?: DiningDish }>();
   const [basket, setBasket] = useState<string[]>([]);
+  const [seedFreeIngredients, setSeedFreeIngredients] = useState<string[]>([]);
+  const [menuSeedQuery, setMenuSeedQuery] = useState('');
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState('');
   const [error, setError] = useState('');
@@ -62,6 +68,7 @@ export function DiningView({ ctx, dashboard, initialSubTab, initialDate, targetI
   useEffect(() => {
     setTab(requested);
     setLink({ initialDate, targetId });
+    if (requested === 'menu' && targetId) setMenuSeedQuery(targetId);
   }, [requested, initialDate, targetId]);
 
   const load = useCallback(async (silent = false) => {
@@ -89,6 +96,18 @@ export function DiningView({ ctx, dashboard, initialSubTab, initialDate, targetI
     };
   }, [load, delay]);
 
+  // 餐桌发消息后伴侣回复会异步落盘，短暂补查两次让对话响应更跟手。
+  const lastInteraction = data?.session?.interactions?.at(-1);
+  const pendingReply = tab === 'table' && data?.session && lastInteraction?.by === 'owner' && lastInteraction.kind !== 'photo'
+    ? String(lastInteraction.at) : undefined;
+  useEffect(() => {
+    if (!pendingReply) return;
+    const timers = [4000, 12000].map((wait) => window.setTimeout(() => {
+      if (!document.hidden && !writing.current) void load(true);
+    }, wait));
+    return () => timers.forEach((timer) => window.clearTimeout(timer));
+  }, [pendingReply, load]);
+
   useEffect(() => {
     if (!notice) return;
     const timer = window.setTimeout(() => setNotice(''), 4200);
@@ -106,11 +125,29 @@ export function DiningView({ ctx, dashboard, initialSubTab, initialDate, targetI
   function addToBasket(dishName: string) {
     const cleanName = dishName.trim();
     if (!cleanName) return;
-    setBasket(prev => {
-      if (prev.includes(cleanName) || prev.length >= 6) return prev;
-      return [...prev, cleanName];
-    });
+    if (basket.includes(cleanName)) {
+      setNotice('「' + cleanName + '」已经在待摆菜篮里啦。');
+      return;
+    }
+    if (basket.length >= 6) {
+      setNotice('待摆菜篮最多放 6 道菜，先开灶或删掉一道吧。');
+      return;
+    }
+    setBasket(prev => (prev.includes(cleanName) || prev.length >= 6 ? prev : [...prev, cleanName]));
     setNotice('已放进待摆菜篮：' + cleanName + '（最多 6 道）。');
+  }
+
+  function cookUrgentIngredients(ids: string[]) {
+    const unique = [...new Set(ids.filter(Boolean))];
+    if (!unique.length) return;
+    setSeedFreeIngredients(unique);
+    switchTab('table', true);
+    setNotice('已把 ' + unique.length + ' 样临期食材带到自由乱炖，挑好就能直接开锅啦。');
+  }
+
+  function openDishInMenu(dishName: string) {
+    setMenuSeedQuery(dishName.trim());
+    switchTab('menu', true);
   }
 
   function removeFromBasket(dishName: string) {
@@ -155,11 +192,30 @@ export function DiningView({ ctx, dashboard, initialSubTab, initialDate, targetI
     return result.ok === false ? result : { ...result, message: message ?? result.message };
   });
 
-  async function start({ mode = 'cook', ...input }: DiningEatInput) {
+  async function start({ mode = 'cook', extraFreeDishes, ...input }: DiningEatInput) {
+    const extras = mode === 'cook' ? (extraFreeDishes ?? []) : [];
     const args = input.together === false ? input : { companion: petName, cookRole: 'together' as const, ...input };
-    const ok = mode === 'cook'
-      ? await run('dining_cook', { ...args, step: 'prep' }, '开灶啦，缺的食材会临时补齐。')
-      : await run('dining_eat', { ...args, mode }, '餐桌摆好啦。');
+    const ok = extras.length
+      ? await mutate(async () => {
+        const first = await ctx.invoke<Partial<DiningActionResult>>('dining_cook', [{ ...args, step: 'prep', notify: false }]);
+        if (!first.ok || !first.session?.id) return first;
+        let last = first;
+        for (let i = 0; i < extras.length; i++) {
+          const item = extras[i];
+          const isLast = i === extras.length - 1;
+          last = await ctx.invoke<Partial<DiningActionResult>>('dining_add_dish', [{
+            sessionId: first.session.id,
+            dish: item.dish,
+            ingredients: item.ingredients,
+            notify: isLast,
+          }]);
+          if (!last.ok) return last;
+        }
+        return last;
+      }, '整桌开灶啦，缺的食材会临时补齐。')
+      : mode === 'cook'
+        ? await run('dining_cook', { ...args, step: 'prep' }, '开灶啦，缺的食材会临时补齐。')
+        : await run('dining_eat', { ...args, mode }, '餐桌摆好啦。');
     if (ok) {
       setBasket([]);
       switchTab('table', true);
@@ -183,6 +239,7 @@ export function DiningView({ ctx, dashboard, initialSubTab, initialDate, targetI
     imggen: !!dashboard?.builtins?.imggen,
     nearbyEnabled: !!dashboard?.builtins?.outingNearby,
     basket, addToBasket, removeFromBasket, clearBasket,
+    seedFreeIngredients, clearSeedFree: () => setSeedFreeIngredients([]), cookUrgentIngredients, openDishInMenu,
     edit: dish => { setError(''); setNotice(''); setEditor({ dish }); },
   };
   return <div className="cw-outing cw-dining cw-stack">
@@ -205,7 +262,7 @@ export function DiningView({ ctx, dashboard, initialSubTab, initialDate, targetI
     {props && <>
       {tab === 'table' && <TableTab {...props} />}
       {tab === 'pantry' && <PantryTab {...props} />}
-      {tab === 'menu' && <MenuTab {...props} />}
+      {tab === 'menu' && <MenuTab key={menuSeedQuery || 'menu'} {...props} initialQuery={menuSeedQuery} />}
       {tab === 'meals' && <MealsTab key={JSON.stringify(link)} {...props} {...link} />}
       {editor && <DishEditor {...props} {...editor} close={() => setEditor(undefined)} />}
     </>}

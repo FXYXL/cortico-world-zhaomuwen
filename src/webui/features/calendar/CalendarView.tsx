@@ -4,7 +4,7 @@
  * 月历块与当日详情块支持各自独立收起，详情内所有区块均支持单独折叠与一键全展/全收；
  * 完整呈现农历、二十四节气、传统/现代节日、法定「休/班」、每日天气变化与双向纪念卡片。
  */
-import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import {
   BookOpen,
   CalendarDays,
@@ -50,6 +50,7 @@ import type { ModuleRuntimeProps } from '../../shell/types';
 import { MealReaderDialog } from '../dining/MealsTab';
 import { GiftTags, localMinute, TripMeta } from '../outing/Shared';
 import { TripReaderDialog } from '../outing/Trips';
+import { useEscapeClose } from '../../utils/hooks';
 import { fetchFullGalleryImage, getFullImageCache, getThumbCache, setThumbCache } from '../../utils/viewCache';
 import { MilestoneWall } from './MilestoneWall';
 import { collectMilestoneNotes, MilestoneDetailModal } from './MilestoneDetailModal';
@@ -340,28 +341,37 @@ export function CalendarView({
     });
   };
 
+  const monthReqRef = useRef(0);
+  const dayReqRef = useRef(0);
+  const thumbInflightRef = useRef<Set<string>>(new Set());
+
+  useEscapeClose(Boolean(lightbox), () => setLightbox(null));
+  useEscapeClose(exportOpen && !exporting, () => setExportOpen(false));
+
   const loadMonth = useCallback(async (targetMonth: string) => {
+    const reqId = ++monthReqRef.current;
     setLoadingMonth(true);
     setError('');
     try {
       const res = await ctx.invoke<CalendarMonthPayload>('calendar_month', [targetMonth]);
-      if (!ctx.signal.aborted) setMonthData(res);
+      if (!ctx.signal.aborted && reqId === monthReqRef.current) setMonthData(res);
     } catch (err) {
-      if (!ctx.signal.aborted) setError(toErrorMessage(err));
+      if (!ctx.signal.aborted && reqId === monthReqRef.current) setError(toErrorMessage(err));
     } finally {
-      if (!ctx.signal.aborted) setLoadingMonth(false);
+      if (!ctx.signal.aborted && reqId === monthReqRef.current) setLoadingMonth(false);
     }
   }, [ctx]);
 
   const loadDay = useCallback(async (date: string) => {
+    const reqId = ++dayReqRef.current;
     setLoadingDay(true);
     try {
       const res = await ctx.invoke<CalendarDayDetailPayload>('calendar_day', [date]);
-      if (!ctx.signal.aborted) setDayDetail(res);
+      if (!ctx.signal.aborted && reqId === dayReqRef.current) setDayDetail(res);
     } catch (err) {
-      if (!ctx.signal.aborted) setError(toErrorMessage(err));
+      if (!ctx.signal.aborted && reqId === dayReqRef.current) setError(toErrorMessage(err));
     } finally {
-      if (!ctx.signal.aborted) setLoadingDay(false);
+      if (!ctx.signal.aborted && reqId === dayReqRef.current) setLoadingDay(false);
     }
   }, [ctx]);
 
@@ -380,6 +390,8 @@ export function CalendarView({
       setGalleryThumbs((prev) => (prev[id] ? prev : { ...prev, [id]: cached }));
       return cached;
     }
+    if (thumbInflightRef.current.has(id)) return '';
+    thumbInflightRef.current.add(id);
     try {
       const res = await ctx.invoke<{ ok: boolean; dataUrl?: string }>('studio_gallery_image', [id, 'thumb']);
       if (!ctx.signal.aborted && res?.ok && res.dataUrl) {
@@ -389,6 +401,8 @@ export function CalendarView({
       }
     } catch {
       // 忽略单张加载失败
+    } finally {
+      thumbInflightRef.current.delete(id);
     }
     return '';
   }, [ctx]);
@@ -401,11 +415,9 @@ export function CalendarView({
       if (c.coverGalleryId) ids.add(c.coverGalleryId);
     }
     for (const id of ids) {
-      if (!galleryThumbs[id]) {
-        void ensureGalleryThumb(id);
-      }
+      void ensureGalleryThumb(id);
     }
-  }, [dayDetail, galleryThumbs, ensureGalleryThumb]);
+  }, [dayDetail, ensureGalleryThumb]);
 
   /** 按周一为首列计算月初前置空格数。 */
   const leadingBlanks = useMemo(() => {

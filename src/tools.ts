@@ -20,16 +20,17 @@ export function diningToolSpec(): ToolSpec {
   const flag = { type: 'boolean' };
   return {
     name: 'companion_dining',
-    description: '朝暮小灶。menu摇签，forWho口味，category=secret已解锁，inFridge可做。taste试味。fridge查库存或搜食材。shop补料或买ingredients，category=veg/meat/dairy/staple/fruit/flavor建档。cook/eat开1–6道或加1–3道，together共餐。cook自配用dish命名，guided从prep起。eat外卖/堂食/剩菜。feed投喂或forOwner留饭。finish收桌打分写明信片。profile按target记偏好，dish收藏，dislike=unlike取消。save_dish存私房菜，like风味，tags标签，starred收藏。',
+    description: '朝暮小灶。menu搜菜/摇签，forWho口味，category=secret已解锁，inFridge可做。taste试味。fridge查库存或搜食材。shop补料或买ingredients，category=veg/meat/dairy/staple/fruit/flavor建档。cook/eat开1–6道或加1–3道，together共餐。cook自配用dish命名，guided或step=prep起分步。eat外卖/堂食/剩菜。feed投喂或forOwner留饭。finish收桌打分写明信片。profile按target记偏好，dish收藏，dislike=unlike取消。save_dish存私房菜，like风味，tags标签，starred收藏。',
     parameters: obj({
       action: { ...str, enum: ['menu', 'taste', 'fridge', 'shop', 'cook', 'eat', 'feed', 'finish', 'profile', 'save_dish'] },
       forWho: { ...str, enum: ['both', 'owner', 'companion'] },
       query: str, category: str, cuisine: str, mealSlot: str, inFridge: flag, random: flag,
       mode: { ...str, enum: ['cook', 'delivery', 'dine_out', 'leftover'] },
       dish: str, dishes: list, ingredients: list, note: str, companion: str, together: flag, forOwner: flag,
+      galleryId: str,
       temp: { ...str, enum: ['热', '温', '凉', '冰'] }, plating: str, aroma: str, texture: str, aftertaste: str,
       tags: list, steps: list, eatingMoments: { ...list, maxItems: 3 },
-      tasteScores: { type: 'object', required: TASTE_AXES, maxProperties: 10, additionalProperties: { type: 'number', minimum: 0, maximum: 5 } },
+      tasteScores: { type: 'object', maxProperties: 10, additionalProperties: { type: 'number', minimum: 0, maximum: 5 } },
       dislike: str, like: str, wish: str, rating: { type: 'integer', minimum: 1, maximum: 5 },
       cookRole: { ...str, enum: ['owner_chef', 'companion_chef', 'together'] },
       step: { ...str, enum: ['prep', 'heat', 'season', 'plate'] },

@@ -35,11 +35,15 @@ function setup(t: TestContext) {
   return { dataDir, ctx, call };
 }
 
-test('五个主题恰有 26 处原创地标，各处时段、角落、取景与拾物齐全', (t) => {
+test('五个主题恰有 26 处原创漫游地标及 3 处内置买菜市集，各处时段、角落、取景与拾物齐全', (t) => {
   const { dataDir } = setup(t);
   const places = listOutingPlaces(dataDir);
-  assert.equal(places.length, 26);
-  assert.equal(new Set(places.map((p) => p.id)).size, 26);
+  assert.equal(places.length, 29);
+  assert.equal(new Set(places.map((p) => p.id)).size, 29);
+  const outingPlaces = places.filter((p) => p.usage !== 'market');
+  const marketPlaces = places.filter((p) => p.usage === 'market');
+  assert.equal(outingPlaces.length, 26);
+  assert.equal(marketPlaces.length, 3);
   const groups = {
     street: '老街早市、烟火夜市、旧书店街、复古黑胶店、花鸟市集、大学城小吃街',
     nature: '江畔长堤、银杏公园、城市植物园、临海栈道、城郊山径、屋顶露台',
@@ -49,7 +53,7 @@ test('五个主题恰有 26 处原创地标，各处时段、角落、取景与�
   };
   assert.deepEqual(Object.values(OUTING_THEME_LABELS), ['烟火与街巷', '风物与自然', '艺文与静谧', '慢食与暖灯', '欢聚与浪漫']);
   for (const [theme, names] of Object.entries(groups)) {
-    assert.deepEqual(places.filter((p) => p.theme === theme).map((p) => p.name).sort(), names.split('、').sort());
+    assert.deepEqual(outingPlaces.filter((p) => p.theme === theme).map((p) => p.name).sort(), names.split('、').sort());
   }
   for (const p of places) {
     assert.ok(p.builtin && p.source === 'builtin' && p.aliases.length && p.tags.length && p.desc && p.rainVibe, p.name);
@@ -253,7 +257,7 @@ test('稀疏覆盖保留原图鉴和其他时段，单项或全部恢复不影�
   assert.deepEqual(findOutingPlace(dataDir, other.name)?.spots, ['河岸']);
   resetAllPlaceOverrides(dataDir);
   assert.deepEqual(readOutingPlacesFile(dataDir), { custom: [custom], overrides: {} });
-  assert.equal(listOutingPlaces(dataDir).length, 27);
+  assert.equal(listOutingPlaces(dataDir).length, 30);
   assert.equal(deleteCustomOutingPlace(dataDir, base.id), false);
   assert.throws(() => saveCustomOutingPlace(dataDir, { name: base.name }));
 });
@@ -619,4 +623,29 @@ test('实景赴约回执列出未完成心愿、实景线索与取景点，光�
     }
     await call('home');
   }
+});
+
+test('内置三处原创买菜市集开箱可用，跨午夜夜游不误催，删自建地点自动清心愿旧引用', async (t) => {
+  const { dataDir, ctx, call } = setup(t);
+  const marketText = await call('places', { purpose: 'market' });
+  assert.match(marketText, /青砖鲜菜场/);
+  assert.match(marketText, /街角鲜生超市/);
+  assert.match(marketText, /灯影冬鲜市集/);
+
+  assert.match(await call('save_place', { place: '巷口小果摊', purpose: 'market', spots: ['草莓篮', '橘子筐'] }), /已收录/);
+  const savedMarket = findOutingPlace(dataDir, '巷口小果摊')!;
+  assert.equal(savedMarket.usage, 'market');
+  addOutingWish(dataDir, { placeId: savedMarket.id, placeName: savedMarket.name, note: '买两斤草莓' });
+  assert.equal(deleteCustomOutingPlace(dataDir, savedMarket.id), true);
+  const wishes = readOutingWishes(dataDir);
+  assert.equal(wishes[0].placeName, '巷口小果摊');
+  assert.equal(wishes[0].placeId, undefined);
+
+  ctx.now = new Date('2026-12-24T23:30:00+08:00');
+  ctx.segmentEndMinutes = 60;
+  await call('go', { place: '烟火夜市' });
+  const nightSession = readOutingState(dataDir).session!;
+  // 跨午夜 90 分钟预算，12 分钟时不应被误催回家。
+  const earlyPulse = evaluateOutingPulse(nightSession, { now: new Date(nightSession.startedAt + 12 * 60_000) });
+  assert.equal(earlyPulse?.returning ?? false, false);
 });

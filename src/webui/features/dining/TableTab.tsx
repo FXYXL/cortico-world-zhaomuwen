@@ -1,8 +1,9 @@
 import { useEffect, useReducer, useRef, useState } from 'react';
-import { ChevronDown, Cookie, Dices, Handshake, Plus, Send, Sparkles, UtensilsCrossed, X } from 'lucide-react';
+import { Check, ChevronDown, Cookie, Dices, Handshake, Pencil, Plus, Send, Sparkles, UtensilsCrossed, X } from 'lucide-react';
 import { DINING_MODES, DINING_SLOTS, STEPS } from '../../../dining/types.ts';
 import type { CookRole, DiningInteraction, DiningRollResult, DiningSession, ForWho, Ingredient } from '../../api/types.ts';
 import { toErrorMessage } from '../../api/client.ts';
+import { useAutoStickBottom } from '../../utils/hooks.ts';
 import { actionBasketReducer, initialActionBasket } from '../outing/presentation.ts';
 import { localDateTime, TripPhoto } from '../outing/Shared.tsx';
 import type { DiningProps } from './DiningView.tsx';
@@ -16,7 +17,7 @@ const steps = ['备菜洗切', '起锅掌勺', '试吃调味', '端上桌'];
 const feedActions = ['喂她一口', '夹菜给她', '分她一半'];
 const actions = {
   cooking: ['帮忙洗菜', '偷尝一口', '递盐罐', '从身后环住她', '抢救快糊的锅'],
-  dining: [...feedActions, '碰杯', '饭前拍一张'],
+  dining: [...feedActions, '自己吃一口', '碰杯', '饭前拍一张'],
 };
 type Live = DiningProps & { session: DiningSession };
 
@@ -61,16 +62,22 @@ function Roll({ ctx, data, start, busy, petName = '伴侣', basket = [], addToBa
   const [rollData, setRollData] = useState<DiningRollResult>();
   const [rolling, setRolling] = useState(false);
   const [error, setError] = useState('');
+  const rollReqRef = useRef(0);
 
   async function roll(nextWho = forWho) {
+    const reqId = ++rollReqRef.current;
     setRolling(true);
     setError('');
     try {
       const result = await ctx.invoke('dining_roll', [{ forWho: nextWho }]);
+      if (reqId !== rollReqRef.current) return;
       setRollData(result);
       if (!result.picks.length && !result.combos.length) setError('没摇到合适的菜，换个口味试试吧。');
-    } catch (err) { setError(toErrorMessage(err)); }
-    finally { setRolling(false); }
+    } catch (err) {
+      if (reqId === rollReqRef.current) setError(toErrorMessage(err));
+    } finally {
+      if (reqId === rollReqRef.current) setRolling(false);
+    }
   }
 
   const picks = rollData?.picks ?? [];
@@ -193,16 +200,24 @@ export function FreeCookFields({ available, selected, setIds, name, setName }: {
 }
 
 function QuickStart(props: DiningProps) {
-  const { busy, data, start, basket = [], addToBasket, removeFromBasket, clearBasket } = props;
+  const { busy, data, start, basket = [], addToBasket, removeFromBasket, clearBasket, seedFreeIngredients, clearSeedFree } = props;
   const [mode, setMode] = useState<keyof typeof ways>('cook');
   const [free, setFree] = useState(false);
   const [customDishName, setCustomDishName] = useState('');
+  const [freeBasket, setFreeBasket] = useState<Array<{ key: string; dish?: string; ingredients: string[] }>>([]);
   const [together, setTogether] = useState(true);
   const [role, setRole] = useState<CookRole>('together');
   const [dish, setDish] = useState('');
   const [note, setNote] = useState('');
   const [place, setPlace] = useState('');
   const [ids, setIds] = useState<string[]>([]);
+  useEffect(() => {
+    if (!seedFreeIngredients?.length) return;
+    setMode('cook');
+    setFree(true);
+    setIds(seedFreeIngredients);
+    clearSeedFree?.();
+  }, [seedFreeIngredients, clearSeedFree]);
   const cook = mode === 'cook';
   const improvise = cook && free;
   const available = data.ingredients.filter(i => data.pantry.items.some(item => item.ingredientId === i.id));
@@ -210,14 +225,78 @@ function QuickStart(props: DiningProps) {
   const { result, error } = useMenu(props, improvise ? null : { query: dish, pageSize: 8 });
   const avoid = [...new Set([...data.profile.owner.dislikes, ...data.profile.companion.dislikes])];
 
-  const finalDishes = basket.length > 0 ? basket : dish.trim() ? [dish.trim()] : [];
-  const canStart = improvise ? selected.length > 0 : finalDishes.length > 0;
+  const activeFree = cook ? freeBasket : [];
+  const totalCount = basket.length + activeFree.length;
+  const trimmedDish = !improvise ? dish.trim() : '';
+  // 若搜索框已输入菜名且尚未入篮、菜篮未满 6 道，开灶时自动并入避免悄悄丢菜。
+  const finalDishes = trimmedDish && !basket.includes(trimmedDish) && totalCount < 6
+    ? [...basket, trimmedDish]
+    : basket;
+  const pendingFree = improvise && selected.length > 0 && totalCount < 6
+    ? [{ dish: customDishName.trim() || undefined, ingredients: selected }] : [];
+  const plannedCount = finalDishes.length + activeFree.length + pendingFree.length;
+  const canStart = plannedCount > 0;
 
   function addDraftToBasket() {
     const clean = dish.trim();
-    if (!clean || basket.length >= 6) return;
+    if (!clean || totalCount >= 6) return;
     addToBasket(clean);
     setDish('');
+  }
+
+  function addFreeToBasket() {
+    if (!selected.length || totalCount >= 6) return;
+    const cleanName = customDishName.trim() || undefined;
+    setFreeBasket(prev => [...prev, {
+      key: Date.now() + '-' + Math.random().toString(36).slice(2, 6),
+      dish: cleanName,
+      ingredients: selected,
+    }]);
+    setCustomDishName('');
+    setIds([]);
+  }
+
+  function freeLabel(item: { dish?: string; ingredients: string[] }) {
+    if (item.dish) return item.dish;
+    const names = item.ingredients.map(id => data.ingredients.find(i => i.id === id)?.name).filter(Boolean);
+    return (names.length > 3 ? names.slice(0, 3).join('') + '等' + names.length + '样' : names.join('')) + '乱炖';
+  }
+
+  async function launchMeal() {
+    const allFree = [...activeFree.map(({ dish: d, ingredients }) => ({ dish: d, ingredients })), ...pendingFree];
+    let ok = false;
+    if (cook && finalDishes.length > 0) {
+      ok = await start({
+        mode: 'cook',
+        together,
+        cookRole: role,
+        ...(finalDishes.length > 1 ? { dishes: finalDishes } : { dish: finalDishes[0] }),
+        extraFreeDishes: allFree.length ? allFree : undefined,
+      });
+    } else if (cook && allFree.length > 0) {
+      const [first, ...rest] = allFree;
+      ok = await start({
+        mode: 'cook',
+        together,
+        cookRole: role,
+        dish: first.dish,
+        ingredients: first.ingredients,
+        extraFreeDishes: rest.length ? rest : undefined,
+      });
+    } else {
+      ok = await start({
+        mode,
+        together,
+        ...(finalDishes.length > 1 ? { dishes: finalDishes } : { dish: finalDishes[0] }),
+        note: mode === 'delivery' ? note : undefined,
+        placeName: mode === 'dine_out' ? place : undefined,
+      });
+    }
+    if (ok) {
+      setFreeBasket([]);
+      setCustomDishName('');
+      setIds([]);
+    }
   }
 
   return <section className="cw-card cw-stack">
@@ -225,10 +304,10 @@ function QuickStart(props: DiningProps) {
       <strong className="cw-outing-title">快捷开餐 · 自由摆一桌</strong>
       <Choices label="用餐方式" options={ways} value={mode} change={setMode} />
     </div>
-    {!improvise && basket.length > 0 && <div className="cw-dining-basket cw-stack-sm">
+    {totalCount > 0 && <div className="cw-dining-basket cw-stack-sm">
       <div className="cw-outing-row">
-        <strong>待摆菜篮（{basket.length} / 6 道）</strong>
-        <button type="button" className="cw-btn is-sm is-ghost" onClick={clearBasket}>清空菜篮</button>
+        <strong>待摆菜篮（{totalCount} / 6 道）</strong>
+        <button type="button" className="cw-btn is-sm is-ghost" onClick={() => { clearBasket(); setFreeBasket([]); }}>清空菜篮</button>
       </div>
       <div className="cw-chips">
         {basket.map(name => <span key={name} className="cw-dining-stock">
@@ -236,35 +315,47 @@ function QuickStart(props: DiningProps) {
           <button type="button" className="cw-btn is-sm is-ghost" aria-label={'移出' + name}
             onClick={() => removeFromBasket(name)}><X size={13} /></button>
         </span>)}
+        {activeFree.map(item => <span key={item.key} className="cw-dining-stock">
+          🍳 {freeLabel(item)}<small>{item.ingredients.length}样</small>
+          <button type="button" className="cw-btn is-sm is-ghost" aria-label={'移出' + freeLabel(item)}
+            onClick={() => setFreeBasket(prev => prev.filter(x => x.key !== item.key))}><X size={13} /></button>
+        </span>)}
       </div>
     </div>}
     <div className="cw-dining-columns">
       <div className="cw-stack-sm">
         {cook && <Choices label="下厨方式" value={free ? 'free' : 'recipe'} change={v => setFree(v === 'free')}
           options={{ recipe: '选 1–6 道菜摆桌', free: '自由乱炖 · 不限样数' }} />}
-        {improvise ? <FreeCookFields available={available} selected={selected} setIds={setIds}
-          name={customDishName} setName={setCustomDishName} />
+        {improvise ? <>
+          <FreeCookFields available={available} selected={selected} setIds={setIds}
+            name={customDishName} setName={setCustomDishName} />
+          <div className="cw-chips">
+            <button type="button" className="cw-btn is-sm" disabled={busy || !selected.length || totalCount >= 6}
+              onClick={addFreeToBasket}><Plus size={14} />放进待摆菜篮（继续配下一道）</button>
+            <small>可连配多道自创乱炖，也能与菜谱菜混搭成一桌</small>
+          </div>
+        </>
           : <>
             <div className="cw-chips">
               <input type="search" className="cw-input cw-outing-fill" aria-label="想吃的菜" value={dish}
                 placeholder={cook ? '搜菜名点选，可连加多道凑一桌…' : '输入菜名，可加进待摆菜篮凑一桌…'}
                 maxLength={80} onChange={e => setDish(e.target.value)}
                 onKeyDown={e => { if (e.key === 'Enter' && dish.trim()) { e.preventDefault(); addDraftToBasket(); } }} />
-              <button type="button" className="cw-btn is-sm" disabled={!dish.trim() || basket.length >= 6}
+              <button type="button" className="cw-btn is-sm" disabled={!dish.trim() || totalCount >= 6}
                 onClick={addDraftToBasket}><Plus size={14} />加进这一桌</button>
             </div>
             <div className="cw-chips">
               {result?.dishes.map(d => {
                 const picked = basket.includes(d.name);
                 return <button className="cw-chip" key={d.id} aria-pressed={picked || dish === d.name}
-                  disabled={!picked && basket.length >= 6}
+                  disabled={!picked && totalCount >= 6}
                   onClick={() => (picked ? removeFromBasket(d.name) : addToBasket(d.name))}>
                   {picked ? '✓ ' : '＋ '}{d.name}
                 </button>;
               })}
             </div>
             {error && <small>{error}</small>}
-            {cook && <small>可以只选一道，也可以连点 2–6 道凑满一桌；缺的食材会在开灶时临时补齐。</small>}
+            {cook && <small>可以只选一道，也可以连点 2–6 道凑满一桌（还可切去「自由乱炖」混搭）；缺的食材会在开灶时临时补齐。</small>}
           </>}
         {mode === 'delivery' && <>
           <small>自动附上双方忌口 · {avoid.join('、') || '暂无'}</small>
@@ -284,19 +375,8 @@ function QuickStart(props: DiningProps) {
           <small>{data.cookPace === 'guided' ? '分步下厨 · 从洗切到装盘' : '轻快下厨 · 随时端上桌'}</small>
         </>}
         <button className="cw-btn is-primary" disabled={busy || !canStart}
-          onClick={() => start({
-            mode,
-            together,
-            cookRole: cook ? role : undefined,
-            ...(improvise
-              ? { ingredients: selected, dish: customDishName.trim() || undefined }
-              : finalDishes.length > 1
-                ? { dishes: finalDishes }
-                : { dish: finalDishes[0] }),
-            note: mode === 'delivery' ? note : undefined,
-            placeName: mode === 'dine_out' ? place : undefined,
-          })}>
-          {verbs[mode]}{!improvise && finalDishes.length > 1 ? `（${finalDishes.length} 道菜）` : ''}
+          onClick={() => void launchMeal()}>
+          {verbs[mode]}{plannedCount > 1 ? `（${plannedCount} 道菜）` : ''}
         </button>
       </div>
     </div>
@@ -313,9 +393,7 @@ function Messages(props: Live) {
       dishId: session.dishes[0].id, forOwner: false, target: 'owner' });
   }
   entries.sort((a, b) => a.at - b.at);
-  useEffect(() => {
-    if (log.current) log.current.scrollTop = log.current.scrollHeight;
-  }, [entries.length]);
+  useAutoStickBottom(log, entries.length);
   return <div className="cw-outing-messages cw-stack-sm" role="log" aria-label="餐桌实况" ref={log}>
     {!entries.length && <small>{session.companion ? '和她说说今天的第一口吧。' : '她的动态和美食照会出现在这里。'}</small>}
     {entries.map((entry, i) => {
@@ -333,7 +411,12 @@ function Messages(props: Live) {
 function Composer({ session, busy, run }: Live) {
   const [text, setText] = useState('');
   const [draft, setDraft] = useState('');
+  const [editingAction, setEditingAction] = useState<string | null>(null);
+  const [editDraft, setEditDraft] = useState('');
+  const [leftoverOpen, setLeftoverOpen] = useState(false);
+  const [leftoverNote, setLeftoverNote] = useState('');
   const [dish, setDish] = useState(session.dishes[0].id);
+  const basketBtnRef = useRef<HTMLButtonElement>(null);
   const [{ open, action }, dispatch] = useReducer(actionBasketReducer, initialActionBasket);
   const preset = actions[session.stage];
   const key = 'cw.dining.actions.' + session.stage;
@@ -349,37 +432,91 @@ function Composer({ session, busy, run }: Live) {
       // 存储受限时仍可在本次用餐中使用。
     }
   }
+  function commitEditAction() {
+    if (!editingAction) return;
+    const next = editDraft.trim();
+    if (!next || next === editingAction) {
+      setEditingAction(null);
+      return;
+    }
+    if (![...preset, ...custom].includes(next)) {
+      save(custom.map(item => (item === editingAction ? next : item)));
+      if (action === editingAction) dispatch({ type: 'select', item: next });
+    }
+    setEditingAction(null);
+  }
   const sessionId = session.id;
   async function send() {
     const feed = session.stage === 'dining' && feedActions.includes(action);
+    const chosen = session.dishes.find(d => d.id === dish) ?? session.dishes[0];
+    const interactAction = action === '自己吃一口' && chosen ? '夹了一口' + chosen.name + '自己吃' : action;
     const ok = feed
       ? await run('dining_feed', { sessionId, dish, action, text: text.trim() }, '分享了一口。')
-      : await run('dining_interact', { sessionId, action, text: text.trim() }, '已送到餐桌。');
+      : await run('dining_interact', { sessionId, action: interactAction, text: text.trim() }, '已送到餐桌。');
     if (ok) {
       setText('');
       dispatch({ type: 'clear' });
     }
   }
-  return <div className="cw-stack-sm">
+  return <div className="cw-stack-sm" onKeyDown={e => {
+    if (!open || e.key !== 'Escape' || e.nativeEvent.isComposing) return;
+    e.preventDefault();
+    e.stopPropagation();
+    setEditingAction(null);
+    dispatch({ type: 'close' });
+    basketBtnRef.current?.focus();
+  }}>
     <div className="cw-chips">
-      <button className="cw-chip" aria-expanded={open} onClick={() => dispatch({ type: 'toggle' })}>动作篮<ChevronDown size={14} /></button>
-      {action && <button className="cw-chip" onClick={() => dispatch({ type: 'clear' })}>{action}<X size={13} /></button>}
+      <button ref={basketBtnRef} type="button" className="cw-chip" aria-expanded={open} onClick={() => dispatch({ type: 'toggle' })}>动作篮<ChevronDown size={14} /></button>
+      {action && <button type="button" className="cw-chip" onClick={() => dispatch({ type: 'clear' })}>{action}<X size={13} /></button>}
       {session.stage === 'dining' && <>
         {session.dishes.length > 1 && <SelectField options={Object.fromEntries(session.dishes.map(d => [d.id, d.name]))}
-          value={dish} change={setDish} label="分享哪一道" />}
-        <button className="cw-chip" disabled={busy || session.mode === 'leftover'} onClick={async () => {
-          if (await run('dining_interact', { sessionId, kind: 'leftover', target: 'companion', dish, text }, '已给她留了一份。')) setText('');
-        }}>给对方留一份</button>
+          value={dish} change={setDish} label="选哪一道菜" />}
+        <button type="button" className="cw-chip" disabled={busy || session.mode === 'leftover'}
+          aria-expanded={leftoverOpen} onClick={() => setLeftoverOpen(v => !v)}>给对方留一份</button>
       </>}
     </div>
+    {leftoverOpen && session.stage === 'dining' && <form className="cw-chips cw-outing-basket" onSubmit={async e => {
+      e.preventDefault();
+      if (await run('dining_interact', { sessionId, kind: 'leftover', target: 'companion', dish, text: leftoverNote.trim() }, '已给她留了一份。')) {
+        setLeftoverNote('');
+        setLeftoverOpen(false);
+      }
+    }}>
+      <input className="cw-input cw-outing-fill" maxLength={200} value={leftoverNote} disabled={busy}
+        aria-label="留饭附言" placeholder="留饭小纸条（选填，不会影响下方聊天草稿）…"
+        onChange={e => setLeftoverNote(e.target.value)} />
+      <button type="submit" className="cw-btn is-sm is-primary" disabled={busy}>放入留饭格</button>
+      <button type="button" className="cw-btn is-sm is-ghost" onClick={() => setLeftoverOpen(false)}>取消</button>
+    </form>}
     {open && <div className="cw-outing-basket cw-stack-sm">
       <div className="cw-chips">
         {[...preset, ...custom].map(item => <span key={item} className="cw-outing-custom">
-          <button className="cw-chip" aria-pressed={action === item} onClick={() => dispatch({ type: 'select', item })}>{item}</button>
-          {custom.includes(item) && <button className="cw-btn is-sm is-ghost" aria-label={'删除动作' + item} onClick={() => {
-            dispatch({ type: 'delete', item });
-            save(custom.filter(s => s !== item));
-          }}><X size={13} /></button>}
+          {editingAction === item ? (
+            <>
+              <input className="cw-input" style={{ width: 140, padding: '2px 8px' }} maxLength={100} value={editDraft}
+                autoFocus aria-label="编辑自定义动作" onChange={e => setEditDraft(e.target.value)}
+                onKeyDown={e => {
+                  if (e.key === 'Enter' && !e.nativeEvent.isComposing) { e.preventDefault(); commitEditAction(); }
+                  if (e.key === 'Escape' && !e.nativeEvent.isComposing) { e.preventDefault(); e.stopPropagation(); setEditingAction(null); }
+                }} />
+              <button type="button" className="cw-btn is-sm is-ghost" aria-label="保存动作修改" onClick={commitEditAction}><Check size={13} /></button>
+            </>
+          ) : (
+            <>
+              <button type="button" className="cw-chip" aria-pressed={action === item} onClick={() => dispatch({ type: 'select', item })}>{item}</button>
+              {custom.includes(item) && <>
+                <button type="button" className="cw-btn is-sm is-ghost" aria-label={'编辑动作' + item} onClick={() => {
+                  setEditingAction(item);
+                  setEditDraft(item);
+                }}><Pencil size={12} /></button>
+                <button type="button" className="cw-btn is-sm is-ghost" aria-label={'删除动作' + item} onClick={() => {
+                  dispatch({ type: 'delete', item });
+                  save(custom.filter(s => s !== item));
+                }}><X size={13} /></button>
+              </>}
+            </>
+          )}
         </span>)}
       </div>
       <form className="cw-chips" onSubmit={e => {
@@ -423,8 +560,13 @@ function Finish({ session, run, busy }: Live) {
 function LiveTable(props: Live) {
   const { session: s, data, busy, run, serve, petName } = props;
   const [adding, setAdding] = useState(false);
+  const [addMode, setAddMode] = useState<'recipe' | 'free'>('recipe');
   const [extraDish, setExtraDish] = useState('');
-  const { result: extraMenu } = useMenu(props, adding ? { query: extraDish, pageSize: 6 } : null);
+  const [extraFreeName, setExtraFreeName] = useState('');
+  const [extraIds, setExtraIds] = useState<string[]>([]);
+  const { result: extraMenu } = useMenu(props, adding && addMode === 'recipe' ? { query: extraDish, pageSize: 6 } : null);
+  const available = data.ingredients.filter(i => data.pantry.items.some(item => item.ingredientId === i.id));
+  const extraSelected = extraIds.filter(id => available.some(i => i.id === id));
   const cooking = s.stage === 'cooking';
   const guided = s.cookPace === 'guided';
   const index = STEPS.indexOf(s.cookStep ?? 'prep');
@@ -435,6 +577,17 @@ function LiveTable(props: Live) {
     if (!clean) return;
     if (await run('dining_add_dish', { sessionId: s.id, dish: clean, notify: true }, '已加菜：' + clean + '。')) {
       setExtraDish('');
+      setAdding(false);
+    }
+  }
+
+  async function appendFreeDish() {
+    if (!extraSelected.length) return;
+    const clean = extraFreeName.trim() || undefined;
+    if (await run('dining_add_dish', { sessionId: s.id, dish: clean, ingredients: extraSelected, notify: true },
+      '已现场乱炖加菜' + (clean ? '：' + clean : '') + '。')) {
+      setExtraFreeName('');
+      setExtraIds([]);
       setAdding(false);
     }
   }
@@ -450,15 +603,23 @@ function LiveTable(props: Live) {
           onClick={() => setAdding(!adding)}><Plus size={13} />再加一道菜</button>}
       </div>
       {adding && <div className="cw-stack-sm cw-outing-basket">
-        <form className="cw-chips" onSubmit={e => { e.preventDefault(); void appendDish(extraDish); }}>
-          <input className="cw-input cw-outing-fill" aria-label="再加一道菜" placeholder="输入想加的菜名，如拍黄瓜、紫菜蛋花汤…"
-            maxLength={80} value={extraDish} onChange={e => setExtraDish(e.target.value)} />
-          <button className="cw-btn is-sm is-primary" disabled={busy || !extraDish.trim()}>端上桌</button>
-        </form>
-        {extraMenu?.dishes.length ? <div className="cw-chips">
-          {extraMenu.dishes.map(d => <button key={d.id} type="button" className="cw-chip" disabled={busy}
-            onClick={() => void appendDish(d.name)}>＋ {d.name}</button>)}
-        </div> : null}
+        <Choices label="加菜方式" value={addMode} change={setAddMode} options={{ recipe: '选菜谱加菜', free: '自由乱炖加菜' }} />
+        {addMode === 'free' ? <>
+          <FreeCookFields available={available} selected={extraSelected} setIds={setExtraIds}
+            name={extraFreeName} setName={setExtraFreeName} />
+          <button type="button" className="cw-btn is-sm is-primary" disabled={busy || !extraSelected.length}
+            onClick={() => void appendFreeDish()}>现炖一道加进这桌</button>
+        </> : <>
+          <form className="cw-chips" onSubmit={e => { e.preventDefault(); void appendDish(extraDish); }}>
+            <input className="cw-input cw-outing-fill" aria-label="再加一道菜" placeholder="输入想加的菜名，如拍黄瓜、紫菜蛋花汤…"
+              maxLength={80} value={extraDish} onChange={e => setExtraDish(e.target.value)} />
+            <button className="cw-btn is-sm is-primary" disabled={busy || !extraDish.trim()}>端上桌</button>
+          </form>
+          {extraMenu?.dishes.length ? <div className="cw-chips">
+            {extraMenu.dishes.map(d => <button key={d.id} type="button" className="cw-chip" disabled={busy}
+              onClick={() => void appendDish(d.name)}>＋ {d.name}</button>)}
+          </div> : null}
+        </>}
       </div>}
       <div className="cw-chips">
         {s.dishes.map((d, i) => <span className="cw-dining-stock" key={d.id + i}>

@@ -1,3 +1,5 @@
+import type { DeferredOutingSegment } from '../outing/types.ts';
+
 export const CATEGORIES = ['home', 'regional', 'noodle_rice', 'breakfast', 'street', 'world', 'dessert', 'drink'] as const;
 export type Category = typeof CATEGORIES[number];
 export type Zone = 'fridge' | 'freezer' | 'pantry';
@@ -137,6 +139,7 @@ export interface DiningSession {
   companion: string;
   startedAt: number;
   segmentEndMinutes?: number;
+  deferredSegment?: DeferredOutingSegment;
   lastPulseAt?: number;
   pulseCount?: number;
   finishReminded?: boolean;

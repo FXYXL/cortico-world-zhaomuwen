@@ -16,7 +16,7 @@ import { SECRET_DISHES } from '../src/dining/secrets.ts';
 import { handleCompanionDiningTool, type DiningToolContext } from '../src/dining/service.ts';
 import { dishStatistics } from '../src/dining/taste-profile.ts';
 import {
-  buildDiningEnvLine, normalizeCustomDishes, readCustomDishes, readCustomIngredients, readDiningProfile, readDiningState, readPantry,
+  buildDiningEnvLine, normalizeCustomDishes, readCustomDishes, readCustomIngredients, readDiningNow, readDiningProfile, readDiningState, readPantry,
 } from '../src/dining/store.ts';
 import { CATEGORIES, TASTE_AXES } from '../src/dining/types.ts';
 import { getChineseCalendarDay } from '../src/life/chinese-calendar.ts';
@@ -740,10 +740,15 @@ test('私房菜和内置做法保留手填风味、感官与可变长度步骤�
     assert.match(await call('feed'), /轻轻一咬.*一点回甘/);
     await call('finish');
     assert.match(await handleCompanionDiningTool({ ...ctx, fromPanel: true }, { action: 'quick_bite', dish }), /轻轻一咬/);
-    for (const invalid of [{ temp: '烫' }, { tasteScores: { sweet: 3 } }, { steps: [1] }, { eatingMoments: ['一', '二', '三', '四'] },
+    for (const invalid of [{ temp: '烫' }, { tasteScores: {} }, { tasteScores: { unknown: 3 } }, { steps: [1] }, { eatingMoments: ['一', '二', '三', '四'] },
       ...[-1, 6, NaN, Infinity, '1'].map(sweet => ({ tasteScores: { ...tasteScores, sweet } }))]) {
       assert.doesNotMatch(await call('save_dish', { dish, ...invalid }), /已收进|已更新公开食谱/);
     }
+    // 仅传部分风味维度时自动与推导基准合并补全。
+    assert.match(await call('save_dish', { dish, tasteScores: { sweet: 4 } }), dish === '拍黄瓜' ? /已更新公开食谱/ : /已收进私房菜谱/);
+    const partialSaved = readDiningPanel(ctx, 'dining_menu', { query: dish }).dishes[0];
+    assert.equal(partialSaved.tasteScores.sweet, 4);
+    assert.ok(TASTE_AXES.every(k => Number.isFinite(partialSaved.tasteScores[k])));
   }
   const data = readCustomDishes(dataDir);
   const old = { ...data.custom[0], tasteScores: {}, steps: [], eatingMoments: [null], plating: '', aftertaste: undefined };
@@ -836,10 +841,10 @@ test('外卖合并忌口，留饭只领一次，收桌归档、写入双人口�
   assert.equal(profile().wishes[1].done, false);
   assert.equal(profile().owner.flavorScores['酸甜'], 1);
   assert.deepEqual(profile().owner.flavorScores, profile().companion.flavorScores);
-  assert.equal(buildDiningEnvLine(dataDir), '小灶：留饭1份');
+  assert.equal(buildDiningEnvLine(dataDir), '小灶：你留给主人1份');
   await call('finish');
   assert.equal(state().meals.length, 1);
-  assert.match(await call('eat', { mode: 'leftover' }), /阿温.*回家就能吃/);
+  assert.match(await call('eat', { mode: 'leftover' }), /伴侣.*回家就能吃/);
   assert.deepEqual(state().session?.dishes, [session.dishes[1]]);
   assert.equal(pantry().leftovers[0].eatenAt, ctx.now!.getTime());
   await call('finish');
@@ -863,4 +868,31 @@ test('探店保留漫游地点和菜单外菜名，复访计数，未收录的�
     assert.equal(state().meals[0].fulfilledWishes.length, visitCount === 1 ? 1 : 0);
   }
   assert.ok(profile().wishes[0].done);
+});
+
+test('同一桌支持自由乱炖中途连加多道自创菜并正确扣除食材', async t => {
+  const { call, state, pantry } = setup(t);
+  await call('shop', { ingredients: ['羊肉', '白萝卜', '苹果', '桂花', '红糖'] });
+  assert.match(await call('cook', { dish: '平安夜炖羊排', ingredients: ['羊肉', '白萝卜'], together: true }), /平安夜炖羊排/);
+  assert.match(await call('cook', { dish: '肉桂热苹果', ingredients: ['苹果', '桂花', '红糖'] }), /加菜上桌.*肉桂热苹果/s);
+  assert.deepEqual(state().session?.dishes.map(d => d.name), ['平安夜炖羊排', '肉桂热苹果']);
+  assert.equal(pantry().items.length, 0);
+  assert.match(await call('cook', { dish: '肉桂热苹果', ingredients: ['苹果', '桂花'] }), /已经在桌上了/);
+});
+
+test('共餐留饭归属伴侣名、跨午夜预算不误催、环境行区分留饭与菜数', async t => {
+  const { call, ctx, state, pantry, dataDir } = setup(t);
+  ctx.petName = '小鲸鱼';
+  ctx.now = new Date('2026-12-24T23:30:00+08:00');
+  ctx.segmentEndMinutes = 60;
+  await call('eat', { mode: 'delivery', dishes: ['番茄炒蛋', '酸辣土豆丝'], companion: '老大' });
+  assert.equal(diningBudgetMinutes(state().session!, 'Asia/Shanghai'), 50);
+  assert.match(buildDiningEnvLine(dataDir), /共餐·番茄炒蛋等2道/);
+  assert.match(await call('feed', { dish: '番茄炒蛋', forOwner: true, note: '宵夜留给你' }), /放进冰箱留饭格/);
+  assert.equal(pantry().leftovers[0].by, '小鲸鱼');
+  assert.equal(readDiningNow(dataDir), 'dining');
+  assert.match(buildDiningEnvLine(dataDir), /你留给主人1份/);
+  await call('finish');
+  assert.equal(readDiningNow(dataDir), 'leftover');
+  assert.match(await call('eat', { mode: 'leftover' }), /领到了小鲸鱼留的那一份/);
 });

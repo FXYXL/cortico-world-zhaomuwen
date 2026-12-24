@@ -466,12 +466,20 @@ export function WardrobeView({ ctx, dashboard, petDisplayName, refreshDashboard 
     ? imageCache[`outfits:${currentWearingEntry.id}:${currentWearingEntry.cover}`]
     : '';
 
+  const toastTimerRef = useRef<number | null>(null);
+
   const showToast = (msg: string) => {
     setNotice(msg);
-    window.setTimeout(() => {
+    if (toastTimerRef.current !== null) window.clearTimeout(toastTimerRef.current);
+    toastTimerRef.current = window.setTimeout(() => {
+      toastTimerRef.current = null;
       setNotice((cur) => (cur === msg ? '' : cur));
     }, 3200);
   };
+
+  useEffect(() => () => {
+    if (toastTimerRef.current !== null) window.clearTimeout(toastTimerRef.current);
+  }, []);
 
   const handleSaveListConfig = async () => {
     setSavingListCfg(true);

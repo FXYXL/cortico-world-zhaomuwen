@@ -121,6 +121,22 @@ export function validTasteScores(value: unknown): value is TasteScores {
   });
 }
 
+/** 支持仅提交部分风味维度，未填写维度自动以推导基准补全。 */
+export function mergePartialTasteScores(value: unknown, fallback: TasteScores): TasteScores | null {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
+  const raw = value as Record<string, unknown>;
+  const keys = Object.keys(raw);
+  if (!keys.length) return null;
+  const merged: TasteScores = { ...fallback };
+  for (const key of keys) {
+    if (!TASTE_AXES.includes(key as keyof TasteScores)) return null;
+    const score = raw[key];
+    if (typeof score !== 'number' || !Number.isFinite(score) || score < 0 || score > 5) return null;
+    merged[key as keyof TasteScores] = score;
+  }
+  return merged;
+}
+
 function hasLines(lines?: string[]): lines is string[] {
   return Array.isArray(lines) && lines.length > 0 && lines.every(line => typeof line === 'string' && line.trim());
 }

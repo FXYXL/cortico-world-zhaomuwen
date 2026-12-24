@@ -7,6 +7,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Check, ChevronLeft, ChevronRight, Image as ImageIcon, Search, X } from 'lucide-react';
 import { getThumbCache, runWithConcurrency, setThumbCache } from '../utils/viewCache';
+import { useEscapeClose } from '../utils/hooks';
 import type {
   StudioGalleryCategory,
   StudioGalleryRecord,
@@ -211,6 +212,8 @@ export function GalleryPickerModal({
       return [...prev, id];
     });
   };
+
+  useEscapeClose(true, onCancel);
 
   const handleConfirm = () => {
     const byId = new Map(loadedRecords.map((r) => [r.id, r]));

@@ -447,13 +447,23 @@ export function CapabilitiesPanel({ petName = '她', capabilities, builtinFlags,
     [externalWorlds, hiddenWorldSet],
   );
 
+  const copyTimerRef = useRef<number | null>(null);
+
   const copyToolName = (name: string) => {
     setCopiedTool(name);
     if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
       void navigator.clipboard.writeText(name).catch(() => {});
     }
-    window.setTimeout(() => setCopiedTool((cur) => (cur === name ? '' : cur)), 1800);
+    if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
+    copyTimerRef.current = window.setTimeout(() => {
+      copyTimerRef.current = null;
+      setCopiedTool((cur) => (cur === name ? '' : cur));
+    }, 1800);
   };
+
+  useEffect(() => () => {
+    if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
+  }, []);
 
   const updateCategory = (idx: number, patch: Partial<PlanCategoryDef>) => {
     setDraft((prev) => ({

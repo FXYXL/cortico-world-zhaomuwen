@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
+import { localParts } from '../time.ts';
 import { BUILTIN_DISHES } from './dishes.ts';
-import { creativeDish, enrichDish, validTasteScores } from './enrichment.ts';
+import { creativeDish, enrichDish, mergePartialTasteScores, tasteScores } from './enrichment.ts';
 import { findIngredient, ingredientsById, type IngredientIndex } from './ingredients.ts';
 import { missing, names, rankDishes, rollPicks, ingredientTerms, type RollOptions } from './market.ts';
 import { containsLockedSecret, SECRET_DISHES, secretVariant } from './secrets.ts';
@@ -166,7 +167,7 @@ export function menu(dishes: DiningDish[], args: Args, options: RollOptions) {
   const category = clean(args.category);
   const cuisine = clean(args.cuisine);
   const slot = clean(args.mealSlot);
-  const seasonal = options.seasonal ?? seasonalMenu(options.date ?? new Date(options.now + 28800000).toISOString().slice(0, 10),
+  const seasonal = options.seasonal ?? seasonalMenu(options.date ?? localParts(new Date(options.now), options.tz ?? 'Asia/Shanghai').date,
     dishes, options.state.unlockedSecrets);
   const intro = (items: DiningDish[]) => !query && !category && !cuisine && !slot && !args.inFridge && seasonal && items.length
     ? seasonal.title + ' 推荐' + items.slice(0, 4).map(d => d.name).join('、') + '\n' : '';
@@ -236,8 +237,10 @@ export function saveDish(dir: string, state: DiningState, dishes: DiningDish[], 
     patch.temp = args.temp;
   }
   if (args.tasteScores !== undefined) {
-    if (!validTasteScores(args.tasteScores)) return '请填写完整的 10 维风味分值，每项为 0–5 的数字。';
-    patch.tasteScores = args.tasteScores;
+    const fallback = tasteScores({ ...base, ...patch }, index);
+    const merged = mergePartialTasteScores(args.tasteScores, fallback);
+    if (!merged) return '风味分值请填合法的 10 维键名及 0–5 的数字。';
+    patch.tasteScores = merged;
   }
   for (const field of ['plating', 'aroma', 'texture', 'aftertaste', 'bite'] as const) {
     const value = args[field];

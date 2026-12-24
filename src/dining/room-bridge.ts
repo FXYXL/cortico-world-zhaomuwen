@@ -59,8 +59,10 @@ export function diningDecoration(dir: string, key: string) {
   return { state, dish, objectId: 'dining:' + dish.id };
 }
 
-export function diningStickerUrls(dir: string, stickers: Record<string, string> = {}) {
+export function diningStickerUrls(dir: string, stickers: Record<string, string> = {}, onlyIds?: Iterable<string>) {
+  const allow = onlyIds ? new Set(onlyIds) : null;
   return Object.fromEntries(Object.entries(stickers).flatMap(([id, asset]) => {
+    if (allow && !allow.has(id)) return [];
     const url = readRoomAssetDataUrl(dir, asset);
     return url ? [[id, url]] : [];
   }));
@@ -116,7 +118,12 @@ export function placeDiningDishInRoom(dir: string, key: string, opts: {
 }
 
 export function removeDiningDishFromRoom(dir: string, key: string) {
-  const { objectId } = diningDecoration(dir, key);
+  let objectId = key.startsWith('dining:') ? key : 'dining:' + key;
+  try {
+    objectId = diningDecoration(dir, key).objectId;
+  } catch {
+    // 私房菜已被删除时，直接按 dining:<id> 兜底清理小房间里的残余摆件。
+  }
   const room = readRoomState(dir);
   for (const space of listRoomSpaces(room)) {
     const index = space.objects.findIndex(o => o.id === objectId);

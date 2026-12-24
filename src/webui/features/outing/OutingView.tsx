@@ -37,6 +37,13 @@ export function OutingView({ ctx, dashboard, initialSubTab, initialDate, targetI
   const [tab, setTab] = useState<Tab>(() => tabs.find(([key]) => key === initialSubTab)?.[0] ?? 'city');
   const [tripDate, setTripDate] = useState(initialDate);
   const [tripId, setTripId] = useState(targetId);
+
+  useEffect(() => {
+    const nextTab = tabs.find(([key]) => key === initialSubTab)?.[0];
+    if (nextTab) setTab(nextTab);
+    setTripDate(initialDate);
+    setTripId(targetId);
+  }, [initialSubTab, initialDate, targetId]);
   const [data, setData] = useState<OutingOverviewPayload>();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
@@ -192,7 +199,7 @@ export function OutingView({ ctx, dashboard, initialSubTab, initialDate, targetI
       {props && (
         <>
           {tab === 'city' && <City {...props} open={open} />}
-          {tab === 'trips' && <Trips {...props} initialDate={tripDate} targetId={tripId} notice={notice} error={error} />}
+          {tab === 'trips' && <Trips key={`${tripDate ?? ''}:${tripId ?? ''}`} {...props} initialDate={tripDate} targetId={tripId} notice={notice} error={error} />}
           {tab === 'keepsakes' && <KeepsakeShelf {...props} openTrip={(id) => switchTab('trips', id)} />}
           {tab === 'wishes' && <Wishes {...props} open={open} create={(wish) => {
             setError('');

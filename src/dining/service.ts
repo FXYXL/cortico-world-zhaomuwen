@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { POSTCARD_GUIDE } from '../life/postcard.ts';
+import type { DeferredOutingSegment } from '../outing/types.ts';
 import type { StudioGalleryRecord } from '../studio/imggen-types.ts';
 import { localParts } from '../time.ts';
 import type { WeatherSnapshot } from '../weather.ts';
@@ -37,12 +38,13 @@ export interface DiningToolContext {
   outingPlace?: string;
   isAnniversary?: (date: string) => boolean;
   fromPanel?: boolean;
+  petName?: string;
   segmentEndMinutes?: number;
   hooks?: {
     onChange?: () => void;
     onPurchase?: (message: string) => HookResult;
     onStart?: (session: DiningSession) => HookResult;
-    onFinish?: (meal: DiningMealRecord) => HookResult;
+    onFinish?: (meal: DiningMealRecord, deferred?: DeferredOutingSegment) => HookResult;
     onLeftover?: (leftover: DiningLeftover, session: DiningSession) => HookResult;
   };
 }
@@ -273,13 +275,15 @@ export async function handleCompanionDiningTool(ctx: DiningToolContext, args: Ar
   if (action === 'finish') {
     if (!session) return '还没有开饭。';
     if (session.stage === 'cooking') return servingText(session);
+    const deferred = session.deferredSegment;
     const meal = finishMeal(session, state, profile, args, now);
+    delete meal.deferredSegment;
     state.meals.unshift(meal);
     state.session = null;
     writeDiningProfile(dir, profile);
     writeDiningState(dir, state);
     ctx.hooks?.onChange?.();
-    await ctx.hooks?.onFinish?.(meal);
+    await ctx.hooks?.onFinish?.(meal, deferred);
     return '已收桌归档：' + meal.summary + (meal.fulfilledWishes.length ? ' 馋虫想吃清单已赴约 ' + meal.fulfilledWishes.length + ' 道！' : '');
   }
   const conditions = {
@@ -318,7 +322,7 @@ export async function handleCompanionDiningTool(ctx: DiningToolContext, args: Ar
     if (leaving) {
       const leftover: DiningLeftover = {
         id: randomUUID(), dishName: serving.name, dishId: serving.id, dish: serving,
-        by: forOwner ? session.companion || '伴侣' : '主人', target: forOwner ? 'owner' : 'companion',
+        by: forOwner ? clean(ctx.petName, 40) || '伴侣' : '主人', target: forOwner ? 'owner' : 'companion',
         note: note || '给你留了一份，回来就能吃。', createdAt: now,
       };
       pantry.leftovers.push(leftover);
@@ -374,6 +378,32 @@ export async function handleCompanionDiningTool(ctx: DiningToolContext, args: Ar
   if (keys.length > 6) return '一桌请选择 1–6 道菜。';
   if (keys.some(key => locked(state, key))) return unavailable;
   if (session) {
+    const freeAdd = (adding || action === 'cook') && !args.step && args.ingredients !== undefined
+      && (!keys.length || (keys.length === 1 && !lookup(dishes, keys[0])));
+    if (freeAdd) {
+      if (session.dishes.length >= 6) return '一桌最多 6 道菜。';
+      const ids = ingredientIds(args.ingredients, index);
+      if (!ids || new Set(ids).size !== ids.length) return '自由下厨请选至少 1 样不同的大类食材。';
+      const customName = keys[0] || undefined;
+      const foundExtra = detectSecretDishes({
+        ...conditions, mode: 'cook', together: session.cookRole === 'together', ingredients: ids, free: true,
+        placeName: session.placeName, note: [...list(args.ingredients), customName, note].filter(Boolean).join(' '),
+        unlockedSecrets: customName ? state.unlockedSecrets : undefined,
+      });
+      const ref = improvise(ids, dishes, foundExtra, index, { together: !!session.companion, customName });
+      if (session.dishes.some(s => s.id === ref.id || s.name === ref.name)) return '已经在桌上了，换一道新菜吧。';
+      const short = [...new Set(consume(pantry, ref.ingredients))];
+      session.usedIngredients.push(...ref.ingredients);
+      writePantry(dir, pantry);
+      session.dishes.push(ref);
+      const surprise = celebrate(state, session, foundExtra, now);
+      writeDiningState(dir, state);
+      ctx.hooks?.onChange?.();
+      const shortNote = short.length ? '临时补齐了' + names(short, index) + '。' : '';
+      return ['加菜上桌：' + shortNote + servingText({
+        ...session, dishes: [ref], kitchenTwist: kitchenTwist(details(ref), count(ref.id), session.cookStep === 'prep'),
+      }, action === 'cook' || session.stage === 'cooking', surprise)].join('');
+    }
     if (adding || (keys.length && !args.step)) {
       if (!keys.length || keys.length > 3) return '一次加 1–3 道新菜吧。';
       const extra: DiningDishRef[] = [];
@@ -405,6 +435,9 @@ export async function handleCompanionDiningTool(ctx: DiningToolContext, args: Ar
         ...session, dishes: extra, kitchenTwist: kitchenTwist(details(extra[0]), count(extra[0].id), session.cookStep === 'prep'),
       }, action === 'cook', surprise);
     }
+    if (action === 'eat' && args.mode && args.mode !== session.mode) {
+      return '桌上这顿还没收尾，先用 finish 收桌写食记再开下一顿吧。';
+    }
     if (session.stage === 'dining') return servingText(session, action === 'cook' && session.mode === 'cook');
     const next = session.cookPace === 'light' ? 'plate' : STEPS[STEPS.indexOf(session.cookStep!) + 1];
     if (action !== 'cook' || (args.step && args.step !== next) || (!args.step && (keys.length || args.ingredients))) {
@@ -429,7 +462,7 @@ export async function handleCompanionDiningTool(ctx: DiningToolContext, args: Ar
   const mode = action === 'cook' ? 'cook' : args.mode ?? 'cook';
   if (mode !== 'cook' && mode !== 'delivery' && mode !== 'dine_out' && mode !== 'leftover') return '请选择用餐方式。';
   if (mode === 'cook' && args.step && args.step !== 'prep') return '还没开灶，请从 prep 备菜开始。';
-  const cooking = mode === 'cook' && (ctx.diningCookPace === 'guided' || (ctx.fromPanel && args.step === 'prep'));
+  const cooking = mode === 'cook' && (ctx.diningCookPace === 'guided' || args.step === 'prep');
   const role = args.cookRole === 'owner_chef' || args.cookRole === 'companion_chef' || args.cookRole === 'together'
     ? args.cookRole : args.together === true ? 'together' : 'companion_chef';
   const placeName = clean(args.placeName) || (mode === 'dine_out' && clean(ctx.outingPlace)) || undefined;

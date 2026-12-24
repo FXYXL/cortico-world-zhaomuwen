@@ -94,8 +94,9 @@ export function readActiveDiningSession(dir: string) {
 }
 
 export function readDiningNow(dir: string) {
-  if (availableLeftovers(readPantry(dir), Date.now(), false).length) return 'leftover';
-  return readActiveDiningSession(dir)?.stage;
+  const stage = readActiveDiningSession(dir)?.stage;
+  if (stage) return stage;
+  return availableLeftovers(readPantry(dir), Date.now(), false).length ? 'leftover' : undefined;
 }
 
 export function readDiningState(dir: string): DiningState {
@@ -219,7 +220,17 @@ export function normalizeCustomDishes(data: Row, index: IngredientIndex = ingred
 }
 
 export const writeDiningState = (dir: string, s: DiningState) => writeJsonAtomic(file(dir, 'state'), s);
-export const writePantry = (dir: string, p: Pantry) => writeJsonAtomic(file(dir, 'pantry'), p);
+const MAX_EATEN_LEFTOVERS = 12;
+
+export function writePantry(dir: string, p: Pantry) {
+  // 自动清理过多的已吃完历史留饭，保留所有未领留饭与最近 12 条已吃记录，防文件无限膨胀且不依赖系统时钟。
+  const active = p.leftovers.filter(item => item.eatenAt === undefined);
+  const eaten = p.leftovers
+    .filter(item => item.eatenAt !== undefined)
+    .sort((a, b) => (b.eatenAt ?? 0) - (a.eatenAt ?? 0))
+    .slice(0, MAX_EATEN_LEFTOVERS);
+  writeJsonAtomic(file(dir, 'pantry'), { ...p, leftovers: [...active, ...eaten] });
+}
 export const writeDiningProfile = (dir: string, p: DiningProfile) => writeJsonAtomic(file(dir, 'profile'), p);
 export const writeCustomDishes = (dir: string, d: CustomDishes) => writeJsonAtomic(file(dir, 'custom-dishes'), d);
 
@@ -227,11 +238,17 @@ export function buildDiningEnvLine(dir: string, now = Date.now()) {
   const s = readActiveDiningSession(dir);
   const pantry = readPantry(dir);
   const urgent = [...new Set(pantry.items.filter(i => evaluateFreshness(i, now) === 'urgent').map(i => i.name.slice(0, 10)))];
-  const count = availableLeftovers(pantry, now).length;
+  const forCompanion = availableLeftovers(pantry, now, true).length;
+  const forOwner = availableLeftovers(pantry, now, false).length;
+  const tableLabel = s
+    ? (s.stage === 'cooking' ? '灶上' : s.companion ? '共餐' : '独食') + '·'
+      + (s.dishes.length > 1 ? s.dishes[0].name.slice(0, 14) + '等' + s.dishes.length + '道' : s.dishes[0].name.slice(0, 16))
+    : '';
   const parts = [
-    s ? (s.stage === 'cooking' ? '灶上' : s.companion ? '共餐' : '独食') + '·' + s.dishes[0].name.slice(0, 16) : '',
+    tableLabel,
     urgent.length ? '冰箱临期：' + urgent.slice(0, 3).join('、') : '',
-    count ? '留饭' + count + '份' : '',
+    forCompanion ? '主人留饭' + forCompanion + '份' : '',
+    forOwner ? '你留给主人' + forOwner + '份' : '',
   ];
   return parts.some(Boolean) ? '小灶：' + parts.filter(Boolean).join('，') : '';
 }
