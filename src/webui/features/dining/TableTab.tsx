@@ -449,7 +449,14 @@ function Composer({ session, busy, run }: Live) {
   async function send() {
     const feed = session.stage === 'dining' && feedActions.includes(action);
     const chosen = session.dishes.find(d => d.id === dish) ?? session.dishes[0];
-    const interactAction = action === '自己吃一口' && chosen ? '夹了一口' + chosen.name + '自己吃' : action;
+    const selfAction = chosen
+      ? (/酒|茶|奶|咖|拿铁|美式|果汁|气泡水|汽水|可乐|豆浆|椰汁|奶昔|特调|饮$/.test(chosen.name)
+        ? '喝了一口' + chosen.name
+        : /汤|粥|羹|糖水|甜汤|酒酿|圆子|汤圆/.test(chosen.name)
+          ? '舀了一口' + chosen.name + '自己尝'
+          : '尝了一口' + chosen.name)
+      : action;
+    const interactAction = action === '自己吃一口' ? selfAction : action;
     const ok = feed
       ? await run('dining_feed', { sessionId, dish, action, text: text.trim() }, '分享了一口。')
       : await run('dining_interact', { sessionId, action: interactAction, text: text.trim() }, '已送到餐桌。');

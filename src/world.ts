@@ -1317,11 +1317,29 @@ export class CompanionWorld implements World {
     if (method === 'studio_ref_update') {
       const payload = (args[0] && typeof args[0] === 'object' ? args[0] : {}) as Record<string, unknown>;
       const id = String(payload.id ?? '');
+      const galleryId = typeof payload.galleryId === 'string' ? payload.galleryId.trim() : '';
+      const dataUrl = typeof payload.dataUrl === 'string' ? payload.dataUrl.trim() : '';
+      let bytes: Buffer | undefined;
+      let source: 'owner' | 'gallery' | undefined;
+      if (galleryId) {
+        const rec = findGalleryRecord(this.dataDir, galleryId);
+        if (!rec) throw new Error('未找到对应的相册照片');
+        const abs = resolveGalleryImagePath(this.dataDir, rec);
+        if (!abs) throw new Error(`相册图片 ${rec.filename} 已不在磁盘上`);
+        bytes = readFileSync(abs);
+        source = 'gallery';
+      } else if (dataUrl) {
+        const m = dataUrl.match(/^data:image\/[^;]+;base64,(.+)$/i);
+        if (!m?.[1]) throw new Error('图片格式无效，请重新选择图片');
+        bytes = Buffer.from(m[1], 'base64');
+        source = 'owner';
+      }
       const item = updateCustomRef(this.dataDir, id, {
         ...(payload.title !== undefined ? { title: String(payload.title) } : {}),
         ...(payload.purpose !== undefined ? { purpose: payload.purpose } : {}),
         ...(payload.desc !== undefined ? { desc: String(payload.desc) } : {}),
         ...(payload.tags !== undefined ? { tags: payload.tags as string[] | string } : {}),
+        ...(bytes ? { bytes, source } : {}),
       });
       return { item, customRefs: readCustomRefs(this.dataDir) };
     }

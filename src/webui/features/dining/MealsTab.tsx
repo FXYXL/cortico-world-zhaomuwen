@@ -84,13 +84,35 @@ export function MealReaderDialog({ ctx, meal, petName, initialPhotoId, close, co
       {meal.postcard && <div className="cw-outing-quote">{meal.postcard}</div>}
       {meal.summary !== meal.postcard && <div>{meal.summary}</div>}
       {meal.kitchenTwist && <div>厨房小奇遇 · {meal.kitchenTwist}</div>}
-      {meal.dishes.map((dish, i) => <div className="cw-stack-sm cw-outing-rule" key={i}>
-        <div className="cw-chips">
-          <DishStickerThumb src={controls?.data.stickerUrls?.[dish.id]} name={dish.name} size={28} />
-          <strong>{[dish.name, dish.flavors.join('、')].filter(Boolean).join(' · ')}</strong>
-        </div>
-        <span>{dish.bite}</span>
-      </div>)}
+      {meal.dishes.map((dish, i) => {
+        const inCustom = controls?.data.customDishes.custom.some(d => d.name === dish.name || d.id === dish.id);
+        const canSaveFree = Boolean(controls && dish.id.startsWith('free-') && dish.ingredients.length > 0 && !inCustom);
+        return <div className="cw-stack-sm cw-outing-rule" key={i}>
+          <div className="cw-outing-row">
+            <div className="cw-chips">
+              <DishStickerThumb src={controls?.data.stickerUrls?.[dish.id]} name={dish.name} size={28} />
+              <strong>{[dish.name, dish.flavors.join('、')].filter(Boolean).join(' · ')}</strong>
+            </div>
+            {canSaveFree && controls && (
+              <button type="button" className="cw-btn is-sm is-ghost" disabled={controls.busy}
+                onClick={() => void controls.run('dining_dish_save', {
+                  dish: dish.name,
+                  ingredients: dish.ingredients,
+                  flavors: dish.flavors,
+                  temp: dish.temp,
+                  note: dish.bite,
+                  aroma: dish.aroma,
+                  texture: dish.texture,
+                  tags: ['自创乱炖'],
+                }, '已收进我的私房菜：' + dish.name + '。')}>
+                ＋ 收进私房菜
+              </button>
+            )}
+            {dish.id.startsWith('free-') && inCustom && <small className="cw-pill tone-ok">已入私房菜</small>}
+          </div>
+          <span>{dish.bite}</span>
+        </div>;
+      })}
       {meal.interactions.length > 0 && <div className="cw-stack-sm cw-outing-rule">
         <strong>那时的餐桌</strong>
         {meal.interactions.map((entry, i) => <ConversationLine key={i} entry={entry} petName={petName}>

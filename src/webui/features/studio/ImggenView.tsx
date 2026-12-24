@@ -503,6 +503,29 @@ export function ImggenView({ ctx, petDisplayName, initialSubTab }: ModuleRuntime
     };
   }, [tab, pagedGallery, extraRefs, data, ensureGalleryImage, ensureRefImage, ctx.signal]);
 
+  const handleRefImageChanged = useCallback(async (refId: string, nextDataUrl?: string) => {
+    if (!refId) return;
+    if (nextDataUrl) {
+      setRefImages((prev) => ({ ...prev, [refId]: nextDataUrl }));
+      return;
+    }
+    setRefImages((prev) => {
+      if (!prev[refId]) return prev;
+      const next = { ...prev };
+      delete next[refId];
+      return next;
+    });
+    inflightRefImgRef.current.delete(refId);
+    try {
+      const res = await ctx.invoke<{ ok: boolean; dataUrl?: string }>('studio_ref_image', [refId]);
+      if (!ctx.signal.aborted && res?.ok && res.dataUrl) {
+        setRefImages((prev) => ({ ...prev, [refId]: res.dataUrl! }));
+      }
+    } catch {
+      // 忽略单张刷新失败
+    }
+  }, [ctx]);
+
   const activeProfile = useMemo(() => {
     if (!data) return null;
     return data.settings.profiles.find((p) => p.id === (profileId || data.settings.activeProfileId)) ?? data.settings.profiles[0] ?? null;
@@ -2395,6 +2418,7 @@ export function ImggenView({ ctx, petDisplayName, initialSubTab }: ModuleRuntime
           items={data.customRefs ?? []}
           refImages={refImages}
           ensureRefImage={ensureRefImage}
+          onImageChanged={(id, nextUrl) => void handleRefImageChanged(id, nextUrl)}
           onUpdated={(nextItems) => setData((prev) => (prev ? { ...prev, customRefs: nextItems } : prev))}
           onUseInDraw={handleUseCustomRefInDraw}
           showToast={showToast}

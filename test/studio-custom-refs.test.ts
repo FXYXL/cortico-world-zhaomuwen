@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -13,6 +13,7 @@ import {
   deleteCustomRef,
   formatCustomRefList,
   readCustomRefs,
+  resolveCustomRefImagePath,
   updateCustomRef,
 } from '../src/studio/ref-library.ts';
 import { wearOutfit } from '../src/studio/wardrobe.ts';
@@ -328,6 +329,39 @@ test('重绘与多图参考防呆拦截 + companion_draw 收录聊天附件 log:
     const rmRes = await handleImggenTool(dir, { action: 'refs_remove', title: '聊天发来的托腮图' });
     assert.match(String(rmRes), /已从自定义参考图库删除/);
     assert.equal(readCustomRefs(dir).length, 0);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('自定义参考图支持原地替换图片文件并清理旧扩展名文件', () => {
+  const dir = makeTempDir();
+  try {
+    const added = addCustomRef(dir, {
+      title: '坐姿参考',
+      purpose: 'pose',
+      desc: '原说明',
+      tags: ['坐姿'],
+      bytes: TINY_PNG,
+    });
+    assert.equal(added.ext, 'png');
+    const oldPath = resolveCustomRefImagePath(dir, added)!;
+    assert.ok(oldPath.endsWith('.png'));
+
+    // 换一张极简合法 JPEG 图片（SOI + SOF0 + EOI），验证保留 ID 与元信息并清理旧 .png 文件。
+    const tinyJpg = Buffer.from([
+      0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46, 0x00, 0x01, 0x01, 0x00, 0x00, 0x01,
+      0x00, 0x01, 0x00, 0x00, 0xff, 0xc0, 0x00, 0x0b, 0x08, 0x00, 0x10, 0x00, 0x20, 0x01, 0x01, 0x11,
+      0x00, 0xff, 0xd9,
+    ]);
+    const updated = updateCustomRef(dir, added.id, { bytes: tinyJpg, desc: '换图后说明' });
+    assert.equal(updated.id, added.id);
+    assert.equal(updated.title, '坐姿参考');
+    assert.equal(updated.desc, '换图后说明');
+    assert.equal(updated.ext, 'jpg');
+    assert.equal(updated.bytes, tinyJpg.length);
+    assert.equal(existsSync(oldPath), false);
+    assert.ok(resolveCustomRefImagePath(dir, updated)?.endsWith('.jpg'));
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

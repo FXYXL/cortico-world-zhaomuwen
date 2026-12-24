@@ -18,7 +18,7 @@ export function diningBudgetMinutes(session: DiningSession, tz = 'Asia/Shanghai'
   const start = localParts(new Date(session.startedAt), tz).minutes;
   const rawDiff = session.segmentEndMinutes - start;
   // 仅将夜间跨零点且总跨度不超过 6 小时的合理日程段按跨夜计算，其余已越界时段按保底值处理。
-  const crossMidnight = rawDiff < 0 && start >= 18 * 60 && session.segmentEndMinutes <= 6 * 60;
+  const crossMidnight = rawDiff < 0 && start >= 18 * 60 && session.segmentEndMinutes > 0 && session.segmentEndMinutes <= 6 * 60;
   const remain = crossMidnight ? rawDiff + 1440 : rawDiff;
   return Math.max(15, Math.min(cooking ? 60 : 50, remain));
 }

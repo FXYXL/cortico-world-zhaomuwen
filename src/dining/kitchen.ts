@@ -19,8 +19,8 @@ export function diningWeather(snapshot?: Partial<WeatherSnapshot> | null) {
 }
 
 export function toRef(dish: DiningDishRef): DiningDishRef {
-  const { id, name, ingredients, flavors, temp, aroma, texture, bite } = dish;
-  return { id, name, ingredients, flavors, temp, aroma, texture, bite };
+  const { id, name, ingredients, flavors, temp, aroma, texture, bite, customNamed } = dish;
+  return { id, name, ingredients, flavors, temp, aroma, texture, bite, ...(customNamed ? { customNamed: true } : {}) };
 }
 
 export function improvise(ids: string[], dishes: DiningDish[], found: DiningDish[], index?: IngredientIndex,
@@ -29,7 +29,7 @@ export function improvise(ids: string[], dishes: DiningDish[], found: DiningDish
   if (special) return { ...toRef(special), ingredients: ids };
   const rawId = 'free-' + [...ids].sort().join('-') + (customName ? '-' + customName : '');
   const id = rawId.length <= 48 ? rawId : 'free-' + createHash('sha1').update(rawId).digest('hex').slice(0, 12);
-  if (customName) return creativeDish(customName, ids, id, index, together);
+  if (customName) return { ...creativeDish(customName, ids, id, index, together), customNamed: true };
   const standard = dishes.find(d => !d.secret && d.ingredients.length === ids.length && d.ingredients.every(id => ids.includes(id)));
   if (standard) return { ...toRef(standard), ingredients: ids };
   const label = ids.length > 4

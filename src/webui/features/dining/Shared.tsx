@@ -392,11 +392,17 @@ export function ConversationLine({ entry, petName, children }: {
   entry: DiningSession['interactions'][number]; petName: string; children?: ReactNode;
 }) {
   const feed = entry.kind === 'feed';
+  const selfBite = feed && entry.by === entry.target;
   // 快捷投喂没有附言时，记录会用动作名填充正文。
   const text = feed && entry.action && entry.text === entry.action ? entry.note : entry.text || entry.note;
   return <div className={'cw-outing-bubble' + (entry.by === 'owner' ? ' is-owner' : '') + (children ? ' is-photo' : '')}>
     <small>{entry.by === 'owner' ? '我' : petName} · {localMinute(entry.at)}</small>
-    <div>{entry.action && '（' + entry.action + '）'}{feed && !entry.action && '投喂 · '}{entry.kind === 'leftover' && '留饭 · '}{text}</div>
+    <div>
+      {entry.action && '（' + entry.action + '）'}
+      {feed && !entry.action && (selfBite ? '品尝 · ' : '投喂 · ')}
+      {entry.kind === 'leftover' && '留饭 · '}
+      {text}
+    </div>
     {children}
   </div>;
 }

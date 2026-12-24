@@ -505,7 +505,7 @@ export function evaluateOutingPulse(session: OutingSession, options: OutingPulse
   if (session.segmentEndMinutes !== undefined) {
     const start = localParts(new Date(session.startedAt), tz).minutes;
     const rawDiff = session.segmentEndMinutes - start;
-    const crossMidnight = rawDiff < 0 && start >= 18 * 60 && session.segmentEndMinutes <= 6 * 60;
+    const crossMidnight = rawDiff < 0 && start >= 18 * 60 && session.segmentEndMinutes > 0 && session.segmentEndMinutes <= 6 * 60;
     const duration = Math.max(15, crossMidnight ? rawDiff + 1440 : rawDiff);
     const elapsed = (now - Math.floor(session.startedAt / minute) * minute) / minute;
     const returnLead = Math.min(8, Math.max(5, Math.round(duration * 0.12)));

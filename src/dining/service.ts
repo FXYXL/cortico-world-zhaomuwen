@@ -5,7 +5,7 @@ import type { StudioGalleryRecord } from '../studio/imggen-types.ts';
 import { localParts } from '../time.ts';
 import type { WeatherSnapshot } from '../weather.ts';
 import {
-  catalog, clean, cleanDish, creativeDish, ingredientIds, list, locked, lookup, menu, saveDish, searchIngredients,
+  autoSaveNamedFreeDishes, catalog, clean, cleanDish, creativeDish, ingredientIds, list, locked, lookup, menu, saveDish, searchIngredients,
   shopIngredients, unavailable, words, type Args,
 } from './catalog.ts';
 import { enrichDish, flavorText } from './enrichment.ts';
@@ -193,7 +193,7 @@ export async function handleCompanionDiningTool(ctx: DiningToolContext, args: Ar
     if (s.stage === 'cooking') return [progress(s, details), surprise,
       !s.companion && '慢慢做，过会儿再继续下一步，等装盘了再慢慢吃，不必一口气做完吃完收桌。'].filter(Boolean).join('\n');
     const guide = s.companion
-      ? '正一起吃着呢，可以先聊聊这一口，用 feed 夹菜投喂，或继续加菜。吃完记得用 finish 记感言、写明信片并打分（rating 1–5），特别喜欢或踩雷的味道可以用 profile 记下来。'
+      ? '正一起吃着呢，可以先聊聊这一口，用 feed 自己品尝（target="companion"）或夹菜投喂（target="owner"），或继续加菜。吃完记得用 finish 记感言、写明信片并打分（rating 1–5），特别喜欢或踩雷的味道可以用 profile 记下来。'
       : '慢慢吃，不必一口气瞬间吃完收桌，过会儿再尝下一口、拍张照'
         + (s.mode === 'leftover' ? '' : '，或用 feed(forOwner=true) 留一份给主人放进冰箱暖心格')
         + '。吃得差不多了再用 finish 写食记、明信片并打分（rating 1–5），喜欢或忌口也可以用 profile 记下来。';
@@ -280,11 +280,14 @@ export async function handleCompanionDiningTool(ctx: DiningToolContext, args: Ar
     delete meal.deferredSegment;
     state.meals.unshift(meal);
     state.session = null;
+    const autoSaved = autoSaveNamedFreeDishes(dir, state, dishes, meal.dishes, index);
     writeDiningProfile(dir, profile);
     writeDiningState(dir, state);
     ctx.hooks?.onChange?.();
     await ctx.hooks?.onFinish?.(meal, deferred);
-    return '已收桌归档：' + meal.summary + (meal.fulfilledWishes.length ? ' 馋虫想吃清单已赴约 ' + meal.fulfilledWishes.length + ' 道！' : '');
+    return '已收桌归档：' + meal.summary
+      + (autoSaved.length ? ' 已自动收入私房菜：' + autoSaved.join('、') + '。' : '')
+      + (meal.fulfilledWishes.length ? ' 馋虫想吃清单已赴约 ' + meal.fulfilledWishes.length + ' 道！' : '');
   }
   const conditions = {
     date, hour, minute, weather: sky.weather, cold: sky.cold,
@@ -342,7 +345,7 @@ export async function handleCompanionDiningTool(ctx: DiningToolContext, args: Ar
     if (feed) return [
       '主人对你做了「' + feed.action + '」（' + serving.name + '）' + (feed.speech ? '，并说：「' + feed.speech + '」' : ''),
       '这一口落进嘴里：' + moment + '。' + detail.aftertaste, surprise,
-      '快接住这一口聊聊吧，也可以用 feed 反喂回去或继续互动～',
+      '快接住这一口聊聊吧，也可以用 feed 自己再尝尝（target="companion"）或反喂回去（target="owner"）～',
     ].filter(Boolean).join('\n');
     const lead = bites ? '第' + (bites + 1) + '口' : '';
     return [lead + serving.name + '，' + moment.slice(0, 88) + '。' + detail.aftertaste, surprise, guide].filter(Boolean).join('\n');
@@ -467,7 +470,12 @@ export async function handleCompanionDiningTool(ctx: DiningToolContext, args: Ar
     ? args.cookRole : args.together === true ? 'together' : 'companion_chef';
   const placeName = clean(args.placeName) || (mode === 'dine_out' && clean(ctx.outingPlace)) || undefined;
   const companion = clean(args.companion) || (args.together === true || role === 'together' ? '伴侣' : '');
-  const customName = dish && keys.length === 1 && args.ingredients !== undefined && !lookup(dishes, dish) ? dish : undefined;
+  const existingDish = dish ? lookup(dishes, dish) : undefined;
+  const givenIds = args.ingredients !== undefined ? ingredientIds(args.ingredients, index) : null;
+  const sameAsExisting = Boolean(existingDish && givenIds
+    && existingDish.ingredients.length === givenIds.length
+    && [...existingDish.ingredients].sort().join(',') === [...givenIds].sort().join(','));
+  const customName = dish && keys.length === 1 && args.ingredients !== undefined && !sameAsExisting ? dish : undefined;
   const context = { ...conditions, mode, placeName, together: role === 'together' } as const;
   const servings: DiningDishRef[] = [];
   const found: DiningDish[] = [];

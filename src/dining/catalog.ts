@@ -69,11 +69,21 @@ function similarIngredients(word: string, index: IngredientIndex) {
     .filter(i => i.score > 0).sort((a, b) => b.score - a.score).slice(0, 3).map(i => i.name);
 }
 
+/** 解析「牛肉×3 / 鸡蛋*2 / 苹果 x 4」等快捷份数写法，单条最多展开 20 份。 */
+function parseShopItem(raw: string, index: Map<string, Ingredient>) {
+  if (findIngredient(raw, index)) return { word: raw, qty: 1 };
+  const match = /^(.+?)\s*[×xX*]\s*(\d+)$/.exec(raw);
+  if (!match) return { word: raw, qty: 1 };
+  const word = match[1].trim();
+  const qty = Math.max(1, Math.min(20, Number(match[2]) || 1));
+  return word ? { word, qty } : { word: raw, qty: 1 };
+}
+
 export function shopIngredients(dir: string, state: DiningState, args: Args, index: Map<string, Ingredient>) {
-  const requested = list(args.ingredients);
+  const parsed = list(args.ingredients).map(raw => parseShopItem(raw, index));
   const ids = new Map<string, string>();
   const unknown: string[] = [];
-  for (const word of new Set(requested)) {
+  for (const word of new Set(parsed.map(p => p.word))) {
     const item = findIngredient(word, index);
     if (item) ids.set(word, item.id);
     else if (locked(state, word)) return null;
@@ -101,7 +111,13 @@ export function shopIngredients(dir: string, state: DiningState, args: Args, ind
     note = lines.join('\n');
   }
   // 同名食材只建档一次，按原清单顺序和份数采购。
-  return { ids: requested.flatMap(word => ids.get(word) ?? []), note };
+  return {
+    ids: parsed.flatMap(({ word, qty }) => {
+      const id = ids.get(word);
+      return id ? Array.from({ length: qty }, () => id) : [];
+    }),
+    note,
+  };
 }
 
 export function catalog(dir: string, state: DiningState, index = ingredientIndex(dir), data = readCustomDishes(dir, index, state.unlockedSecrets)) {
@@ -273,4 +289,51 @@ export function saveDish(dir: string, state: DiningState, dishes: DiningDish[], 
   }
   onSave?.();
   return (isPublicOverride ? '已更新公开食谱：' : '已收进私房菜谱：') + base.name + (args.starred === true ? '，并已标星收藏为最爱。' : '。');
+}
+
+/** 收桌时自动把起了自定义菜名的自由乱炖收入「我的私房菜」（跳过未起名拼盘、彩蛋及已有同名菜）。 */
+export function autoSaveNamedFreeDishes(
+  dir: string,
+  state: DiningState,
+  dishes: DiningDish[],
+  mealDishes: DiningDishRef[],
+  index: IngredientIndex = ingredientIndex(dir),
+): string[] {
+  const candidates = mealDishes.filter(d =>
+    d.id.startsWith('free-')
+    && d.customNamed === true
+    && d.ingredients.length > 0
+    && d.ingredients.every(id => index.has(id))
+    && !SECRET_DISHES.some(s => matches(s, d.name))
+    && !locked(state, d.name)
+    && !lookup(dishes, d.name));
+  if (!candidates.length) return [];
+  const data = readCustomDishes(dir, index, state.unlockedSecrets);
+  const existingNames = new Set(data.custom.map(d => d.name.toLowerCase()));
+  const savedNames: string[] = [];
+  for (const item of candidates) {
+    const key = item.name.toLowerCase();
+    if (existingNames.has(key)) continue;
+    existingNames.add(key);
+    const dish: DiningDish = enrichDish({
+      id: 'custom-' + randomUUID(),
+      name: item.name,
+      category: 'home',
+      cuisine: '私房菜',
+      mealSlots: ['breakfast', 'lunch', 'tea', 'dinner', 'supper'],
+      weather: ['mild'],
+      aliases: [],
+      ingredients: item.ingredients,
+      flavors: item.flavors,
+      temp: item.temp,
+      aroma: item.aroma,
+      texture: item.texture,
+      bite: item.bite,
+      tags: ['自创乱炖'],
+    }, index);
+    data.custom.push(dish);
+    savedNames.push(item.name);
+  }
+  if (savedNames.length) writeCustomDishes(dir, data);
+  return savedNames;
 }

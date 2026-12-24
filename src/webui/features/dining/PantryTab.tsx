@@ -285,6 +285,7 @@ function LeftoverShelf({ data, run, busy }: Pick<DiningProps, 'data' | 'run' | '
 export function PantryTab(props: DiningProps) {
   const { ctx, data, run, busy, navigate, petName = '伴侣', cookUrgentIngredients } = props;
   const [cart, setCart] = useState<string[]>([]);
+  const [cartQty, setCartQty] = useState<Record<string, number>>({});
   const [dish, setDish] = useState('');
   const [shopNote, setShopNote] = useState('');
   const [pickedMarket, setPickedMarket] = useState<string>();
@@ -317,10 +318,31 @@ export function PantryTab(props: DiningProps) {
     }
   }
 
+  function updateCart(nextIds: string[]) {
+    setCart(nextIds);
+    setCartQty(prev => {
+      const next: Record<string, number> = {};
+      for (const id of nextIds) next[id] = prev[id] ?? 1;
+      return next;
+    });
+  }
+
+  function stepCartQty(id: string, delta: number) {
+    const nextQty = (cartQty[id] ?? 1) + delta;
+    if (nextQty <= 0) {
+      updateCart(cart.filter(item => item !== id));
+      return;
+    }
+    setCartQty(prev => ({ ...prev, [id]: Math.min(20, nextQty) }));
+  }
+
+  const totalCartUnits = cart.reduce((sum, id) => sum + (cartQty[id] ?? 1), 0);
+
   async function submitCart(tripMode?: 'together' | 'companion') {
     if (!cart.length) return;
+    const expanded = cart.flatMap(id => Array.from({ length: cartQty[id] ?? 1 }, () => id));
     const ok = await run('dining_shop', {
-      ingredients: cart,
+      ingredients: expanded,
       marketName: activeMarketName,
       note: shopNote.trim() || undefined,
       ...(tripMode ? { notify: true, tripMode } : {}),
@@ -331,6 +353,7 @@ export function PantryTab(props: DiningProps) {
         : '买好放进冰箱啦。');
     if (ok) {
       setCart([]);
+      setCartQty({});
       setShopNote('');
     }
   }
@@ -416,12 +439,37 @@ export function PantryTab(props: DiningProps) {
         </div>
         <NearbyMarketsSection {...props} selectedMarket={pickedMarket} onPickMarket={setPickedMarket} />
         <strong className="cw-outing-rule">慢慢挑一篮（共 {ingredients.length} 种食材）</strong>
-        <IngredientPicker ingredients={ingredients} selected={cart} change={setCart} />
+        <IngredientPicker ingredients={ingredients} selected={cart} change={updateCart} />
+        {cart.length > 0 && (
+          <div className="cw-outing-basket cw-stack-sm">
+            <div className="cw-outing-row">
+              <small>已挑菜篮（{cart.length} 种 · 共 {totalCartUnits} 份）</small>
+              <button type="button" className="cw-btn is-sm is-ghost" disabled={busy}
+                onClick={() => { setCart([]); setCartQty({}); }}>清空菜篮</button>
+            </div>
+            <div className="cw-chips">
+              {cart.map(id => {
+                const name = ingredients.find(i => i.id === id)?.name ?? id;
+                const qty = cartQty[id] ?? 1;
+                return (
+                  <span key={id} className="cw-dining-stock">
+                    <span>{name}</span>
+                    <button type="button" className="cw-btn is-sm is-ghost" disabled={busy}
+                      aria-label={`减少${name}份数`} onClick={() => stepCartQty(id, -1)}>−</button>
+                    <small>×{qty}</small>
+                    <button type="button" className="cw-btn is-sm is-ghost" disabled={busy || qty >= 20}
+                      aria-label={`增加${name}份数`} onClick={() => stepCartQty(id, 1)}>＋</button>
+                  </span>
+                );
+              })}
+            </div>
+          </div>
+        )}
         <input className="cw-input" aria-label="买菜附言" placeholder={'附言（选填），如去「' + activeMarketName + '」顺手挑点新鲜水果…'}
           maxLength={200} value={shopNote} onChange={e => setShopNote(e.target.value)} />
         <div className="cw-chips">
           <button className="cw-btn is-primary" disabled={busy || !cart.length} onClick={() => submitCart()}>
-            买好放进冰箱（{cart.length}）
+            买好放进冰箱（共 {totalCartUnits} 份）
           </button>
           <button className="cw-btn" disabled={busy || !cart.length} onClick={() => submitCart('together')}>
             <ShoppingBag size={14} />叫{petName}一起去买菜

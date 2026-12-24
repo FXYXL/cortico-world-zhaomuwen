@@ -104,7 +104,9 @@ export interface Pantry {
   marketCache?: { date: string; signature: string; name: string; ingredientIds: string[] };
 }
 
-export type DiningDishRef = Pick<DiningDish, 'id' | 'name' | 'flavors' | 'ingredients' | 'aroma' | 'texture' | 'bite' | 'temp'>;
+export type DiningDishRef = Pick<DiningDish, 'id' | 'name' | 'flavors' | 'ingredients' | 'aroma' | 'texture' | 'bite' | 'temp'> & {
+  customNamed?: boolean;
+};
 export const DINING_MODES = { cook: '下厨', delivery: '外卖', dine_out: '探店', leftover: '留饭' };
 export const DINING_SLOTS: Record<string, string> = {
   breakfast: '早餐', lunch: '午餐', tea: '下午茶', dinner: '晚餐', supper: '夜宵',

@@ -443,17 +443,31 @@ export class MemoryStore {
   private byHash = new Map<string, string>();
   /** 正式文件损坏且没有可回退备份时的说明；非空期间拒绝写入。 */
   private loadError: string | null = null;
+  private lockError = false;
+  private readonly useLock: boolean;
   private lockHeld = false;
 
   constructor(dir: string, log?: (message: string) => void, opts: { lock?: boolean } = {}) {
     this.dir = dir;
     this.log = log ?? (() => {});
-    if (opts.lock) this.acquireLock();
+    this.useLock = opts.lock === true;
+    if (this.useLock) this.acquireLock();
     this.load();
   }
 
+  /** 若宿主同级 instance.lock 已确认当前进程是唯一活实例，则旧 .lock 必为上次异常退出的僵尸锁（可免疫 Windows PID 复用）。 */
+  private isCurrentHostInstanceOwner(): boolean {
+    try {
+      const hostLock = join(this.dir, '..', '..', 'instance.lock');
+      const raw = JSON.parse(readFileSync(hostLock, 'utf8')) as { pid?: unknown };
+      return Number(raw?.pid) === process.pid;
+    } catch {
+      return false;
+    }
+  }
+
   /** 单实例写锁：World 持有；CLI 在 Coopanion 运行时会被拒绝，避免整文件 last-write-wins。 */
-  private acquireLock(): void {
+  private acquireLock(): boolean {
     const file = this.file('.lock');
     try {
       mkdirSync(this.dir, { recursive: true });
@@ -461,29 +475,44 @@ export class MemoryStore {
         try { return readFileSync(file, 'utf8').trim(); } catch { return ''; }
       })();
       if (existing && existing !== String(process.pid)) {
-        let alive = true;
-        try {
-          process.kill(Number(existing), 0);
-        } catch (error) {
-          // ESRCH = 进程已不存在；EPERM 说明进程还活着（只是没权限发信号），不能抢锁。
-          alive = (error as NodeJS.ErrnoException)?.code === 'EPERM';
+        let alive = false;
+        if (!this.isCurrentHostInstanceOwner()) {
+          alive = true;
+          try {
+            process.kill(Number(existing), 0);
+          } catch (error) {
+            // ESRCH = 进程已不存在；EPERM 说明进程还活着（只是没权限发信号），不能抢锁。
+            alive = (error as NodeJS.ErrnoException)?.code === 'EPERM';
+          }
         }
         if (alive) {
+          this.lockError = true;
           this.loadError = `记忆库正被另一个进程使用（pid ${existing}），本次只读。请先退出 Coopanion 再跑维护脚本。`;
-          return;
+          return false;
         }
         rmSync(file, { force: true });
       }
       if (existing === String(process.pid)) {
         // 同进程里已有实例持锁：复用它，但本实例不负责删除。
         this.lockHeld = false;
-        return;
+        if (this.lockError) {
+          this.lockError = false;
+          this.loadError = null;
+        }
+        return true;
       }
       const fd = openSync(file, 'wx');
       try { writeSync(fd, String(process.pid)); } finally { closeSync(fd); }
       this.lockHeld = true;
+      if (this.lockError) {
+        this.lockError = false;
+        this.loadError = null;
+      }
+      return true;
     } catch (error) {
+      this.lockError = true;
       this.loadError = `记忆库加锁失败：${error instanceof Error ? error.message : String(error)}`;
+      return false;
     }
   }
 
@@ -642,6 +671,12 @@ export class MemoryStore {
   }
 
   private assertWritable(): void {
+    // 仅对可恢复的锁冲突尝试热自愈：抢锁成功后重载最新盘面再继续写入，避免损坏文件被误跳过。
+    if (this.loadError && this.lockError && this.useLock) {
+      if (this.acquireLock()) {
+        this.load();
+      }
+    }
     if (this.loadError) throw new Error(this.loadError);
   }
 

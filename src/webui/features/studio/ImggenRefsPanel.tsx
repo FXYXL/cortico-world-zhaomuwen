@@ -7,8 +7,10 @@ import {
   BookmarkPlus,
   Check,
   Edit3,
+  Eye,
   Image as ImageIcon,
   Plus,
+  RotateCcw,
   Search,
   Trash2,
   Upload,
@@ -16,8 +18,10 @@ import {
   X,
 } from 'lucide-react';
 import type { StudioGalleryRecord, StudioRefItem, StudioRefPurpose } from '../../api/types';
-import { toErrorMessage } from '../../api/client';
+import { formatBytes, toErrorMessage } from '../../api/client';
+import { GalleryPickerModal } from '../../components/GalleryPickerModal';
 import type { ModuleRuntimeProps } from '../../shell/types';
+import { confirmAction, useEscapeClose } from '../../utils/hooks';
 
 type PanelCtx = ModuleRuntimeProps['ctx'];
 
@@ -50,6 +54,7 @@ interface ImggenRefsTabProps {
   items: StudioRefItem[];
   refImages: Record<string, string>;
   ensureRefImage: (id: string) => Promise<void>;
+  onImageChanged?: (id: string, nextDataUrl?: string) => void;
   onUpdated: (nextItems: StudioRefItem[]) => void;
   onUseInDraw: (item: StudioRefItem) => void;
   showToast: (msg: string) => void;
@@ -60,6 +65,7 @@ export function ImggenRefsTab({
   items,
   refImages,
   ensureRefImage,
+  onImageChanged,
   onUpdated,
   onUseInDraw,
   showToast,
@@ -67,6 +73,9 @@ export function ImggenRefsTab({
   const [purposeFilter, setPurposeFilter] = useState<'all' | StudioRefPurpose>('all');
   const [search, setSearch] = useState<string>('');
   const [error, setError] = useState<string>('');
+
+  // 大图灯箱预览状态
+  const [previewItem, setPreviewItem] = useState<StudioRefItem | null>(null);
 
   // 上传新增弹窗状态
   const [addOpen, setAddOpen] = useState<boolean>(false);
@@ -78,12 +87,21 @@ export function ImggenRefsTab({
   const [submitting, setSubmitting] = useState<boolean>(false);
   const fileRef = useRef<HTMLInputElement | null>(null);
 
-  // 编辑弹窗状态
+  // 编辑弹窗状态（支持同步更换本地图片或从相册替换）
   const [editItem, setEditItem] = useState<StudioRefItem | null>(null);
   const [editTitle, setEditTitle] = useState<string>('');
   const [editPurpose, setEditPurpose] = useState<StudioRefPurpose>('general');
   const [editTags, setEditTags] = useState<string>('');
   const [editDesc, setEditDesc] = useState<string>('');
+  const [editNewDataUrl, setEditNewDataUrl] = useState<string>('');
+  const [editNewGalleryId, setEditNewGalleryId] = useState<string>('');
+  const [editNewGalleryThumb, setEditNewGalleryThumb] = useState<string>('');
+  const [editGalleryPickerOpen, setEditGalleryPickerOpen] = useState<boolean>(false);
+  const editFileRef = useRef<HTMLInputElement | null>(null);
+
+  useEscapeClose(Boolean(previewItem), () => setPreviewItem(null));
+  useEscapeClose(addOpen && !submitting, () => setAddOpen(false));
+  useEscapeClose(Boolean(editItem) && !submitting && !editGalleryPickerOpen, () => setEditItem(null));
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -166,7 +184,28 @@ export function ImggenRefsTab({
     setEditPurpose(it.purpose);
     setEditTags(it.tags.join('、'));
     setEditDesc(it.desc);
+    setEditNewDataUrl('');
+    setEditNewGalleryId('');
+    setEditNewGalleryThumb('');
+    setEditGalleryPickerOpen(false);
     setError('');
+  };
+
+  const handlePickEditUpload = (file: File | null) => {
+    if (!file) return;
+    if (file.size > 10 * 1024 * 1024) {
+      setError('参考图文件不能超过 10MB');
+      return;
+    }
+    const reader = new FileReader();
+    reader.onload = () => {
+      if (typeof reader.result !== 'string') return;
+      setEditNewDataUrl(reader.result);
+      setEditNewGalleryId('');
+      setEditNewGalleryThumb('');
+      setError('');
+    };
+    reader.readAsDataURL(file);
   };
 
   const handleConfirmEdit = async () => {
@@ -178,16 +217,25 @@ export function ImggenRefsTab({
     setSubmitting(true);
     setError('');
     try {
+      const replacedImage = Boolean(editNewDataUrl || editNewGalleryId);
       const res = await ctx.invoke<{ item: StudioRefItem; customRefs: StudioRefItem[] }>('studio_ref_update', [{
         id: editItem.id,
         title: editTitle.trim(),
         purpose: editPurpose,
         tags: editTags.trim(),
         desc: editDesc.trim(),
+        ...(editNewDataUrl ? { dataUrl: editNewDataUrl } : {}),
+        ...(editNewGalleryId ? { galleryId: editNewGalleryId } : {}),
       }]);
       onUpdated(res.customRefs);
+      if (replacedImage) {
+        onImageChanged?.(editItem.id, editNewDataUrl || undefined);
+      }
+      if (previewItem?.id === res.item.id) {
+        setPreviewItem(res.item);
+      }
       setEditItem(null);
-      showToast(`已更新参考图「${res.item.title}」`);
+      showToast(replacedImage ? `已更新参考图「${res.item.title}」及图片文件` : `已更新参考图「${res.item.title}」`);
     } catch (err) {
       setError(toErrorMessage(err));
     } finally {
@@ -196,11 +244,12 @@ export function ImggenRefsTab({
   };
 
   const handleDelete = async (it: StudioRefItem) => {
-    if (!window.confirm(`确定删除自定义参考图「${it.title}」吗？`)) return;
+    if (!await confirmAction(ctx, '删除参考图', `确定删除自定义参考图「${it.title}」吗？删除后无法恢复。`)) return;
     setError('');
     try {
       const res = await ctx.invoke<{ removed: boolean; customRefs: StudioRefItem[] }>('studio_ref_delete', [it.id]);
       onUpdated(res.customRefs);
+      if (previewItem?.id === it.id) setPreviewItem(null);
       showToast(`已删除参考图「${it.title}」`);
     } catch (err) {
       setError(toErrorMessage(err));
@@ -308,6 +357,20 @@ export function ImggenRefsTab({
                 style={{ padding: 10, gap: 8, display: 'flex', flexDirection: 'column' }}
               >
                 <div
+                  role="button"
+                  tabIndex={0}
+                  title="点击放大查看原图"
+                  onClick={() => {
+                    void ensureRefImage(it.id);
+                    setPreviewItem(it);
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' || e.key === ' ') {
+                      e.preventDefault();
+                      void ensureRefImage(it.id);
+                      setPreviewItem(it);
+                    }
+                  }}
                   style={{
                     position: 'relative',
                     aspectRatio: '4 / 3',
@@ -317,6 +380,7 @@ export function ImggenRefsTab({
                     display: 'flex',
                     alignItems: 'center',
                     justifyContent: 'center',
+                    cursor: 'zoom-in',
                   }}
                 >
                   {thumb ? (
@@ -336,9 +400,15 @@ export function ImggenRefsTab({
                   </span>
                   <span
                     className="cw-tag"
-                    style={{ position: 'absolute', top: 6, right: 6, fontSize: 10.5, background: 'rgba(255,255,255,0.88)' }}
+                    style={{ position: 'absolute', top: 6, right: 6, fontSize: 10.5, background: 'var(--cw-surface)', opacity: 0.92 }}
                   >
                     {SOURCE_LABELS[it.source]}
+                  </span>
+                  <span
+                    className="cw-tag"
+                    style={{ position: 'absolute', bottom: 6, right: 6, fontSize: 10.5, display: 'inline-flex', alignItems: 'center', gap: 3, background: 'rgba(15, 23, 42, 0.62)', color: '#fff', border: 'none' }}
+                  >
+                    <Eye size={11} /> 放大
                   </span>
                 </div>
 
@@ -512,6 +582,96 @@ export function ImggenRefsTab({
       )}
 
       {/* 编辑参考图弹窗 */}
+      {/* 原图放大灯箱 */}
+      {previewItem && (
+        <div
+          className="cw-studio-lightbox"
+          style={{ zIndex: 1190 }}
+          onClick={() => setPreviewItem(null)}
+        >
+          <div
+            className="cw-card cw-stack-sm"
+            style={{
+              width: 'min(94vw, 860px)',
+              maxHeight: '90vh',
+              padding: 16,
+              gap: 12,
+              background: 'var(--cw-surface)',
+              overflowY: 'auto',
+            }}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', minWidth: 0 }}>
+                <b style={{ fontSize: 15 }}>{previewItem.title}</b>
+                <span className="cw-pill tone-accent">{REF_PURPOSE_LABEL[previewItem.purpose]}</span>
+                <span className="cw-tag">{SOURCE_LABELS[previewItem.source]}</span>
+                {(previewItem.width && previewItem.height) ? (
+                  <span className="cw-time">{previewItem.width}×{previewItem.height}</span>
+                ) : null}
+                {previewItem.bytes > 0 && <span className="cw-time">{formatBytes(previewItem.bytes)}</span>}
+              </div>
+              <button type="button" className="cw-link-btn" onClick={() => setPreviewItem(null)} aria-label="关闭大图">
+                <X size={16} />
+              </button>
+            </div>
+            <div
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                background: 'var(--cw-surface-muted)',
+                borderRadius: 'var(--cw-radius-md)',
+                padding: 8,
+                minHeight: 240,
+              }}
+            >
+              {refImages[previewItem.id] ? (
+                <img
+                  src={refImages[previewItem.id]}
+                  alt={previewItem.title}
+                  style={{ maxWidth: '100%', maxHeight: '62vh', objectFit: 'contain', borderRadius: 8 }}
+                />
+              ) : (
+                <div className="cw-time">正在加载参考原图…</div>
+              )}
+            </div>
+            {previewItem.desc && <div style={{ fontSize: 13, color: 'var(--cw-ink-2)', whiteSpace: 'pre-wrap' }}>{previewItem.desc}</div>}
+            {previewItem.tags.length > 0 && (
+              <div className="cw-chips">
+                {previewItem.tags.map((t) => <span key={t} className="cw-tag">{t}</span>)}
+              </div>
+            )}
+            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8, flexWrap: 'wrap' }}>
+              <button
+                type="button"
+                className="cw-btn is-sm is-primary"
+                onClick={() => {
+                  onUseInDraw(previewItem);
+                  setPreviewItem(null);
+                }}
+              >
+                <Wand2 size={13} /> 带去试画
+              </button>
+              <button
+                type="button"
+                className="cw-btn is-sm"
+                onClick={() => {
+                  const target = previewItem;
+                  setPreviewItem(null);
+                  openEdit(target);
+                }}
+              >
+                <Edit3 size={13} /> 编辑 / 换图
+              </button>
+              <button type="button" className="cw-btn is-sm is-ghost" onClick={() => setPreviewItem(null)}>
+                关闭
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
       {editItem && (
         <div
           style={{
@@ -524,13 +684,89 @@ export function ImggenRefsTab({
             zIndex: 1200,
             padding: 16,
           }}
+          onClick={() => { if (!submitting) setEditItem(null); }}
         >
-          <div className="cw-card cw-stack-sm" style={{ width: '100%', maxWidth: 440, padding: 16, gap: 10 }}>
+          <input
+            ref={editFileRef}
+            type="file"
+            accept="image/png,image/jpeg,image/webp,image/gif"
+            style={{ display: 'none' }}
+            onChange={(e) => {
+              handlePickEditUpload(e.target.files?.[0] ?? null);
+              e.target.value = '';
+            }}
+          />
+          <div
+            className="cw-card cw-stack-sm"
+            style={{ width: '100%', maxWidth: 480, maxHeight: '90vh', overflowY: 'auto', padding: 16, gap: 10 }}
+            onClick={(e) => e.stopPropagation()}
+          >
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
               <b style={{ fontSize: 14 }}>编辑参考图</b>
               <button type="button" className="cw-link-btn" onClick={() => setEditItem(null)}>
                 <X size={16} />
               </button>
+            </div>
+            <div className="cw-stack-sm" style={{ gap: 6 }}>
+              <div
+                style={{
+                  position: 'relative',
+                  height: 150,
+                  borderRadius: 'var(--cw-radius-sm)',
+                  overflow: 'hidden',
+                  background: 'var(--cw-surface-muted)',
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                }}
+              >
+                {(editNewDataUrl || editNewGalleryThumb || refImages[editItem.id]) ? (
+                  <img
+                    src={editNewDataUrl || editNewGalleryThumb || refImages[editItem.id]}
+                    alt={editTitle || editItem.title}
+                    style={{ maxWidth: '100%', maxHeight: '100%', objectFit: 'contain' }}
+                  />
+                ) : (
+                  <ImageIcon size={24} style={{ color: 'var(--cw-ink-3)' }} />
+                )}
+                {(editNewDataUrl || editNewGalleryId) && (
+                  <span className="cw-pill tone-warn" style={{ position: 'absolute', top: 6, left: 6, fontSize: 11 }}>
+                    待保存新图
+                  </span>
+                )}
+              </div>
+              <div className="cw-chips">
+                <button
+                  type="button"
+                  className="cw-btn is-sm"
+                  disabled={submitting}
+                  onClick={() => editFileRef.current?.click()}
+                >
+                  <Upload size={12} /> 更换本地图片
+                </button>
+                <button
+                  type="button"
+                  className="cw-btn is-sm"
+                  disabled={submitting}
+                  onClick={() => setEditGalleryPickerOpen(true)}
+                >
+                  <ImageIcon size={12} /> 从相册替换
+                </button>
+                {(editNewDataUrl || editNewGalleryId) && (
+                  <button
+                    type="button"
+                    className="cw-btn is-sm is-ghost"
+                    disabled={submitting}
+                    onClick={() => {
+                      setEditNewDataUrl('');
+                      setEditNewGalleryId('');
+                      setEditNewGalleryThumb('');
+                    }}
+                  >
+                    <RotateCcw size={12} /> 撤销换图
+                  </button>
+                )}
+              </div>
             </div>
             <label className="cw-stack-sm" style={{ gap: 4 }}>
               <span style={{ fontSize: 12, fontWeight: 600 }}>标题 *</span>
@@ -567,6 +803,29 @@ export function ImggenRefsTab({
             </div>
           </div>
         </div>
+      )}
+
+      {editGalleryPickerOpen && editItem && (
+        <GalleryPickerModal
+          ctx={ctx}
+          mode="single"
+          selectedIds={editNewGalleryId ? [editNewGalleryId] : []}
+          title={`为「${editItem.title}」挑选新参考图`}
+          onCancel={() => setEditGalleryPickerOpen(false)}
+          onConfirm={async (ids) => {
+            const gid = ids[0];
+            setEditGalleryPickerOpen(false);
+            if (!gid) return;
+            setEditNewGalleryId(gid);
+            setEditNewDataUrl('');
+            try {
+              const res = await ctx.invoke<{ ok: boolean; dataUrl?: string }>('studio_gallery_image', [gid, 'thumb']);
+              if (res?.ok && res.dataUrl) setEditNewGalleryThumb(res.dataUrl);
+            } catch {
+              // 缩略图加载失败不影响保存替换
+            }
+          }}
+        />
       )}
     </div>
   );

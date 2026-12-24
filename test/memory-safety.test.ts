@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -190,5 +190,40 @@ test('导出按 scope 过滤，默认不含规则', () => {
     assert.equal(withRules.records.length, 2);
   } finally {
     rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('宿主 instance.lock 已归属当前进程时安全接管僵尸锁，普通锁冲突释放后写入可热自愈', () => {
+  const root = temp();
+  try {
+    const memDir = join(root, 'private-companion', 'memory');
+    mkdirSync(memDir, { recursive: true });
+    const otherAlivePid = process.ppid && process.ppid !== process.pid ? process.ppid : process.pid + 1;
+
+    // 1. 宿主 instance.lock 归属当前进程，旧 .lock 即使撞上存活 PID 也被判定为僵尸锁并安全接管。
+    writeFileSync(join(root, 'instance.lock'), JSON.stringify({ pid: process.pid }), 'utf8');
+    writeFileSync(join(memDir, '.lock'), String(otherAlivePid), 'utf8');
+    const hostStore = new MemoryStore(memDir, undefined, { lock: true });
+    assert.equal(hostStore.error, null);
+    assert.equal(hostStore.add({ kind: 'fact', text: '宿主安全接管僵尸锁' }).added, true);
+    hostStore.close();
+
+    // 2. 非宿主场景下（无匹配 instance.lock），若旧 .lock 指向存活进程则先降级只读，待锁释放后写入前自动热自愈。
+    rmSync(join(root, 'instance.lock'), { force: true });
+    if (process.ppid && process.ppid !== process.pid) {
+      writeFileSync(join(memDir, '.lock'), String(process.ppid), 'utf8');
+      const cliStore = new MemoryStore(memDir, undefined, { lock: true });
+      assert.match(cliStore.error ?? '', /记忆库正被另一个进程使用/);
+      assert.throws(() => cliStore.add({ kind: 'fact', text: '只读期不能写' }), /另一个进程使用/);
+
+      // 模拟旧进程退出释放锁，再次写入应自动重检抢锁并恢复可写。
+      rmSync(join(memDir, '.lock'), { force: true });
+      const healed = cliStore.add({ kind: 'fact', text: '锁释放后自动热自愈写入' });
+      assert.equal(healed.added, true);
+      assert.equal(cliStore.error, null);
+      cliStore.close();
+    }
+  } finally {
+    rmSync(root, { recursive: true, force: true });
   }
 });

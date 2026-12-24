@@ -896,3 +896,37 @@ test('共餐留饭归属伴侣名、跨午夜预算不误催、环境行区分�
   assert.equal(readDiningNow(dataDir), 'leftover');
   assert.match(await call('eat', { mode: 'leftover' }), /领到了小鲸鱼留的那一份/);
 });
+
+test('买菜支持牛肉×3、鸡蛋*2等快捷份数写法，新食材建档只建一次并按份数入库', async t => {
+  const { call, pantry } = setup(t);
+  const res = await call('shop', { ingredients: ['牛肉×3', '鸡蛋*2', '金橘 x 4'], category: 'fruit' });
+  assert.match(res, /已自动建档：金橘/);
+  const qtyOf = (name: string) => pantry().items.filter(i => i.name === name).reduce((s, i) => s + i.qty, 0);
+  assert.equal(qtyOf('牛肉'), 3);
+  assert.equal(qtyOf('鸡蛋'), 2);
+  assert.equal(qtyOf('金橘'), 4);
+});
+
+test('方案A：起名自由乱炖收桌自动收入私房菜且同名不重复，未起名默认拼盘不自动污染私房菜', async t => {
+  const { call, dataDir } = setup(t);
+  await call('shop', { ingredients: ['羊肉', '白萝卜', '玉米', '胡萝卜'] });
+  await call('cook', { dish: '暖冬清炖羊排锅', ingredients: ['羊肉', '白萝卜'], together: true });
+  // 同桌加一道未起名的清冰箱乱炖。
+  await call('cook', { ingredients: ['玉米', '胡萝卜'] });
+  const finishText = await call('finish', { rating: 5, note: '羊排炖得好烂' });
+  assert.match(finishText, /已自动收入私房菜：暖冬清炖羊排锅/);
+  const saved = readCustomDishes(dataDir).custom;
+  assert.equal(saved.length, 1);
+  assert.equal(saved[0].name, '暖冬清炖羊排锅');
+  assert.deepEqual(saved[0].tags, ['自创乱炖']);
+
+  // 伴侣事后补充 save_dish 原地合并更新不生成重复菜，再做同名乱炖收桌也不重复建档。
+  await call('save_dish', { dish: '暖冬清炖羊排锅', starred: true, note: '冬夜必炖', tags: ['平安夜'] });
+  assert.equal(readCustomDishes(dataDir).custom.length, 1);
+  assert.equal(readCustomDishes(dataDir).custom[0].id, saved[0].id);
+  await call('shop', { ingredients: ['羊肉', '白萝卜'] });
+  await call('cook', { dish: '暖冬清炖羊排锅', ingredients: ['羊肉', '白萝卜'] });
+  const secondFinish = await call('finish');
+  assert.doesNotMatch(secondFinish, /已自动收入私房菜/);
+  assert.equal(readCustomDishes(dataDir).custom.length, 1);
+});

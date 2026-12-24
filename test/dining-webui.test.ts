@@ -446,3 +446,18 @@ test('v2.2.1 自定义食材计入自定义食材管理，且含自定义 UUID �
   assert.equal(fed.ok, true);
   assert.match(fed.message, /冬至星光草莓汤圆/);
 });
+
+test('伴侣自己品尝显示为品尝前缀而非投喂，喂给主人保留投喂前缀', async t => {
+  const { ConversationLine } = await load('dining/Shared');
+  const selfHtml = render(ConversationLine, {
+    petName: '雅汐',
+    entry: { at: Date.now(), by: 'companion', target: 'companion', kind: 'feed', dishId: 'd1', note: '端起青瓷碗抿了一口', text: '端起青瓷碗抿了一口', forOwner: false },
+  });
+  assert.match(selfHtml, /品尝 · 端起青瓷碗抿了一口/);
+  assert.doesNotMatch(selfHtml, /投喂 · /);
+  const feedHtml = render(ConversationLine, {
+    petName: '雅汐',
+    entry: { at: Date.now(), by: 'companion', target: 'owner', kind: 'feed', dishId: 'd1', note: '递到你嘴边', text: '递到你嘴边', forOwner: false },
+  });
+  assert.match(feedHtml, /投喂 · 递到你嘴边/);
+});

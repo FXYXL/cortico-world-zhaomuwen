@@ -211,7 +211,7 @@ export function addCustomRef(
   return item;
 }
 
-/** 更新自定义参考图的标题、用途、描述或标签。 */
+/** 更新自定义参考图的标题、用途、描述、标签，并支持原地替换图片文件。 */
 export function updateCustomRef(
   dataDir: string,
   idOrTitle: string,
@@ -220,6 +220,8 @@ export function updateCustomRef(
     purpose?: unknown;
     desc?: string;
     tags?: string[] | string;
+    bytes?: Buffer;
+    source?: 'owner' | 'companion' | 'gallery';
   },
 ): StudioRefItem {
   const items = readCustomRefs(dataDir);
@@ -231,14 +233,47 @@ export function updateCustomRef(
   if (!nextTitle) {
     throw new Error('自定义参考图标题不能为空');
   }
+  let filePatch: Partial<StudioRefItem> = {};
+  if (patch.bytes) {
+    const sniff = sniffStudioImage(patch.bytes);
+    if (!sniff) {
+      throw new Error('参考图文件格式不支持（仅支持 PNG / JPG / WebP / GIF）');
+    }
+    const ext = sniff.ext === 'jpeg' ? 'jpg' : sniff.ext;
+    const nextFilename = `${target.id}.${ext}`;
+    const dir = studioRefsDir(dataDir);
+    mkdirSync(dir, { recursive: true });
+    const nextAbs = assertInside(dir, join(dir, nextFilename));
+    const oldAbs = resolveCustomRefImagePath(dataDir, target);
+    // 先落盘新图再清理旧扩展名文件，避免中途异常导致原图丢失。
+    writeFileSync(nextAbs, patch.bytes);
+    if (oldAbs && oldAbs !== nextAbs) {
+      try {
+        unlinkSync(oldAbs);
+      } catch {
+        // 忽略旧文件清理失败
+      }
+    }
+    filePatch = {
+      filename: nextFilename,
+      ext,
+      bytes: patch.bytes.length,
+      width: sniff.width || undefined,
+      height: sniff.height || undefined,
+      ...(patch.source ? { source: patch.source } : {}),
+    };
+  }
   const updated: StudioRefItem = {
     ...target,
+    ...filePatch,
     title: nextTitle,
     purpose: patch.purpose !== undefined ? normalizeRefPurpose(patch.purpose) : target.purpose,
     desc: patch.desc !== undefined ? cleanPromptText(patch.desc) : target.desc,
     tags: patch.tags !== undefined ? cleanTags(patch.tags) : target.tags,
     updatedAt: Date.now(),
   };
+  if (patch.bytes && !filePatch.width) delete updated.width;
+  if (patch.bytes && !filePatch.height) delete updated.height;
   const next = items.map((x) => (x.id === target.id ? updated : x));
   writeCustomRefs(dataDir, next);
   return updated;

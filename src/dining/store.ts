@@ -62,7 +62,8 @@ export const writeCustomIngredients = (dir: string, items: Ingredient[]) =>
 
 function ref(d: unknown): d is DiningDishRef & Row {
   return object(d) && name(d.id) && name(d.name) && ingredients(d.ingredients) && strings(d.flavors)
-    && d.flavors.length > 0 && oneOf(d.temp, ['热', '温', '凉', '冰']) && name(d.aroma) && name(d.texture) && name(d.bite);
+    && d.flavors.length > 0 && oneOf(d.temp, ['热', '温', '凉', '冰']) && name(d.aroma) && name(d.texture) && name(d.bite)
+    && optional(d.customNamed, v => typeof v === 'boolean');
 }
 
 function session(r: Row) {
