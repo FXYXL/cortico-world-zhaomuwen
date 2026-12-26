@@ -35,6 +35,8 @@ export interface ComfyGenerateInput {
   sampler?: string;
   scheduler?: string;
   loras: Array<{ file: string; strength: number }>;
+  /** 权重包设为 0 而跳过的 LoRA 规范化键（用于自定义工作流同名节点同步置 0）。 */
+  disabledLoraKeys?: string[];
   /** 外部已加载的自定义工作流 API 图（若存在则优先使用，否则走内置五大架构管线）。 */
   customWorkflowGraph?: ComfyApiGraph | null;
   /** 本地参考图路径列表（用于 Qwen-Image 2.1 或带 LoadImage 的自定义工作流）。 */
@@ -643,6 +645,7 @@ export async function generateComfyImages(input: ComfyGenerateInput): Promise<Co
       scheduler,
       denoise,
       loras,
+      disabledLoraKeys: input.disabledLoraKeys,
       uploadedImages: allUploaded,
       arch,
       notesOut: notes,

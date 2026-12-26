@@ -1,9 +1,9 @@
-import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { Camera } from 'lucide-react';
-import { TASTE_AXES, TASTE_LABELS } from '../../../dining/types.ts';
+import { isDrinkName, TASTE_AXES, TASTE_LABELS } from '../../../dining/types.ts';
 import { toErrorMessage } from '../../api/client.ts';
-import type { DiningDish, DiningRadars, DiningSession, Ingredient, TasteAxis, TasteScores, WebUiPanelContext } from '../../api/types.ts';
+import type { DiningDish, DiningMenuResult, DiningRadars, DiningSession, Ingredient, TasteAxis, TasteScores, WebUiPanelContext } from '../../api/types.ts';
 import { focusOutingDialog } from '../outing/presentation.ts';
 import { localMinute, OutingDialog } from '../outing/Shared.tsx';
 import type { DiningProps } from './DiningView.tsx';
@@ -405,4 +405,134 @@ export function ConversationLine({ entry, petName, children }: {
     </div>
     {children}
   </div>;
+}
+
+export function LeaveLeftoverForm({
+  ctx, data, run, busy, petName = '伴侣', initialDish = '', onDone, onCancel,
+}: Pick<DiningProps, 'ctx' | 'data' | 'run' | 'busy' | 'petName'> & {
+  initialDish?: string;
+  onDone?: () => void;
+  onCancel?: () => void;
+}) {
+  const [dish, setDish] = useState(initialDish);
+  const [note, setNote] = useState('');
+  const [delivery, setDelivery] = useState<'notify' | 'quiet'>('notify');
+  const [leaveRoomNote, setLeaveRoomNote] = useState(true);
+  const [consumePantry, setConsumePantry] = useState(false);
+  const [matches, setMatches] = useState<DiningMenuResult['dishes']>([]);
+  const hasRoom = data.roomsSummary.length > 0;
+
+  useEffect(() => {
+    setDish(initialDish);
+  }, [initialDish]);
+
+  const query = initialDish ? '' : dish.trim();
+  useEffect(() => {
+    if (!query) {
+      setMatches([]);
+      return;
+    }
+    let alive = true;
+    const timer = window.setTimeout(async () => {
+      try {
+        const res = await ctx.invoke('dining_menu', [{ query, pageSize: 6 }]);
+        if (alive) setMatches(res.dishes);
+      } catch {
+        if (alive) setMatches([]);
+      }
+    }, 180);
+    return () => { alive = false; window.clearTimeout(timer); };
+  }, [ctx, query]);
+
+  const quickPicks = useMemo(() => {
+    if (initialDish) return [];
+    const seen = new Set<string>();
+    const out: string[] = [];
+    const push = (name?: string) => {
+      if (!name || seen.has(name) || out.length >= 8) return;
+      seen.add(name);
+      out.push(name);
+    };
+    const pool = [...data.customDishes.custom, ...data.dishes];
+    for (const id of data.profile.companion.favoriteDishIds ?? []) {
+      push(pool.find(d => d.id === id)?.name);
+    }
+    for (const d of data.seasonal?.dishes ?? []) push(d.name);
+    for (const d of data.dishes) push(d.name);
+    return out;
+  }, [initialDish, data.customDishes.custom, data.dishes, data.profile.companion.favoriteDishIds, data.seasonal?.dishes]);
+
+  const candidates = query ? matches.map(d => d.name) : quickPicks;
+
+  return <form className="cw-stack-sm cw-outing-basket" onSubmit={async e => {
+    e.preventDefault();
+    const targetDish = dish.trim();
+    if (!targetDish) return;
+    const ok = await run('dining_leftover_add', {
+      dish: targetDish,
+      note: note.trim() || undefined,
+      notify: delivery === 'notify',
+      consumePantry,
+      leaveRoomNote: hasRoom ? leaveRoomNote : false,
+    });
+    if (ok) {
+      if (!initialDish) setDish('');
+      setNote('');
+      onDone?.();
+    }
+  }}>
+    {!initialDish && <>
+      <input className="cw-input" aria-label="留给她的菜名或点心" maxLength={80} value={dish} disabled={busy}
+        placeholder={'留什么给' + petName + '？可搜食谱或自由手填，如草莓蛋糕、烤红薯…'}
+        onChange={e => setDish(e.target.value)} />
+      {candidates.length > 0 && <div className="cw-chips">
+        {candidates.map(name => <button key={name} type="button" className="cw-chip" aria-pressed={dish === name}
+          disabled={busy} onClick={() => setDish(name)}>{name}</button>)}
+      </div>}
+    </>}
+    <input className="cw-input" autoFocus={!!initialDish} aria-label="留饭小纸条" maxLength={200} value={note} disabled={busy}
+      placeholder={'留句暖心纸条（选填），如：给你热在冰箱里啦，饿了记得吃~'}
+      onChange={e => setNote(e.target.value)} />
+    <div className="cw-outing-row">
+      <Choices label="留饭提醒方式" value={delivery} change={setDelivery} options={{
+        notify: '顺便告诉她一声',
+        quiet: '静悄悄放冰箱（不打扰）',
+      }} />
+    </div>
+    <div className="cw-chips">
+      {hasRoom && <label className="cw-chips">
+        <input type="checkbox" checked={leaveRoomNote} disabled={busy} onChange={e => setLeaveRoomNote(e.target.checked)} />
+        <span>同时在小房间留张便利贴</span>
+      </label>}
+      <label className="cw-chips">
+        <input type="checkbox" checked={consumePantry} disabled={busy} onChange={e => setConsumePantry(e.target.checked)} />
+        <span>用家里冰箱食材现做（扣减库存）</span>
+      </label>
+    </div>
+    <div className="cw-chips">
+      <button type="submit" className="cw-btn is-sm is-primary" disabled={busy || !dish.trim()}>放进暖心格</button>
+      {onCancel && <button type="button" className="cw-btn is-sm is-ghost" disabled={busy} onClick={onCancel}>收起</button>}
+    </div>
+  </form>;
+}
+
+export function ClaimLeftoverAction({
+  leftoverId, dishName, busy, run,
+}: Pick<DiningProps, 'busy' | 'run'> & { leftoverId: string; dishName: string }) {
+  const [note, setNote] = useState('');
+  const drink = isDrinkName(dishName);
+  const label = drink ? '喝掉她留的这一份' : '吃掉她留的这一份';
+  const doneMsg = drink ? '喝到了她留的这一份。' : '吃到了她留的这一份。';
+  return <form className="cw-chips" onSubmit={async e => {
+    e.preventDefault();
+    if (await run('dining_leftover_claim', { leftoverId, note: note.trim() || undefined }, doneMsg)) {
+      setNote('');
+    }
+  }}>
+    <input className="cw-input cw-outing-fill" maxLength={200} value={note} disabled={busy}
+      aria-label={'给她的' + dishName + '回一句'}
+      placeholder={drink ? '喝完顺口跟她说一句（选填）…' : '吃完顺口跟她说一句（选填）…'}
+      onChange={e => setNote(e.target.value)} />
+    <button type="submit" className="cw-btn is-sm" disabled={busy}>{label}</button>
+  </form>;
 }

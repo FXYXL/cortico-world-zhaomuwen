@@ -8,12 +8,17 @@ import {
   ArrowLeft,
   ArrowRight,
   ArrowUp,
+  ChevronDown,
+  ChevronRight,
   Cpu,
   FileJson,
   FolderOpen,
   Plus,
   RefreshCw,
+  RotateCcw,
+  Sliders,
   Sparkles,
+  Star,
   Trash2,
   Zap,
 } from 'lucide-react';
@@ -21,6 +26,7 @@ import type {
   ComfyArchKind,
   ComfyLoraItem,
   ComfyLoraLayer,
+  ComfyLoraWeightPreset,
   ComfyProbeResult,
   ComfyPromptMode,
   ComfyPromptOrder,
@@ -30,6 +36,15 @@ import type {
 import { SizePickerInput } from './ImggenSettingsPanels';
 
 const DEFAULT_LORA_ORDER: ComfyLoraLayer[] = ['profile', 'style', 'library', 'extra'];
+
+function loraFileKey(file: string): string {
+  return String(file ?? '').trim().replace(/\\/g, '/').toLowerCase();
+}
+
+function clampLoraStrength(n: number): number {
+  if (!Number.isFinite(n)) return 0;
+  return Math.max(-2, Math.min(3, Math.round(n * 100) / 100));
+}
 
 const LORA_LAYER_LABELS: Record<ComfyLoraLayer, string> = {
   profile: '档案默认',
@@ -398,6 +413,7 @@ export function ComfyProfileEditor({
   const [wfJson, setWfJson] = useState<string>('');
   const [importing, setImporting] = useState<boolean>(false);
   const [wfMsg, setWfMsg] = useState<{ ok: boolean; text: string } | null>(null);
+  const [expandedWeightPresetId, setExpandedWeightPresetId] = useState<string>('');
 
   const arch = (profile.comfyArch || 'qwen') as ComfyArchKind;
   const archMeta = ARCH_OPTIONS.find((a) => a.value === arch) ?? ARCH_OPTIONS[0];
@@ -465,10 +481,84 @@ export function ComfyProfileEditor({
   };
 
   const loraOrder = resolveLoraOrder(profile.comfyLoraOrder);
+  const weightPresets = profile.comfyLoraWeightPresets ?? [];
 
   const updateLoraRow = (idx: number, patch: Partial<ComfyLoraItem>) => {
+    const prevRow = defaultLoras[idx];
     const next = defaultLoras.map((row, i) => (i === idx ? { ...row, ...patch } : row));
+    // 更换常驻 LoRA 文件名时，同步迁移已有权重包里绑定在旧文件名上的权重覆盖。
+    const oldKey = patch.file !== undefined ? loraFileKey(prevRow?.file ?? '') : '';
+    const newKey = patch.file !== undefined ? loraFileKey(patch.file) : '';
+    if (oldKey && newKey && oldKey !== newKey && weightPresets.length > 0) {
+      const stillUsed = next.some((row, i) => i !== idx && loraFileKey(row.file) === oldKey);
+      const nextPresets = weightPresets.map((wp) => {
+        if (!Object.prototype.hasOwnProperty.call(wp.weights, oldKey)) return wp;
+        const nextWeights = { ...wp.weights };
+        if (!Object.prototype.hasOwnProperty.call(nextWeights, newKey)) {
+          nextWeights[newKey] = nextWeights[oldKey];
+        }
+        if (!stillUsed) delete nextWeights[oldKey];
+        return { ...wp, weights: nextWeights };
+      });
+      onPatch({ comfyDefaultLoras: next, comfyLoraWeightPresets: nextPresets });
+      return;
+    }
     onPatch({ comfyDefaultLoras: next });
+  };
+
+  const removeLoraRow = (idx: number) => {
+    const removedKey = loraFileKey(defaultLoras[idx]?.file ?? '');
+    const next = defaultLoras.filter((_, i) => i !== idx);
+    if (removedKey && weightPresets.length > 0 && !next.some((row) => loraFileKey(row.file) === removedKey)) {
+      const nextPresets = weightPresets.map((wp) => {
+        if (!Object.prototype.hasOwnProperty.call(wp.weights, removedKey)) return wp;
+        const nextWeights = { ...wp.weights };
+        delete nextWeights[removedKey];
+        return { ...wp, weights: nextWeights };
+      });
+      onPatch({ comfyDefaultLoras: next, comfyLoraWeightPresets: nextPresets });
+      return;
+    }
+    onPatch({ comfyDefaultLoras: next });
+  };
+
+  const addWeightPreset = () => {
+    const id = `wpreset-${Date.now().toString(36).slice(-5)}`;
+    const next: ComfyLoraWeightPreset = {
+      id,
+      name: `权重包 ${weightPresets.length + 1}`,
+      note: '',
+      weights: {},
+    };
+    onPatch({ comfyLoraWeightPresets: [...weightPresets, next] });
+    setExpandedWeightPresetId(id);
+  };
+
+  const updateWeightPreset = (id: string, patch: Partial<ComfyLoraWeightPreset>) => {
+    onPatch({
+      comfyLoraWeightPresets: weightPresets.map((wp) => (wp.id === id ? { ...wp, ...patch } : wp)),
+    });
+  };
+
+  const setWeightPresetOverride = (presetId: string, file: string, strength: number | null) => {
+    const key = loraFileKey(file);
+    if (!key) return;
+    onPatch({
+      comfyLoraWeightPresets: weightPresets.map((wp) => {
+        if (wp.id !== presetId) return wp;
+        const nextWeights = { ...wp.weights };
+        if (strength === null) delete nextWeights[key];
+        else nextWeights[key] = clampLoraStrength(strength);
+        return { ...wp, weights: nextWeights };
+      }),
+    });
+  };
+
+  const removeWeightPreset = (id: string) => {
+    const nextPresets = weightPresets.filter((wp) => wp.id !== id);
+    const nextActive = profile.comfyActiveLoraWeightPresetId === id ? undefined : profile.comfyActiveLoraWeightPresetId;
+    onPatch({ comfyLoraWeightPresets: nextPresets, comfyActiveLoraWeightPresetId: nextActive });
+    if (expandedWeightPresetId === id) setExpandedWeightPresetId('');
   };
 
   const moveLoraRow = (idx: number, delta: -1 | 1) => {
@@ -941,13 +1031,204 @@ export function ComfyProfileEditor({
                 type="button"
                 className="cw-btn is-ghost is-sm"
                 title="删除此条"
-                onClick={() => onPatch({ comfyDefaultLoras: defaultLoras.filter((_, i) => i !== idx) })}
+                onClick={() => removeLoraRow(idx)}
               >
                 <Trash2 size={12} />
               </button>
             </div>
           </div>
         ))}
+
+        {/* 本档案常驻 LoRA 权重快捷包 */}
+        <div
+          className="cw-stack-sm"
+          style={{
+            gap: 8,
+            paddingTop: 10,
+            marginTop: 2,
+            borderTop: '1px dashed var(--cw-border)',
+          }}
+        >
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap' }}>
+            <div>
+              <span style={{ fontSize: 12, fontWeight: 600, display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+                <Sliders size={13} /> 常驻权重包（可选，共 {weightPresets.length} 套）
+              </span>
+              <div className="cw-time">
+                只管上方常驻 LoRA 的权重配比（设为 0 则本包临时跳过挂载与触发词），免去为不同权重多建档案；后续新添的常驻 LoRA 默认沿用其基础权重，随时可展开各包单独微调或设 0 禁用。
+              </div>
+            </div>
+            <button
+              type="button"
+              className="cw-btn is-sm"
+              disabled={weightPresets.length >= 16}
+              onClick={addWeightPreset}
+            >
+              <Plus size={12} /> 新建常驻权重包
+            </button>
+          </div>
+
+          {weightPresets.length > 0 && (
+            <div className="cw-stack-sm" style={{ gap: 6 }}>
+              {weightPresets.map((wp) => {
+                const isExpanded = expandedWeightPresetId === wp.id;
+                const isDefault = profile.comfyActiveLoraWeightPresetId === wp.id;
+                const validRows = defaultLoras.filter((r) => Boolean(loraFileKey(r.file)));
+                const overrideCount = validRows.filter((r) => Object.prototype.hasOwnProperty.call(wp.weights, loraFileKey(r.file))).length;
+                const disabledCount = validRows.filter((r) => wp.weights[loraFileKey(r.file)] === 0).length;
+                return (
+                  <div
+                    key={wp.id}
+                    className="cw-stack-sm"
+                    style={{
+                      gap: 8,
+                      padding: '8px 10px',
+                      borderRadius: 'var(--cw-radius-sm)',
+                      background: 'var(--cw-surface)',
+                      border: isDefault ? '1px solid var(--cw-accent)' : '1px solid var(--cw-border)',
+                    }}
+                  >
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                      <button
+                        type="button"
+                        className="cw-btn is-ghost is-sm"
+                        style={{ padding: '2px 4px', minHeight: 22 }}
+                        title={isExpanded ? '收起权重明细' : '展开调整各常驻 LoRA 权重'}
+                        onClick={() => setExpandedWeightPresetId(isExpanded ? '' : wp.id)}
+                      >
+                        {isExpanded ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
+                      </button>
+                      <input
+                        type="text"
+                        className="cw-input"
+                        style={{ width: 150, fontSize: 12, padding: '3px 7px' }}
+                        placeholder="权重包名（如 清透日常）"
+                        maxLength={48}
+                        value={wp.name}
+                        onChange={(e) => updateWeightPreset(wp.id, { name: e.target.value })}
+                      />
+                      <input
+                        type="text"
+                        className="cw-input"
+                        style={{ flex: 1, minWidth: 160, fontSize: 12, padding: '3px 7px' }}
+                        placeholder="一句话适用场景（可选，给她选包时参考）"
+                        maxLength={160}
+                        value={wp.note ?? ''}
+                        onChange={(e) => updateWeightPreset(wp.id, { note: e.target.value })}
+                      />
+                      <span className="cw-time">
+                        {overrideCount > 0 ? `覆盖 ${overrideCount} 项` : '全随基础'}
+                        {disabledCount > 0 ? ` · 禁用 ${disabledCount}` : ''}
+                      </span>
+                      <button
+                        type="button"
+                        className={`cw-btn is-sm${isDefault ? ' is-primary' : ' is-ghost'}`}
+                        title={isDefault ? '点击取消档案默认（恢复基础默认权重）' : '设为本档案默认生效权重包'}
+                        onClick={() => onPatch({ comfyActiveLoraWeightPresetId: isDefault ? undefined : wp.id })}
+                      >
+                        <Star size={11} /> {isDefault ? '当前默认' : '设为默认'}
+                      </button>
+                      <button
+                        type="button"
+                        className="cw-btn is-ghost is-sm"
+                        title="删除此常驻权重包"
+                        onClick={() => removeWeightPreset(wp.id)}
+                      >
+                        <Trash2 size={12} />
+                      </button>
+                    </div>
+
+                    {isExpanded && (
+                      <div className="cw-stack-sm" style={{ gap: 6, paddingLeft: 24 }}>
+                        {validRows.length === 0 ? (
+                          <div className="cw-time">请先在上方添加并选择至少一个常驻 LoRA 文件，再在这里配置它的权重。</div>
+                        ) : (
+                          validRows.map((row, rIdx) => {
+                            const key = loraFileKey(row.file);
+                            const baseStrength = typeof row.strength === 'number' && Number.isFinite(row.strength) ? row.strength : 0.9;
+                            const hasOverride = Object.prototype.hasOwnProperty.call(wp.weights, key);
+                            const curStrength = hasOverride ? wp.weights[key] : baseStrength;
+                            const isDisabled = hasOverride && curStrength === 0;
+                            return (
+                              <div
+                                key={`${key}-${rIdx}`}
+                                style={{
+                                  display: 'grid',
+                                  gridTemplateColumns: '24px minmax(0, 1.5fr) 82px minmax(110px, 1fr) auto',
+                                  gap: 6,
+                                  alignItems: 'center',
+                                }}
+                              >
+                                <span style={{ fontSize: 11, color: 'var(--cw-ink-3)', textAlign: 'center' }}>#{rIdx + 1}</span>
+                                <span
+                                  style={{
+                                    fontSize: 12,
+                                    overflow: 'hidden',
+                                    textOverflow: 'ellipsis',
+                                    whiteSpace: 'nowrap',
+                                    color: isDisabled ? 'var(--cw-ink-3)' : 'var(--cw-ink)',
+                                    textDecoration: isDisabled ? 'line-through' : 'none',
+                                  }}
+                                  title={row.file}
+                                >
+                                  {row.file}
+                                </span>
+                                <input
+                                  type="number"
+                                  className="cw-input"
+                                  style={{ padding: '3px 6px', fontSize: 12 }}
+                                  step={0.05}
+                                  min={-2}
+                                  max={3}
+                                  value={curStrength}
+                                  onChange={(e) => {
+                                    const v = Number(e.target.value);
+                                    if (Number.isFinite(v)) setWeightPresetOverride(wp.id, row.file, v);
+                                  }}
+                                />
+                                <span style={{ fontSize: 11, color: isDisabled ? 'var(--cw-warn, #b45309)' : hasOverride ? 'var(--cw-accent)' : 'var(--cw-ink-3)' }}>
+                                  {isDisabled
+                                    ? '已禁用（跳过挂载与触发词）'
+                                    : hasOverride
+                                      ? `已覆写（基础 ${baseStrength}）`
+                                      : `随基础默认（${baseStrength}）`}
+                                </span>
+                                <div style={{ display: 'inline-flex', gap: 4 }}>
+                                  {!isDisabled && (
+                                    <button
+                                      type="button"
+                                      className="cw-btn is-ghost is-sm"
+                                      style={{ fontSize: 11, padding: '2px 6px' }}
+                                      title="将本条 LoRA 在此权重包设为 0（跳过挂载与触发词）"
+                                      onClick={() => setWeightPresetOverride(wp.id, row.file, 0)}
+                                    >
+                                      设 0 禁用
+                                    </button>
+                                  )}
+                                  {hasOverride && (
+                                    <button
+                                      type="button"
+                                      className="cw-btn is-ghost is-sm"
+                                      style={{ fontSize: 11, padding: '2px 6px' }}
+                                      title="清除覆盖，重新跟随基础默认权重"
+                                      onClick={() => setWeightPresetOverride(wp.id, row.file, null)}
+                                    >
+                                      <RotateCcw size={10} /> 还原
+                                    </button>
+                                  )}
+                                </div>
+                              </div>
+                            );
+                          })
+                        )}
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
       </div>
 
       {/* 自定义工作流 JSON 绑定与导入 */}

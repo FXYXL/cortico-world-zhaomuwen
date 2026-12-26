@@ -185,6 +185,7 @@ export interface DiningPanelMethods {
   dining_ingredient_save: [DiningIngredientInput, { ok: true; ingredient: Ingredient; ingredients: Ingredient[] }];
   dining_ingredient_delete: [{ ingredientId: string }, { ok: true; ingredients: Ingredient[] }];
   dining_pantry_remove: [{ itemId: string }, { ok: true; pantry: Pantry }];
+  dining_pantry_use: [{ itemId: string; mode: 'eat' | 'ask'; note?: string; notify?: boolean }, DiningActionResult & { pantry: Pantry }];
   dining_cook: [DiningCookInput, DiningActionResult];
   dining_eat: [DiningEatInput, DiningActionResult];
   dining_add_dish: [Pick<DiningCookInput, 'dish' | 'dishes' | 'ingredients' | 'sessionId' | 'note' | 'notify'>, DiningActionResult];
@@ -194,6 +195,9 @@ export interface DiningPanelMethods {
   dining_interact: [DiningInteractInput, DiningActionResult];
   dining_finish: [DiningFinishInput, DiningActionResult];
   dining_ask_finish: [Pick<DiningFinishInput, 'sessionId' | 'note'>, DiningActionResult];
+  dining_leftover_add: [{
+    dish: string; note?: string; notify?: boolean; consumePantry?: boolean; leaveRoomNote?: boolean;
+  }, DiningActionResult & { leftover: DiningLeftover; pantry: Pantry; shortIngredients?: string[] }];
   dining_leftover_claim: [{ leftoverId: string; notify?: boolean; note?: string }, DiningActionResult & { leftover: DiningLeftover }];
   dining_leftover_remove: [{ leftoverId: string }, { ok: true; pantry: Pantry }];
   dining_profile_update: [DiningProfileInput, DiningProfileResult];
@@ -1282,6 +1286,15 @@ export interface StudioProfile {
   comfyPromptMode?: ComfyPromptMode;
   comfyPromptGuide?: string;
   comfyDefaultLoras?: ComfyLoraItem[];
+  comfyLoraWeightPresets?: ComfyLoraWeightPreset[];
+  comfyActiveLoraWeightPresetId?: string;
+}
+
+export interface ComfyLoraWeightPreset {
+  id: string;
+  name: string;
+  note?: string;
+  weights: Record<string, number>;
 }
 
 export interface StudioQqConfig {
@@ -1398,6 +1411,7 @@ export interface StudioGalleryRecord {
   starred?: boolean;
   aspectRatio?: string;
   stylePresetId?: string;
+  loraWeightPresetId?: string;
   extraLoras?: string[];
   seed?: number;
   arch?: string;
@@ -1405,6 +1419,7 @@ export interface StudioGalleryRecord {
   denoise?: number;
   source: 'tool' | 'panel';
   stylePreset?: string;
+  loraWeightPreset?: string;
   category?: StudioGalleryCategory;
 }
 

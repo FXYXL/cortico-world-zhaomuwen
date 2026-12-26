@@ -1107,6 +1107,10 @@
             "type": "string",
             "description": "画风包名/ID"
           },
+          "lora_preset": {
+            "type": "string",
+            "description": "本地档案常驻权重包名/ID（draw/redraw按次生效，use_profile设为默认；传\"default\"恢复基础权重）"
+          },
           "size": {
             "type": "string",
             "description": "画幅覆盖，如 16:9/3:4/9:16/1:1/横版/竖版"
@@ -1416,7 +1420,7 @@
     },
     {
       "name": "companion_dining",
-      "description": "朝暮小灶。menu搜菜/摇签，forWho口味，category=secret已解锁，inFridge可做。taste试味。fridge查库存或搜食材。shop补料或买ingredients，category=veg/meat/dairy/staple/fruit/flavor建档。cook/eat开1–6道或加1–3道，together共餐。cook自配用dish命名，guided或step=prep起分步。eat外卖/堂食/剩菜。feed投喂或forOwner留饭。finish收桌打分写明信片。profile按target记偏好，dish收藏，dislike=unlike取消。save_dish存私房菜，like风味，tags标签，starred收藏。",
+      "description": "朝暮小灶。menu搜菜/摇签，forWho口味，category=secret已解锁，inFridge可做。taste试味。fridge查库存或搜食材。shop补料或买ingredients，category=veg/meat/dairy/staple/fruit/flavor建档。cook/eat开1–6道或加1–3道，together共餐。cook自配用dish命名，guided或step=prep起分步。eat外卖/堂食/剩菜。feed投喂或forOwner留饭(可不开餐单独留)。finish收桌打分写明信片。profile按target记偏好，dish收藏，dislike=unlike取消。save_dish存私房菜，like风味，tags标签，starred收藏。",
       "parameters": {
         "type": "object",
         "additionalProperties": false,

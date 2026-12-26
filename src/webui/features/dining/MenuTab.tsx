@@ -8,7 +8,7 @@ import { PaginationBar } from '../../components/PaginationBar.tsx';
 import { readSticker } from '../outing/KeepsakeMemory.tsx';
 import { localDateTime, OutingDialog } from '../outing/Shared.tsx';
 import type { DiningProps } from './DiningView.tsx';
-import { categories, Choices, DeleteButton, DishStickerThumb, DishTags, DishTaste, Notes, SelectField, StudioPortal } from './Shared.tsx';
+import { categories, Choices, DeleteButton, DishStickerThumb, DishTags, DishTaste, LeaveLeftoverForm, Notes, SelectField, StudioPortal } from './Shared.tsx';
 
 const sortOptions: Record<NonNullable<DiningMenuInput['sort']>, string> = {
   relevance: '相关度优先',
@@ -111,8 +111,9 @@ function DishSticker({ ctx, data, run, imggen, busy, dish, hasSticker }: DiningP
 }
 
 export function DishDetail(props: DiningProps & { dish: DiningDish; stats?: DishStats; stickerUrl?: string; close: () => void }) {
-  const { data, dish, stats: passedStats, close, edit, start, busy, run, petName, basket = [], addToBasket, removeFromBasket } = props;
+  const { ctx, data, dish, stats: passedStats, close, edit, start, busy, run, petName, basket = [], addToBasket, removeFromBasket } = props;
   const [preview, setPreview] = useState(false);
+  const [leaving, setLeaving] = useState(false);
   const sticker = data.stickerUrls?.[dish.id] ?? props.stickerUrl;
   const stats = data.dishStats?.[dish.id] ?? passedStats;
   const found = data.unlockedSecrets[dish.id];
@@ -176,9 +177,13 @@ export function DishDetail(props: DiningProps & { dish: DiningDish; stats?: Dish
       <button className="cw-btn is-sm is-primary" disabled={busy || !!data.session} onClick={() => start({ dish: dish.name })}>
         <CookingPot size={14} />{found ? '立刻再做' : '立刻下厨'}</button>
       <button className="cw-btn is-sm" disabled={busy || !!data.session} onClick={() => start({ dish: dish.name, mode: 'delivery' })}>叫这份外卖</button>
+      <button type="button" className="cw-btn is-sm" disabled={busy} aria-expanded={leaving}
+        onClick={() => setLeaving(v => !v)}>🍱 留一份给她</button>
       <button className="cw-btn is-sm" disabled={busy || wanted} onClick={() => run('dining_wish_add', { dish: dish.name }, '已加入馋虫清单。')}>
         {wanted ? '已在清单' : '加入馋虫清单'}</button>
     </div>
+    {leaving && <LeaveLeftoverForm ctx={ctx} data={data} run={run} busy={busy} petName={petName} initialDish={dish.name}
+      onDone={() => setLeaving(false)} onCancel={() => setLeaving(false)} />}
     {data.session && <small>餐桌正开着，可以直接点「加到当前餐桌」加一道菜。</small>}
     <DishSticker {...props} hasSticker={!!(sticker || data.stickers?.[dish.id])} />
     {!dish.secret && <div className="cw-chips cw-outing-rule">

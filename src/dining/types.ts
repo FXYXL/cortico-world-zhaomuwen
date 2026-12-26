@@ -187,3 +187,12 @@ export interface TasteProfile {
 }
 export interface DiningProfile { companion: TasteProfile; owner: TasteProfile; wishes: DiningWishItem[] }
 export interface CustomDishes { custom: DiningDish[]; overrides: Record<string, Partial<DiningDish>> }
+
+const DRINK_NAME_RE = /牛奶|鲜奶|酸奶|羊奶|豆浆|豆奶|奶茶|咖啡|拿铁|美式|摩卡|可可|果汁|橙汁|柠檬水|气泡水|汽水|苏打|酸梅汤|酒酿|红酒|啤酒|清酒|果酒|梅酒|米酒|花茶|红茶|绿茶|乌龙|普洱|抹茶|热茶|冰茶|果茶|奶昔|冰沙|热水|白开水|饮品|特饮/;
+const SOLID_FOOD_RE = /蛋|蛋糕|吐司|面包|饼|包|糕|冻|布丁|汤圆|圆子|饭|面|肉|排骨|鸡|鱼|虾/;
+
+/** 按名称判断是否为可直接饮用的饮品，用于切换「喝 / 吃」自然动词。 */
+export function isDrinkName(name?: string): boolean {
+  const s = String(name ?? '').trim();
+  return Boolean(s && DRINK_NAME_RE.test(s) && !SOLID_FOOD_RE.test(s));
+}

@@ -10,6 +10,7 @@ import type {
   ComfyArchKind,
   ComfyLoraItem,
   ComfyLoraLayer,
+  ComfyLoraWeightPreset,
   ComfyPromptMode,
   ComfyPromptOrder,
   StudioPresets,
@@ -508,6 +509,8 @@ export function composeCloudDrawPrompt(input: ComposeDrawInput): ComposeDrawResu
 
 export interface ComposeLocalDrawInput extends ComposeDrawInput {
   profile: StudioProfile;
+  /** 可选：生效的本档案常驻 LoRA 权重快捷包（只覆盖 comfyDefaultLoras 权重；0 表示本包跳过挂载与触发词）。 */
+  loraWeightPreset?: ComfyLoraWeightPreset | null;
   /** 单次自由追加的 LoRA（画风/光影等），会与素材库绑定及档案默认 LoRA 自动合并。 */
   extraLoras?: ComfyLoraItem[];
   /** 本地 Qwen 图生图重绘时为 true：<image1> 留给重绘底图，参考图编号自动从 <image2> 顺延。 */
@@ -522,6 +525,90 @@ export interface ComposeLocalDrawResult extends ComposeDrawResult {
   negative: string;
   loras: Array<{ file: string; strength: number; trigger: string }>;
   loraNotes: string[];
+  loraWeightPreset?: string;
+  skippedLoraKeys: string[];
+}
+
+const DEFAULT_WEIGHT_PRESET_TOKENS = new Set(['default', 'none', 'base', 'reset', '基础默认', '默认', '恢复默认', '无']);
+
+/** 判断传入字符串是否表示显式回退档案基础默认权重。 */
+export function isDefaultLoraWeightPresetToken(raw?: string): boolean {
+  const q = String(raw ?? '').trim().toLowerCase();
+  return Boolean(q && DEFAULT_WEIGHT_PRESET_TOKENS.has(q));
+}
+
+/** 按单次指定名/ID 或档案默认激活项解析当前应生效的常驻权重包。 */
+export function resolveComfyLoraWeightPreset(
+  profile: StudioProfile,
+  query?: string,
+): { preset: ComfyLoraWeightPreset | null; explicitDefault: boolean; missingName?: string } {
+  const list = profile.comfyLoraWeightPresets ?? [];
+  const q = String(query ?? '').trim();
+  if (!q) {
+    if (profile.comfyActiveLoraWeightPresetId) {
+      const active = list.find((p) => p.id === profile.comfyActiveLoraWeightPresetId) ?? null;
+      return { preset: active, explicitDefault: false };
+    }
+    return { preset: null, explicitDefault: false };
+  }
+  if (isDefaultLoraWeightPresetToken(q)) {
+    return { preset: null, explicitDefault: true };
+  }
+  const lower = q.toLowerCase();
+  const hit = list.find((p) => p.id.toLowerCase() === lower || p.name.toLowerCase() === lower)
+    ?? list.find((p) => p.name.toLowerCase().includes(lower));
+  if (hit) return { preset: hit, explicitDefault: false };
+  return { preset: null, explicitDefault: false, missingName: q };
+}
+
+/** 将常驻权重包应用到档案常驻 LoRA 列表：未登记的新增 LoRA 自动沿用基础默认权重，覆盖为 0 则跳过挂载与触发词。 */
+export function applyComfyLoraWeightPreset(
+  defaultLoras: ReadonlyArray<ComfyLoraItem> | undefined,
+  preset: ComfyLoraWeightPreset | null | undefined,
+  notesOut?: string[],
+): { loras: ComfyLoraItem[]; skippedKeys: string[] } {
+  const base = [...(defaultLoras ?? [])];
+  if (!preset) return { loras: base, skippedKeys: [] };
+  const weightsByKey = new Map<string, number>();
+  for (const [rawKey, rawVal] of Object.entries(preset.weights ?? {})) {
+    const key = comfyLoraKey(rawKey);
+    if (key && typeof rawVal === 'number' && Number.isFinite(rawVal)) {
+      weightsByKey.set(key, Math.max(-2, Math.min(3, Math.round(rawVal * 100) / 100)));
+    }
+  }
+  const loras: ComfyLoraItem[] = [];
+  const skippedKeys: string[] = [];
+  const skippedNames: string[] = [];
+  let changedCount = 0;
+  for (const item of base) {
+    const file = String(item?.file ?? '').trim();
+    if (!file) continue;
+    const key = comfyLoraKey(file);
+    if (!weightsByKey.has(key)) {
+      // 新增但尚未在该权重包单独配置的常驻 LoRA，自动沿用其在常驻列表里的基础权重。
+      loras.push(item);
+      continue;
+    }
+    const nextStrength = weightsByKey.get(key)!;
+    const baseStrength = typeof item.strength === 'number' && Number.isFinite(item.strength) ? item.strength : 0.9;
+    if (nextStrength === 0) {
+      skippedKeys.push(key);
+      skippedNames.push(file);
+      changedCount += 1;
+      continue;
+    }
+    if (nextStrength !== baseStrength) changedCount += 1;
+    loras.push({ ...item, strength: nextStrength });
+  }
+  if (notesOut) {
+    const detailParts: string[] = [];
+    if (changedCount > 0) detailParts.push(`覆盖 ${changedCount} 项权重`);
+    if (skippedNames.length > 0) detailParts.push(`权重为 0 已跳过挂载与触发词：${skippedNames.join('、')}`);
+    notesOut.push(
+      `已启用常驻权重包「${preset.name}」${detailParts.length ? `（${detailParts.join('；')}）` : '（与基础默认权重一致）'}`,
+    );
+  }
+  return { loras, skippedKeys };
 }
 
 /** 本地 LoRA 默认四层挂载顺序：档案常驻打底 -> 画风快捷包 -> 素材库（人物/服饰/场景/道具） -> 单次额外叠加。 */
@@ -685,8 +772,15 @@ export function composeLocalDrawPrompt(input: ComposeLocalDrawInput): ComposeLoc
     }
   }
   const loraOrder = normalizeComfyLoraOrder(profile.comfyLoraOrder);
+  const weightPreset = input.loraWeightPreset ?? null;
+  if (weightPreset) keywords.loraWeightPreset = weightPreset.name;
+  const { loras: profileLoras, skippedKeys: skippedLoraKeys } = applyComfyLoraWeightPreset(
+    profile.comfyDefaultLoras,
+    weightPreset,
+    loraNotes,
+  );
   const layerLoras: Record<ComfyLoraLayer, ComfyLoraItem[]> = {
-    profile: profile.comfyDefaultLoras ?? [],
+    profile: profileLoras,
     style: styleLoras,
     library: entryLoras,
     extra: input.extraLoras ?? [],
@@ -848,6 +942,8 @@ export function composeLocalDrawPrompt(input: ComposeLocalDrawInput): ComposeLoc
     negative,
     loras,
     loraNotes,
+    ...(weightPreset ? { loraWeightPreset: weightPreset.name } : {}),
+    skippedLoraKeys,
     refs,
     usedCharacters: charEntries.map((c) => c.name),
     usedOutfits: outfitEntries.map((o) => o.name),

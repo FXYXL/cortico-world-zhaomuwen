@@ -22,16 +22,16 @@ import {
 import { COMPANION_CONFIG_GROUPS, diningSettings, isLifeSegmentSpeakMode, type CompanionConfig, type SelfBeliefsOrder } from './config.ts';
 import { buildDiningEnvLine, readActiveDiningSession, readDiningNow, readDiningState, readPantry, writeDiningState, writePantry } from './dining/store.ts';
 import { attachDiningDrawPhotos, handleCompanionDiningTool, recordDiningSpeech, type DiningToolContext } from './dining/service.ts';
-import { DINING_MODES, DINING_SLOTS, type DiningMealRecord, type MarketKind } from './dining/types.ts';
+import { DINING_MODES, DINING_SLOTS, isDrinkName, type DiningMealRecord, type MarketKind } from './dining/types.ts';
 import { searchNearbyMarkets } from './dining/nearby-market.ts';
 import { diningQuickPicks, eatDuringOuting } from './dining/outing-bridge.ts';
-import { editDiningMeal, readDiningDishDetail, readDiningPanel, updateDiningCollection } from './dining/panel.ts';
+import { addStandaloneLeftover, editDiningMeal, readDiningDishDetail, readDiningPanel, updateDiningCollection, usePantryItem } from './dining/panel.ts';
 import { availableLeftovers, remainingLeftovers } from './dining/market.ts';
 import { buildManualDiningPulse, evaluateDiningPulse } from './dining/pulse.ts';
 import { POSTCARD_GUIDE } from './life/postcard.ts';
 import {
   applyDiningDishSticker, diningDecoration, leaveRoomNoteForLeftover, placeDiningDishInRoom, removeDiningDishFromRoom,
-  syncRoomOnDiningFinish, syncRoomOnDiningStart,
+  removeRoomNoteForLeftover, syncRoomOnDiningFinish, syncRoomOnDiningStart,
 } from './dining/room-bridge.ts';
 import {
   advance, agendaLine, createInitialState, currentItem, generateAgenda, isSleeping, moodLabel,
@@ -1055,6 +1055,7 @@ export class CompanionWorld implements World {
         shot: typeof payload.shot === 'string' ? payload.shot : undefined,
         light: typeof payload.light === 'string' ? payload.light : undefined,
         style: typeof payload.style === 'string' ? payload.style : undefined,
+        loraWeightPreset: typeof payload.loraWeightPreset === 'string' ? payload.loraWeightPreset : undefined,
         extraLoras: parseExtraLoras(payload.extraLoras),
         negative: typeof payload.negative === 'string' ? payload.negative : undefined,
         sourceFile: typeof payload.sourceFile === 'string' ? payload.sourceFile : undefined,
@@ -1084,6 +1085,7 @@ export class CompanionWorld implements World {
           shot: typeof payload.shot === 'string' ? payload.shot : undefined,
           light: typeof payload.light === 'string' ? payload.light : undefined,
           style: typeof payload.style === 'string' ? payload.style : undefined,
+          loraWeightPreset: typeof payload.loraWeightPreset === 'string' ? payload.loraWeightPreset : undefined,
           size: typeof payload.size === 'string' ? payload.size : undefined,
           aspectRatio: typeof payload.aspectRatio === 'string' ? payload.aspectRatio : undefined,
           count: typeof payload.count === 'number' ? payload.count : 1,
@@ -1673,7 +1675,13 @@ export class CompanionWorld implements World {
     if (method.startsWith('dining_meal_')) return editDiningMeal(dir, method, p);
     if (['dining_pantry_remove', 'dining_leftover_remove', 'dining_profile_update', 'dining_wish_add', 'dining_wish_toggle',
       'dining_wish_delete', 'dining_dish_delete', 'dining_dish_like', 'dining_favorite_market_set', 'dining_market_collect_outing',
-      'dining_ingredient_save', 'dining_ingredient_delete'].includes(method)) return updateDiningCollection(dir, method, p);
+      'dining_ingredient_save', 'dining_ingredient_delete'].includes(method)) {
+      const res = updateDiningCollection(dir, method, p) as { removedRoomNoteId?: string };
+      if (method === 'dining_leftover_remove' && cfg.builtinRoomEnabled && res?.removedRoomNoteId) {
+        removeRoomNoteForLeftover(dir, res.removedRoomNoteId);
+      }
+      return res;
+    }
     if (['dining_dish_set_sticker', 'dining_dish_place_room', 'dining_dish_remove_room'].includes(method)) {
       if (!cfg.builtinRoomEnabled && (method !== 'dining_dish_set_sticker' || p.placeInRoom === true)) {
         throw new Error('内置小房间未开启');
@@ -1704,6 +1712,31 @@ export class CompanionWorld implements World {
       const item = applyDiningDishSticker(dir, key, asset, cfg.builtinRoomEnabled && p.placeInRoom === undefined);
       return { ok: true, ...item, ...(p.placeInRoom === true && { placement: placeDiningDishInRoom(dir, key, opts) }) };
     }
+    if (method === 'dining_leftover_add') {
+      const result = addStandaloneLeftover(this.diningContext(p), p);
+      if (cfg.builtinRoomEnabled && p.leaveRoomNote !== false) {
+        leaveRoomNoteForLeftover(dir, result.leftover);
+      }
+      const notify = p.notify !== false;
+      const pushMsg = [
+        '【朝暮小灶 · 暖心留饭】主人单独往冰箱暖心格里给你留了一份「' + result.leftover.dishName + '」，还留了纸条：「' + result.leftover.note + '」。',
+        '现在想吃或者等饿了、到饭点时，随时可以调用 companion_dining(action="eat", mode="leftover", dish="' + result.leftover.dishName + '") 热来吃，先自然回应他一声吧～',
+      ].join('\n');
+      const delivered = notify && await this.pushInternalEvent('companion.dining.leftover', pushMsg, { leftoverId: result.leftover.id }, 'flush');
+      const pantry = readPantry(dir);
+      const message = notify
+        ? (delivered
+          ? '已把「' + result.leftover.dishName + '」放进冰箱暖心格，并告诉她啦。'
+          : '已把「' + result.leftover.dishName + '」放进冰箱暖心格（伴侣暂未确认收到通知，她下次上线也能看到）。')
+        : '已静悄悄把「' + result.leftover.dishName + '」放进冰箱暖心格，等她自己发现吧～';
+      return { ok: true, leftover: result.leftover, pantry, shortIngredients: result.shortIngredients, delivered, message };
+    }
+    if (method === 'dining_pantry_use') {
+      const res = usePantryItem(dir, p);
+      const delivered = p.notify !== false
+        && await this.pushInternalEvent('companion.dining.interact', res.eventText, { itemId: res.item.id, mode: res.mode }, 'flush');
+      return { ok: true, mode: res.mode, item: res.item, pantry: res.pantry, delivered, message: res.message };
+    }
     if (method === 'dining_leftover_claim') {
       const pantry = readPantry(dir);
       const now = Date.now();
@@ -1711,9 +1744,11 @@ export class CompanionWorld implements World {
       if (!item) throw new Error('暖心格里没有这份留饭，或已领取、已过期');
       item.eatenAt = now;
       writePantry(dir, pantry);
-      const message = ['主人吃掉了你留在冰箱暖心格的「' + item.dishName + '」。' + trimText(p.note),
+      const claimVerb = isDrinkName(item.dishName) ? '喝掉了' : '吃掉了';
+      const claimNote = trimText(p.note, 200);
+      const message = ['主人' + claimVerb + '你留在冰箱暖心格的「' + item.dishName + '」' + (claimNote ? '，还说：「' + claimNote + '」' : '。'),
         remainingLeftovers(pantry, now, false)].filter(Boolean).join('\n');
-      const delivered = p.notify !== false && await this.pushInternalEvent('companion.dining.leftover', message, { leftoverId: item.id });
+      const delivered = p.notify !== false && await this.pushInternalEvent('companion.dining.leftover', message, { leftoverId: item.id }, 'flush');
       return { ok: true, leftover: item, message, delivered };
     }
     const state = readDiningState(dir);

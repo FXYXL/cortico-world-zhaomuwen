@@ -3,12 +3,12 @@ import { readMilestones, upsertMilestone } from '../life/milestones.ts';
 import { readOutingState } from '../outing/store.ts';
 import { readGalleryRecords } from '../studio/imggen-store.ts';
 import { localParts } from '../time.ts';
-import { catalog, clean, locked, lookup, sortMenu, unavailable, words, type Args } from './catalog.ts';
+import { catalog, clean, cleanDish, creativeDish, locked, lookup, sortMenu, unavailable, words, type Args } from './catalog.ts';
 import { seasonalMenu } from './seasonal.ts';
 import { dishStatistics, tasteRadars } from './taste-profile.ts';
-import { diningWeather } from './kitchen.ts';
+import { diningWeather, toRef } from './kitchen.ts';
 import { findIngredient } from './ingredients.ts';
-import { missing, refreshMarket, rankDishes, rollPicks, rollTableCombo } from './market.ts';
+import { availableLeftovers, consume, missing, names, refreshMarket, rankDishes, rollPicks, rollTableCombo } from './market.ts';
 import { collectMarketOuting, normalizeMarket, savedMarkets } from './nearby-market.ts';
 import { diningStickerUrls, removeDiningDishFromRoom } from './room-bridge.ts';
 import { SECRET_DISHES, secretVariant } from './secrets.ts';
@@ -18,7 +18,7 @@ import {
   readCustomDishes, readDiningProfile, readDiningState, readPantry, writeCustomDishes, writeDiningProfile,
   writeDiningState, writePantry,
 } from './store.ts';
-import { TASTE_AXES, type DiningSession, type DiningState, type TasteAxis } from './types.ts';
+import { isDrinkName, TASTE_AXES, type DiningLeftover, type DiningSession, type DiningState, type TasteAxis } from './types.ts';
 
 export function readDiningPanel(ctx: DiningToolContext, method: string, p: Args) {
   if (ctx.builtinDiningEnabled === false) throw new Error('朝暮小灶未开启');
@@ -121,9 +121,9 @@ export function updateDiningCollection(dir: string, method: string, p: Args) {
     const index = pantry.leftovers.findIndex(i => i.id === clean(p.leftoverId) && i.eatenAt === undefined
       && (i.target === 'companion' || (i.expiresAt !== undefined && i.expiresAt <= Date.now())));
     if (index < 0) throw new Error('只能收回自己留给她的未领留饭，或清理已过期的留饭');
-    pantry.leftovers.splice(index, 1);
+    const [removed] = pantry.leftovers.splice(index, 1);
     writePantry(dir, pantry);
-    return { ok: true, pantry };
+    return { ok: true, pantry, removedRoomNoteId: removed?.roomNoteId };
   }
   if (method === 'dining_pantry_remove') {
     const pantry = readPantry(dir);
@@ -339,4 +339,92 @@ export function editDiningMeal(dir: string, method: string, p: Args) {
   } else throw new Error('未知的食记操作');
   writeDiningState(dir, state);
   return { ok: true, meal };
+}
+
+/** 主人不开启餐桌会话，直接往冰箱暖心格单独给伴侣留一份饭。 */
+export function addStandaloneLeftover(ctx: DiningToolContext, p: Args) {
+  if (ctx.builtinDiningEnabled === false) throw new Error('朝暮小灶未开启');
+  const dir = ctx.dataDir;
+  const now = (ctx.now ?? new Date()).getTime();
+  const state = readDiningState(dir);
+  const index = ingredientIndex(dir);
+  const pantry = readPantry(dir, index);
+  const raw = cleanDish(p.dish ?? p.dishId ?? p.name);
+  if (!raw) throw new Error('请填写要留给她的菜名或点心');
+  if (locked(state, raw)) throw new Error(unavailable);
+  if (availableLeftovers(pantry, now, true).length >= 20) {
+    throw new Error('暖心留饭格里已经留了 20 份啦，先等她吃掉几份或收回一些吧');
+  }
+  const dishes = catalog(dir, state, index);
+  const recipe = lookup(dishes, raw);
+  const food = recipe ? undefined : findIngredient(raw, index);
+  const serving = recipe
+    ? toRef(recipe)
+    : toRef(creativeDish(food?.name ?? raw, food ? [food.id] : [], 'leftover-' + randomUUID().slice(0, 8), index, false));
+  const shortIds = p.consumePantry === true && serving.ingredients.length
+    ? [...new Set(consume(pantry, serving.ingredients))]
+    : [];
+  const note = clean(p.note ?? p.text, 200) || '给你留了一份，想吃的时候热一下就好。';
+  const leftover: DiningLeftover = {
+    id: randomUUID(),
+    dishName: serving.name,
+    dishId: serving.id,
+    dish: serving,
+    by: '主人',
+    target: 'companion',
+    note,
+    createdAt: now,
+  };
+  pantry.leftovers.push(leftover);
+  writePantry(dir, pantry);
+  const shortIngredients = shortIds.length ? names(shortIds, index).split('、').filter(Boolean) : [];
+  return { leftover, pantry, shortIngredients };
+}
+
+/** 主人从冰箱随手吃/喝掉 1 份食材，或喊伴侣帮忙把这份食材热/弄来吃喝。 */
+export function usePantryItem(dir: string, p: Args) {
+  const index = ingredientIndex(dir);
+  const pantry = readPantry(dir, index);
+  const itemId = clean(p.itemId ?? p.id);
+  const pos = pantry.items.findIndex(i => i.id === itemId);
+  if (pos < 0) throw new Error('冰箱里没有这份食材，可能已经被用掉啦');
+  const item = pantry.items[pos];
+  const mode = p.mode === 'ask' ? 'ask' : 'eat';
+  const note = clean(p.note ?? p.text, 200);
+  const zoneLabel = { fridge: '冷藏层', freezer: '冷冻层', pantry: '常温层' }[item.zone] ?? '冰箱';
+  const drink = isDrinkName(item.name);
+  const sourceText = item.sourceMarket ? '从「' + item.sourceMarket + '」买回来的' : '';
+
+  if (mode === 'eat') {
+    const consumed = { ...item };
+    if (item.qty > 1) item.qty -= 1;
+    else pantry.items.splice(pos, 1);
+    writePantry(dir, pantry);
+    const verb = drink ? '倒来喝掉了' : '吃掉了';
+    const eventText = '【朝暮小灶 · 翻冰箱】主人顺手从冰箱' + zoneLabel + '拿了 1 份' + sourceText + '「' + consumed.name + '」' + verb
+      + (note ? '，还说：「' + note + '」' : '。') + '快自然接一句聊聊吧～';
+    return {
+      ok: true,
+      mode,
+      item: consumed,
+      pantry,
+      eventText,
+      message: '已随手' + (drink ? '喝' : '吃') + '掉 1 份「' + consumed.name + '」。',
+    };
+  }
+
+  const suggestDish = drink && !/^(热|温|冰)/.test(item.name) ? '热' + item.name : item.name;
+  const eventText = [
+    '【朝暮小灶 · 翻冰箱求助】主人看了看冰箱' + zoneLabel + '里' + sourceText + '「' + item.name + '」，想请你帮他弄来' + (drink ? '喝' : '吃')
+      + (note ? '，并说：「' + note + '」' : '。'),
+    '可以直接调用 companion_dining(action="feed", forOwner=true, dish="' + suggestDish + '", note="...") 帮他备好放进冰箱暖心格（会自动用掉冰箱里的' + item.name + '），也可以用 cook(ingredients=["' + item.name + '"]) 一起开小灶，快回他一声吧～',
+  ].join('\n');
+  return {
+    ok: true,
+    mode,
+    item,
+    pantry,
+    eventText,
+    message: '已喊她帮你把「' + item.name + '」弄来' + (drink ? '喝' : '吃') + '啦～',
+  };
 }

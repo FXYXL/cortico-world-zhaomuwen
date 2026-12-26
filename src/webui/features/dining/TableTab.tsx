@@ -1,5 +1,5 @@
 import { useEffect, useReducer, useRef, useState } from 'react';
-import { Check, ChevronDown, Cookie, Dices, Handshake, Pencil, Plus, Send, Sparkles, UtensilsCrossed, X } from 'lucide-react';
+import { Check, ChevronDown, Cookie, Dices, Handshake, Pencil, Plus, Refrigerator, Send, Sparkles, UtensilsCrossed, X } from 'lucide-react';
 import { DINING_MODES, DINING_SLOTS, STEPS } from '../../../dining/types.ts';
 import type { CookRole, DiningInteraction, DiningRollResult, DiningSession, ForWho, Ingredient } from '../../api/types.ts';
 import { toErrorMessage } from '../../api/client.ts';
@@ -8,7 +8,7 @@ import { actionBasketReducer, initialActionBasket } from '../outing/presentation
 import { localDateTime, TripPhoto } from '../outing/Shared.tsx';
 import type { DiningProps } from './DiningView.tsx';
 import { useMenu } from './MenuTab.tsx';
-import { Choices, ConversationLine, DishStickerThumb, IngredientPicker, PhotoActions, roles, SelectField } from './Shared.tsx';
+import { Choices, ClaimLeftoverAction, ConversationLine, DishStickerThumb, IngredientPicker, LeaveLeftoverForm, PhotoActions, roles, SelectField } from './Shared.tsx';
 
 const ways = { cook: '自己下厨', delivery: '叫外卖', dine_out: '外面吃一顿' };
 const rollTitles = { cook: '① 冰箱现做', delivery: '② 懒人外卖', dine_out: '③ 出门探店' };
@@ -184,6 +184,23 @@ function QuickBiteBox({ data, busy, run, petName = '伴侣' }: DiningProps) {
           maxLength={200} value={note} onChange={e => setNote(e.target.value)} />
         <button className="cw-btn is-sm is-primary" disabled={busy || !dish.trim()}>递给她一口</button>
       </form>
+    </div>}
+  </section>;
+}
+
+function LeaveLeftoverBox(props: DiningProps) {
+  const [open, setOpen] = useState(false);
+  const { petName = '伴侣' } = props;
+  return <section className="cw-card cw-stack-sm">
+    <div className="cw-outing-row">
+      <button type="button" className="cw-chip" aria-expanded={open} onClick={() => setOpen(!open)}>
+        <Refrigerator size={14} /> 单独给{petName}留一份饭进冰箱 <ChevronDown size={14} />
+      </button>
+      <small>不用共餐也能提前放进暖心留饭格，支持静悄悄给惊喜</small>
+    </div>
+    {open && <div className="cw-outing-rule">
+      <LeaveLeftoverForm ctx={props.ctx} data={props.data} run={props.run} busy={props.busy} petName={petName}
+        onDone={() => setOpen(false)} onCancel={() => setOpen(false)} />
     </div>}
   </section>;
 }
@@ -675,10 +692,10 @@ export function TableTab(props: DiningProps) {
       <section className="cw-card cw-stack-sm cw-dining-note" key={item.id}>
         <div className="cw-outing-row"><strong className="cw-outing-title">暖心留饭格 · {item.dishName}</strong><small>{item.by} · {localDateTime(item.createdAt)}</small></div>
         <div className="cw-outing-quote">{item.note}</div>
-        <button className="cw-btn is-sm" disabled={busy} onClick={() => run('dining_leftover_claim', { leftoverId: item.id }, '吃到了她留的这一份。')}>吃掉她留的这一份</button>
+        <ClaimLeftoverAction leftoverId={item.id} dishName={item.dishName} busy={busy} run={run} />
       </section>)}
     <SeasonalBanner {...props} />
     {data.session ? <LiveTable key={data.session.id} {...props} session={data.session} />
-      : <><Roll {...props} /><QuickStart {...props} /><QuickBiteBox {...props} /></>}
+      : <><Roll {...props} /><QuickStart {...props} /><QuickBiteBox {...props} /><LeaveLeftoverBox {...props} /></>}
   </>;
 }

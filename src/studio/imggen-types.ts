@@ -27,6 +27,16 @@ export interface ComfyLoraItem {
   trigger?: string;
 }
 
+/** 本地档案专属常驻 LoRA 权重快捷包：只覆盖该档案 comfyDefaultLoras 的权重（设为 0 时本包跳过挂载与触发词）。 */
+export interface ComfyLoraWeightPreset {
+  id: string;
+  name: string;
+  /** 一句话适用场景说明（供面板预览与角色切换时参考）。 */
+  note?: string;
+  /** 按常驻 LoRA 文件名（规范化键）映射的权重覆盖；未包含的新增常驻 LoRA 自动沿用基础默认权重。 */
+  weights: Record<string, number>;
+}
+
 /** 画风 LoRA 快捷包：按架构自动匹配画风 LoRA 与激活词，可选覆盖角色 LoRA 权重防厚涂拔河，云端可降级走风格短语。 */
 export interface StudioStylePreset {
   id: string;
@@ -166,6 +176,10 @@ export interface StudioProfile {
   comfyPromptGuide?: string;
   /** 可选：该档案常驻叠加的画风/辅助 LoRA 列表（人物与服饰 LoRA 由素材库自动按架构联动）。 */
   comfyDefaultLoras?: ComfyLoraItem[];
+  /** 可选：本档案常驻 LoRA 权重快捷包列表（只管常驻 LoRA 权重配比，免去为不同权重多开重复档案）。 */
+  comfyLoraWeightPresets?: ComfyLoraWeightPreset[];
+  /** 可选：本档案当前默认生效的常驻权重包 ID（留空则沿用 comfyDefaultLoras 基础权重）。 */
+  comfyActiveLoraWeightPresetId?: string;
 }
 
 export interface StudioQqConfig {
@@ -336,6 +350,7 @@ export interface StudioGalleryRecord {
   starred?: boolean;
   aspectRatio?: string;
   stylePresetId?: string;
+  loraWeightPresetId?: string;
   extraLoras?: string[];
   seed?: number;
   arch?: string;
@@ -344,6 +359,8 @@ export interface StudioGalleryRecord {
   source: 'tool' | 'panel';
   /** 本次生成使用的画风快捷包名称（可选）。 */
   stylePreset?: string;
+  /** 本次生成使用的档案常驻权重包名称（可选）。 */
+  loraWeightPreset?: string;
   /** 用途分类（缺省视为 'photo' 常规出图，兼容历史数据）。 */
   category?: StudioGalleryCategory;
 }

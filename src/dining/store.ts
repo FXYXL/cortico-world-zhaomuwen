@@ -239,8 +239,13 @@ export function buildDiningEnvLine(dir: string, now = Date.now()) {
   const s = readActiveDiningSession(dir);
   const pantry = readPantry(dir);
   const urgent = [...new Set(pantry.items.filter(i => evaluateFreshness(i, now) === 'urgent').map(i => i.name.slice(0, 10)))];
-  const forCompanion = availableLeftovers(pantry, now, true).length;
+  const forCompanionItems = availableLeftovers(pantry, now, true);
   const forOwner = availableLeftovers(pantry, now, false).length;
+  const forCompanionText = !forCompanionItems.length
+    ? ''
+    : forCompanionItems.length === 1
+      ? '主人留饭「' + forCompanionItems[0].dishName.slice(0, 14) + '」'
+      : '主人留饭「' + forCompanionItems.at(-1)!.dishName.slice(0, 14) + '」等' + forCompanionItems.length + '份';
   const tableLabel = s
     ? (s.stage === 'cooking' ? '灶上' : s.companion ? '共餐' : '独食') + '·'
       + (s.dishes.length > 1 ? s.dishes[0].name.slice(0, 14) + '等' + s.dishes.length + '道' : s.dishes[0].name.slice(0, 16))
@@ -248,7 +253,7 @@ export function buildDiningEnvLine(dir: string, now = Date.now()) {
   const parts = [
     tableLabel,
     urgent.length ? '冰箱临期：' + urgent.slice(0, 3).join('、') : '',
-    forCompanion ? '主人留饭' + forCompanion + '份' : '',
+    forCompanionText,
     forOwner ? '你留给主人' + forOwner + '份' : '',
   ];
   return parts.some(Boolean) ? '小灶：' + parts.filter(Boolean).join('，') : '';

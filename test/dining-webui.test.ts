@@ -348,7 +348,7 @@ test('v2.2 冰箱留饭格按收件人分组并隐藏已吃的份，买菜横幅
   const { rpc } = setup(t);
   const { PantryTab } = await load('dining/PantryTab');
   const empty = render(PantryTab, { data: await rpc('dining_overview') });
-  assert.match(empty, /留饭格空着，双人共餐或独食时可以把好吃的留一份在这里/);
+  assert.match(empty, /留饭格空着，平时也能随时单独给她留一份，或共餐时把好吃的留在这里/);
   assert.doesNotMatch(empty, /cw-dining-market-live/);
   await rpc('dining_eat', { mode: 'delivery', dishes: ['拍黄瓜', '蛋炒饭'], notify: false });
   await rpc('dining_interact', { kind: 'leftover', dish: '拍黄瓜', target: 'owner', text: '回来就能吃', notify: false });
@@ -460,4 +460,37 @@ test('伴侣自己品尝显示为品尝前缀而非投喂，喂给主人保留�
     entry: { at: Date.now(), by: 'companion', target: 'owner', kind: 'feed', dishId: 'd1', note: '递到你嘴边', text: '递到你嘴边', forOwner: false },
   });
   assert.match(feedHtml, /投喂 · 递到你嘴边/);
+});
+
+test('小灶餐桌、冰箱暖心格与菜谱详情均提供独立留饭入口及留饭表单', async t => {
+  const { rpc } = setup(t);
+  const { TableTab } = await load('dining/TableTab');
+  const { PantryTab } = await load('dining/PantryTab');
+  const { DishDetail } = await load('dining/MenuTab');
+  const { LeaveLeftoverForm } = await load('dining/Shared');
+  const data = await rpc<DiningOverviewPayload>('dining_overview');
+  assert.match(render(TableTab, { data, petName: '小鲸鱼' }), /单独给小鲸鱼留一份饭进冰箱/);
+  assert.match(render(PantryTab, { data, petName: '小鲸鱼' }), /暖心留饭格.*给她留一份/s);
+  assert.match(render(DishDetail, { data, dish: data.dishes[0], petName: '小鲸鱼', close: () => {} }), /留一份给她/);
+  const formHtml = render(LeaveLeftoverForm, { data, petName: '小鲸鱼' });
+  assert.match(formHtml, /顺便告诉她一声.*静悄悄放冰箱/s);
+  assert.doesNotMatch(formHtml, /同时在小房间留张便利贴/);
+  assert.match(formHtml, /用家里冰箱食材现做/);
+  assert.match(formHtml, /放进暖心格/);
+  const roomFormHtml = render(LeaveLeftoverForm, {
+    data: { ...data, roomsSummary: [{ id: 'main', name: '温馨主卧' }] },
+    petName: '小鲸鱼',
+  });
+  assert.match(roomFormHtml, /同时在小房间留张便利贴/);
+});
+
+test('暖心留饭格领吃组件按饮品/菜品切换喝吃动词并带附言框，冰箱食材可点击展开操作', async t => {
+  const { rpc } = setup(t);
+  const { ClaimLeftoverAction } = await load('dining/Shared');
+  const { PantryTab } = await load('dining/PantryTab');
+  assert.match(render(ClaimLeftoverAction, { leftoverId: 'l1', dishName: '热牛奶' }), /喝完顺口跟她说一句.*喝掉她留的这一份/s);
+  assert.match(render(ClaimLeftoverAction, { leftoverId: 'l2', dishName: '草莓奶油蛋糕' }), /吃完顺口跟她说一句.*吃掉她留的这一份/s);
+  await rpc('dining_shop', { ingredients: ['牛奶'] });
+  const pantryHtml = render(PantryTab, { data: await rpc<DiningOverviewPayload>('dining_overview'), petName: '雅汐' });
+  assert.match(pantryHtml, /aria-expanded="false"[^>]*>牛奶<\/button>/);
 });

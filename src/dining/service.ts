@@ -19,7 +19,7 @@ import {
   ingredientIndex, readDiningProfile, readDiningState, readPantry, writeDiningProfile, writeDiningState, writePantry,
 } from './store.ts';
 import {
-  STEPS, type DiningDish, type DiningDishRef, type DiningLeftover, type DiningMealRecord, type DiningProfile,
+  isDrinkName, STEPS, type DiningDish, type DiningDishRef, type DiningLeftover, type DiningMealRecord, type DiningProfile,
   type DiningSession, type DiningState, type TasteProfile,
 } from './types.ts';
 
@@ -45,7 +45,7 @@ export interface DiningToolContext {
     onPurchase?: (message: string) => HookResult;
     onStart?: (session: DiningSession) => HookResult;
     onFinish?: (meal: DiningMealRecord, deferred?: DeferredOutingSegment) => HookResult;
-    onLeftover?: (leftover: DiningLeftover, session: DiningSession) => HookResult;
+    onLeftover?: (leftover: DiningLeftover, session?: DiningSession) => HookResult;
   };
 }
 
@@ -295,7 +295,46 @@ export async function handleCompanionDiningTool(ctx: DiningToolContext, args: Ar
     anniversary: ctx.isAnniversary?.(date), outing: !!ctx.outingPlace,
   };
   if (action === 'feed') {
-    if (!session) return '先开饭，再分一口吧。';
+    const forOwner = args.forOwner === true;
+    if (!session) {
+      if (!forOwner) return '先开饭，再分一口吧；如果想不开餐直接给主人留一份饭或热杯饮品，请传 forOwner=true 和 dish。';
+      const rawDish = cleanDish(dish || keys[0]);
+      if (!rawDish) return '没开餐时单独留饭，请用 dish 写明留给主人的菜名或饮品（如热牛奶、糖炒栗子）。';
+      if (locked(state, rawDish)) return unavailable;
+      if (availableLeftovers(pantry, now, false).length >= 20) {
+        return '冰箱暖心格里留给主人的已经满 20 份啦，先等主人吃掉几份吧。';
+      }
+      const recipe = lookup(dishes, rawDish);
+      let serving: DiningDishRef;
+      if (recipe) {
+        serving = toRef(recipe);
+      } else {
+        const directFood = findIngredient(rawDish, index);
+        const pantryMatches = directFood ? [directFood.id] : [...pantry.items]
+          .sort((a, b) => b.name.length - a.name.length)
+          .filter(item => item.qty > 0 && rawDish.includes(item.name))
+          .map(item => item.ingredientId);
+        const extraIds = ingredientIds(args.ingredients, index) ?? [];
+        const matchedIds = [...new Set([...pantryMatches, ...extraIds])];
+        serving = toRef(creativeDish(rawDish, matchedIds, 'leftover-' + randomUUID().slice(0, 8), index, false));
+      }
+      // 如果冰箱里刚好有对应食材，顺手用掉 1 份，缺料也不阻断。
+      const inStockIds = [...new Set(serving.ingredients)].filter(id => pantry.items.some(i => i.ingredientId === id && i.qty > 0));
+      if (inStockIds.length) consume(pantry, inStockIds);
+      const usedText = inStockIds.length ? '（顺手用了冰箱里的' + names(inStockIds, index) + '）' : '';
+      const verb = isDrinkName(serving.name) ? '喝' : '吃';
+      const leftover: DiningLeftover = {
+        id: randomUUID(), dishName: serving.name, dishId: serving.id, dish: serving,
+        by: clean(ctx.petName, 40) || '伴侣', target: 'owner',
+        note: note || '给你留了一份，想' + verb + '的时候记得尝尝。', createdAt: now,
+      };
+      pantry.leftovers.push(leftover);
+      writePantry(dir, pantry);
+      ctx.hooks?.onChange?.();
+      await ctx.hooks?.onLeftover?.(leftover);
+      return '已把「' + serving.name + '」放进冰箱暖心格留给主人' + usedText + '。' + leftover.note
+        + '\n主人可以在小灶顶部或冰箱暖心格一键' + verb + '掉这一份～';
+    }
     if (session.stage === 'cooking') return servingText(session);
     // 存成私房菜后，桌上和留饭格里的原菜仍保留自由下厨时的编号。
     let serving = dish ? session.dishes.find(d => d.id === dish || d.name === dish) : session.dishes[0];
@@ -305,7 +344,6 @@ export async function handleCompanionDiningTool(ctx: DiningToolContext, args: Ar
     }
     if (!serving) return '这道菜不在桌上。';
     const guide = '可以继续互动，吃满足了就用 finish 收桌写食记打分（rating 1–5），特别对胃口的话也能用 profile 收藏。';
-    const forOwner = args.forOwner === true;
     const leaving = forOwner || (ctx.fromPanel === true && args.kind === 'leftover');
     if (leaving && session.mode === 'leftover') return '这一份留饭已经领过啦。';
     const galleryId = clean(args.galleryId, 160);

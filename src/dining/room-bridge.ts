@@ -1,10 +1,10 @@
 import {
-  addRoomNote, listRoomSpaces, MAIN_ROOM_ID, readRoomAssetDataUrl, readRoomState, writeRoomState,
+  addRoomNote, deleteRoomNote, listRoomSpaces, MAIN_ROOM_ID, readRoomAssetDataUrl, readRoomState, writeRoomState,
 } from '../room/store.ts';
 import type { RoomObject } from '../room/types.ts';
 import { catalog, lookup, unavailable } from './catalog.ts';
 import { readDiningState, readPantry, writeDiningState, writePantry } from './store.ts';
-import type { DiningLeftover, DiningMealRecord, DiningSession } from './types.ts';
+import { isDrinkName, type DiningLeftover, type DiningMealRecord, type DiningSession } from './types.ts';
 
 export function syncRoomOnDiningStart(dataDir: string, session: DiningSession) {
   const state = readRoomState(dataDir);
@@ -44,12 +44,19 @@ export function leaveRoomNoteForLeftover(dataDir: string, leftover: DiningLeftov
   const pantry = readPantry(dataDir);
   const saved = pantry.leftovers.find(i => i.id === leftover.id);
   if (!saved || saved.roomNoteId) return saved?.roomNoteId;
+  const by = leftover.target === 'companion' ? 'owner' : 'companion';
+  const verb = isDrinkName(leftover.dishName) ? '喝' : '吃';
   const { note } = addRoomNote(dataDir, {
-    by: 'companion', text: '给你留了「' + leftover.dishName + '」在冰箱暖心格里啦，回来记得吃~ ' + leftover.note,
+    by, text: '给你留了「' + leftover.dishName + '」在冰箱暖心格里啦，回来记得' + verb + '~ ' + leftover.note,
   });
   saved.roomNoteId = leftover.roomNoteId = note.id;
   writePantry(dataDir, pantry);
   return note.id;
+}
+
+export function removeRoomNoteForLeftover(dataDir: string, roomNoteId?: string) {
+  if (!roomNoteId) return;
+  deleteRoomNote(dataDir, roomNoteId);
 }
 
 export function diningDecoration(dir: string, key: string) {

@@ -161,6 +161,8 @@ export function ImggenView({ ctx, petDisplayName, initialSubTab }: ModuleRuntime
   const [shot, setShot] = useState<string>('');
   const [light, setLight] = useState<string>('');
   const [selectedStyleId, setSelectedStyleId] = useState<string>('');
+  const [selectedLoraPresetId, setSelectedLoraPresetId] = useState<string>('');
+  const pendingReuseLoraPresetRef = useRef<{ profileId: string; presetId: string } | null>(null);
   const [styleModalOpen, setStyleModalOpen] = useState<boolean>(false);
   const [size, setSize] = useState<string>('');
   const [batchCount, setBatchCount] = useState(1);
@@ -220,6 +222,8 @@ export function ImggenView({ ctx, petDisplayName, initialSubTab }: ModuleRuntime
     loras?: Array<{ file: string; strength: number; trigger: string }>;
     loraNotes?: string[];
     stylePreset?: string;
+    loraWeightPreset?: string;
+    loraWeightPresetId?: string;
     refs: Array<{ name: string; note: string }>;
     outfitNote: string;
     missing: string[];
@@ -532,8 +536,25 @@ export function ImggenView({ ctx, petDisplayName, initialSubTab }: ModuleRuntime
   }, [data, profileId]);
 
   const isLocalProfile = activeProfile?.backend === 'comfyui';
+  const activeWeightPresets = isLocalProfile ? (activeProfile?.comfyLoraWeightPresets ?? []) : [];
   const drawComfyUrl = isLocalProfile ? activeProfile.comfyUrl || 'http://127.0.0.1:8188' : undefined;
   const comfyProbe = tab === 'draw' && drawComfyUrl && lastProbe?.url !== drawComfyUrl ? null : lastProbe?.result ?? null;
+
+  // 切换试画档案或档案默认权重包变更时，同步重置试画区选中的常驻权重包，避免跨档案串台。
+  useEffect(() => {
+    if (!activeProfile || activeProfile.backend !== 'comfyui') {
+      setSelectedLoraPresetId('');
+      return;
+    }
+    const pending = pendingReuseLoraPresetRef.current;
+    if (pending && pending.profileId === activeProfile.id) {
+      pendingReuseLoraPresetRef.current = null;
+      const valid = pending.presetId && (activeProfile.comfyLoraWeightPresets ?? []).some((w) => w.id === pending.presetId);
+      setSelectedLoraPresetId(valid ? pending.presetId : (activeProfile.comfyActiveLoraWeightPresetId ?? ''));
+      return;
+    }
+    setSelectedLoraPresetId(activeProfile.comfyActiveLoraWeightPresetId ?? '');
+  }, [activeProfile?.id, activeProfile?.backend, activeProfile?.comfyActiveLoraWeightPresetId]);
 
   const profileSupportsRedraw = useCallback(
     (p: StudioProfile | null | undefined): boolean => {
@@ -752,10 +773,21 @@ export function ImggenView({ ctx, petDisplayName, initialSubTab }: ModuleRuntime
     setTab('draw');
   };
 
-  /** 从历史相册一键复用原图参数（档案、提示词、尺寸、画风、人物/服饰/场景，不带重绘底图）。 */
+  /** 从历史相册一键复用原图参数（档案、提示词、尺寸、画风、常驻权重包、人物/服饰/场景，不带重绘底图）。 */
   const handleReuseGalleryParams = (rec: StudioGalleryRecord) => {
-    if (rec.profileId && data?.settings.profiles.some((p) => p.id === rec.profileId)) {
-      setProfileId(rec.profileId);
+    const targetProfile = rec.profileId
+      ? data?.settings.profiles.find((p) => p.id === rec.profileId) ?? activeProfile
+      : activeProfile;
+    const targetWeightPresets = targetProfile?.backend === 'comfyui' ? (targetProfile.comfyLoraWeightPresets ?? []) : [];
+    const weightName = rec.loraWeightPreset || rec.keywords?.loraWeightPreset;
+    const matchedWeight = targetWeightPresets.find((w) => w.id === rec.loraWeightPresetId)
+      ?? targetWeightPresets.find((w) => w.name === weightName || w.id === weightName);
+    const nextWeightPresetId = matchedWeight?.id ?? '';
+    if (targetProfile && targetProfile.id !== profileId) {
+      pendingReuseLoraPresetRef.current = { profileId: targetProfile.id, presetId: nextWeightPresetId };
+      setProfileId(targetProfile.id);
+    } else {
+      setSelectedLoraPresetId(nextWeightPresetId);
     }
     setPrompt(rec.prompt);
     setSize(rec.aspectRatio || (rec.width && rec.height ? `${rec.width}x${rec.height}` : ''));
@@ -782,7 +814,7 @@ export function ImggenView({ ctx, petDisplayName, initialSubTab }: ModuleRuntime
     setRedrawSourceFile('');
     setRedrawSourcePreview('');
     setRedrawUploadDataUrl('');
-    showToast(`已复用「${rec.filename}」的档案、提示词与画风参数，改几句就能再抽一张`);
+    showToast(`已复用「${rec.filename}」的档案、提示词与画风/权重参数，改几句就能再抽一张`);
     setTab('draw');
   };
 
@@ -806,6 +838,13 @@ export function ImggenView({ ctx, petDisplayName, initialSubTab }: ModuleRuntime
       shot,
       light,
       ...(selectedStyleId ? { style: selectedStyleId } : {}),
+      ...(isLocalProfile && activeWeightPresets.length > 0
+        ? selectedLoraPresetId
+          ? { loraWeightPreset: selectedLoraPresetId }
+          : activeProfile?.comfyActiveLoraWeightPresetId
+            ? { loraWeightPreset: 'default' }
+            : {}
+        : {}),
       size: size.trim() || undefined,
       count: 1,
       ...(negative.trim() ? { negative: negative.trim() } : {}),
@@ -849,6 +888,8 @@ export function ImggenView({ ctx, petDisplayName, initialSubTab }: ModuleRuntime
         loras?: Array<{ file: string; strength: number; trigger: string }>;
         loraNotes?: string[];
         stylePreset?: string;
+        loraWeightPreset?: string;
+        loraWeightPresetId?: string;
         refs: Array<{ name: string; note: string }>;
         outfitNote: string;
         missing: string[];
@@ -1126,6 +1167,32 @@ export function ImggenView({ ctx, petDisplayName, initialSubTab }: ModuleRuntime
       setData((prev) => (prev ? { ...prev, settings: res.settings, ...(res.profileKeyStatuses ? { profileKeyStatuses: res.profileKeyStatuses } : {}) } : prev));
       setProfileId(res.settings.activeProfileId);
       showToast('已保存生图档案与通道设置');
+    } catch (err) {
+      setError(toErrorMessage(err));
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleSetProfileDefaultWeightPreset = async (nextPresetId: string) => {
+    if (!data || !activeProfile || activeProfile.backend !== 'comfyui') return;
+    setSaving(true);
+    setError('');
+    try {
+      const nextProfiles = data.settings.profiles.map((p) => (
+        p.id === activeProfile.id
+          ? { ...p, comfyActiveLoraWeightPresetId: nextPresetId || undefined }
+          : p
+      ));
+      const res = await ctx.invoke<{ settings: StudioImggenSettings }>(
+        'studio_imggen_save_settings',
+        [{ ...data.settings, profiles: nextProfiles }],
+      );
+      setData((prev) => (prev ? { ...prev, settings: res.settings } : prev));
+      const label = nextPresetId
+        ? (activeProfile.comfyLoraWeightPresets ?? []).find((w) => w.id === nextPresetId)?.name || nextPresetId
+        : '基础默认';
+      showToast(`已将「${activeProfile.name}」的默认常驻权重包设为「${label}」`);
     } catch (err) {
       setError(toErrorMessage(err));
     } finally {
@@ -1809,6 +1876,53 @@ export function ImggenView({ ctx, petDisplayName, initialSubTab }: ModuleRuntime
               </button>
             </div>
 
+            {/* 本档案常驻权重包一键单选栏（仅当前本地档案配了权重包时展示） */}
+            {isLocalProfile && activeWeightPresets.length > 0 && (
+              <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                <span style={{ fontSize: 12, fontWeight: 600, color: 'var(--cw-ink-2)', display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+                  <Sliders size={13} /> 常驻权重包
+                </span>
+                <button
+                  type="button"
+                  className={`cw-pill${!selectedLoraPresetId ? ' is-selected tone-accent' : ''}`}
+                  style={{ cursor: 'pointer', border: '1px solid var(--cw-border)' }}
+                  onClick={() => setSelectedLoraPresetId('')}
+                >
+                  基础默认{!activeProfile?.comfyActiveLoraWeightPresetId ? ' · 默认' : ''}
+                </button>
+                {activeWeightPresets.map((wp) => {
+                  const isSel = selectedLoraPresetId === wp.id;
+                  const isDef = activeProfile?.comfyActiveLoraWeightPresetId === wp.id;
+                  const summary = Object.entries(wp.weights)
+                    .map(([k, v]) => `${k.split('/').pop()}:${v === 0 ? '禁用' : v}`)
+                    .join('、');
+                  const tip = [wp.note || '', summary ? `权重覆写：${summary}` : '沿用基础默认权重'].filter(Boolean).join(' · ');
+                  return (
+                    <button
+                      key={wp.id}
+                      type="button"
+                      className={`cw-pill${isSel ? ' is-selected tone-accent' : ''}`}
+                      style={{ cursor: 'pointer', border: '1px solid var(--cw-border)' }}
+                      title={tip || wp.name}
+                      onClick={() => setSelectedLoraPresetId(isSel ? '' : wp.id)}
+                    >
+                      {wp.name}{isDef ? ' · 默认' : ''}
+                    </button>
+                  );
+                })}
+                {selectedLoraPresetId !== (activeProfile?.comfyActiveLoraWeightPresetId ?? '') && (
+                  <button
+                    type="button"
+                    className="cw-btn is-sm is-ghost"
+                    disabled={saving}
+                    onClick={() => void handleSetProfileDefaultWeightPreset(selectedLoraPresetId)}
+                  >
+                    设为本档案默认
+                  </button>
+                )}
+              </div>
+            )}
+
             {/* 本地 ComfyUI 专属微调与图生图重绘区 */}
             {isLocalProfile && (
               <div
@@ -2065,6 +2179,7 @@ export function ImggenView({ ctx, petDisplayName, initialSubTab }: ModuleRuntime
                     : `最终拼出的云端提示词（共 ${previewPrompt.refs.length} 张参考图）`}
                 </b>
                 <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center' }}>
+                  {previewPrompt.loraWeightPreset && <span className="cw-pill tone-ok">权重包：{previewPrompt.loraWeightPreset}</span>}
                   {previewPrompt.stylePreset && <span className="cw-pill tone-ok">画风：{previewPrompt.stylePreset}</span>}
                   {previewPrompt.outfitNote && <span className="cw-pill tone-accent">{previewPrompt.outfitNote}</span>}
                 </div>
@@ -2308,8 +2423,9 @@ export function ImggenView({ ctx, petDisplayName, initialSubTab }: ModuleRuntime
                         >
                           {rec.prompt}
                         </div>
-                        {(rec.outfits.length > 0 || rec.scene || rec.qqNote) && (
+                        {(rec.outfits.length > 0 || rec.scene || rec.loraWeightPreset || rec.qqNote) && (
                           <div style={{ display: 'flex', gap: 4, flexWrap: 'wrap' }}>
+                            {rec.loraWeightPreset && <span className="cw-tag">权重包:{rec.loraWeightPreset}</span>}
                             {rec.outfits.map((o) => <span key={o} className="cw-tag">{o}</span>)}
                             {rec.scene && <span className="cw-tag">{rec.scene}</span>}
                             {rec.qqNote && <span className="cw-time">{rec.qqNote}</span>}

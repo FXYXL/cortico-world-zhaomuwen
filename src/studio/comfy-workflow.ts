@@ -1026,6 +1026,8 @@ export interface RenderCustomWorkflowInput {
   scheduler: string;
   denoise: number;
   loras: Array<{ file: string; strength: number }>;
+  /** 权重包设为 0 而跳过的 LoRA 规范化键：若自定义工作流硬编码了同名 LoRA 节点且未被其他层重新启用，则同步置 0。 */
+  disabledLoraKeys?: ReadonlyArray<string>;
   uploadedImages?: string[];
   arch: ComfyArchKind;
   notesOut?: string[];
@@ -1143,8 +1145,19 @@ export function renderCustomComfyWorkflow(input: RenderCustomWorkflowInput): Com
     });
   }
 
-  // 清理空 LoRA 并动态串联其余 LoRA
+  // 清理空 LoRA 并动态串联其余 LoRA；若工作流里已有硬编码同名 LoRA 节点则按权重包/最新权重原地覆写。
   pruneEmptyLoraNodes(graph);
+  const activeKeys = new Set(input.loras.map((l) => comfyLoraKey(l.file)));
+  const disabledKeys = new Set((input.disabledLoraKeys ?? []).map((k) => comfyLoraKey(k)).filter((k) => k && !activeKeys.has(k)));
+  if (disabledKeys.size > 0) {
+    for (const node of Object.values(graph)) {
+      if (node.class_type !== 'LoraLoaderModelOnly' && node.class_type !== 'LoraLoader') continue;
+      const key = comfyLoraKey(String(node.inputs?.lora_name ?? ''));
+      if (!disabledKeys.has(key)) continue;
+      node.inputs.strength_model = 0;
+      if (node.class_type === 'LoraLoader') node.inputs.strength_clip = 0;
+    }
+  }
   let tailModelId: string | null = null;
   for (const lora of input.loras) {
     const gotArch = inferLoraArchFromName(lora.file);
@@ -1152,12 +1165,15 @@ export function renderCustomComfyWorkflow(input: RenderCustomWorkflowInput): Com
       input.notesOut?.push(`LoRA「${lora.file}」属于 ${gotArch}，与当前架构 ${input.arch} 不匹配，已跳过`);
       continue;
     }
+    const targetKey = comfyLoraKey(lora.file);
     const existing = Object.entries(graph).find(
       ([, n]) =>
         (n.class_type === 'LoraLoaderModelOnly' || n.class_type === 'LoraLoader')
-        && String(n.inputs?.lora_name ?? '') === lora.file,
+        && comfyLoraKey(String(n.inputs?.lora_name ?? '')) === targetKey,
     );
     if (existing) {
+      existing[1].inputs.strength_model = lora.strength;
+      if (existing[1].class_type === 'LoraLoader') existing[1].inputs.strength_clip = lora.strength;
       tailModelId = existing[0];
       continue;
     }

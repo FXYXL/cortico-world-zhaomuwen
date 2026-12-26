@@ -1,6 +1,6 @@
 {
   "name": "cortico-world-zhaomuwen",
-  "version": "0.5.2",
+  "version": "0.5.3",
   "type": "module",
   "description": "朝暮温-夕拾温：Coopanion 综合陪伴工作台——长期记忆与健康体检、动态日型与 24h 日程/时光月历/纪念墙/三轨待办、原创内置漫游与高德实景同游、原创内置朝暮小灶（511+食谱/10维双人口味雷达/冰箱菜场/双人共餐与隐藏彩蛋）、2D 温馨小房间、衣柜素材库、云端与本地 ComfyUI 生图工坊。",
   "keywords": [

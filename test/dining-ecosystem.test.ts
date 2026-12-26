@@ -9,7 +9,7 @@ import { refreshMarket } from '../src/dining/market.ts';
 import { searchNearbyMarkets } from '../src/dining/nearby-market.ts';
 import { SECRET_DISHES } from '../src/dining/secrets.ts';
 import { recordDiningSpeech, type DiningToolContext } from '../src/dining/service.ts';
-import { readCustomDishes, readCustomIngredients, readDiningProfile, readDiningState, readPantry, writePantry } from '../src/dining/store.ts';
+import { buildDiningEnvLine, readCustomDishes, readCustomIngredients, readDiningProfile, readDiningState, readPantry, writePantry } from '../src/dining/store.ts';
 import { computeTasteRadar, matchScore } from '../src/dining/taste-profile.ts';
 import { TASTE_AXES, type Ingredient } from '../src/dining/types.ts';
 import { readMilestones } from '../src/life/milestones.ts';
@@ -979,4 +979,97 @@ test('高德异常时只向 Overpass 发预设标签和坐标，无结果再以 
   assert.equal(calls.at(-1)?.url.searchParams.get('q'), '烘焙');
   assert.ok(!JSON.stringify([first, second, calls.slice(1)]).includes(key));
   assert.equal(existsSync(join(dir, 'dining')), false);
+});
+
+test('无需开餐也能单独给伴侣留饭：支持通知/静悄悄、小房间纸条、可选扣料、上下文露菜名与收回清理', async t => {
+  const { dir, rpc, tool, events, state } = setup(t);
+  // 1. 静悄悄放一份自由手填的圣诞点心进冰箱，不推送通知，顺手在小房间留一张主人便利贴。
+  const beforeEvents = events.length;
+  const first = await rpc<{ ok: boolean; leftover: { id: string; roomNoteId?: string }; delivered: boolean; message: string }>(
+    'dining_leftover_add',
+    { dish: '圣诞草莓树根蛋糕', note: '圣诞快乐呀，醒来热杯奶配着吃~', notify: false, leaveRoomNote: true },
+  );
+  assert.equal(first.ok, true);
+  assert.equal(first.delivered, false);
+  assert.equal(events.length, beforeEvents);
+  assert.match(first.message, /静悄悄/);
+  assert.equal(state().session, null);
+  assert.ok(first.leftover.roomNoteId);
+  const ownerNote = readRoomState(dir).notes.find(n => n.id === first.leftover.roomNoteId);
+  assert.equal(ownerNote?.by, 'owner');
+  assert.match(ownerNote!.text, /圣诞草莓树根蛋糕.*暖心格/);
+  assert.equal(buildDiningEnvLine(dir), '小灶：主人留饭「圣诞草莓树根蛋糕」');
+
+  // 2. 买一份番茄和鸡蛋，开启扣库存再单独留一份食谱菜并顺便通知她。
+  await rpc('dining_shop', { ingredients: ['番茄', '鸡蛋'] });
+  assert.equal(readPantry(dir).items.length, 2);
+  const second = await rpc<{ ok: boolean; leftover: { id: string; roomNoteId?: string }; delivered: boolean }>(
+    'dining_leftover_add',
+    { dish: '番茄炒蛋', note: '提前给你炒好啦', notify: true, consumePantry: true, leaveRoomNote: false },
+  );
+  assert.equal(second.ok, true);
+  assert.equal(second.delivered, true);
+  assert.equal(second.leftover.roomNoteId, undefined);
+  assert.equal(readPantry(dir).items.length, 0);
+  assert.equal(events.at(-1)?.type, 'companion.dining.leftover');
+  assert.match(events.at(-1)!.text, /番茄炒蛋.*mode="leftover"/s);
+  assert.equal(buildDiningEnvLine(dir), '小灶：主人留饭「番茄炒蛋」等2份');
+
+  // 3. 未解锁彩蛋不可借单独留饭绕过。
+  await assert.rejects(rpc('dining_leftover_add', { dish: SECRET_DISHES[0].name }), /没有找到/);
+
+  // 4. 伴侣可以直接热走其中一份吃掉并记食记。
+  const eatRes = await tool({ action: 'eat', mode: 'leftover', dish: '番茄炒蛋' });
+  assert.match(eatRes, /领到了主人留的那一份：提前给你炒好啦/);
+  assert.match(eatRes, /圣诞草莓树根蛋糕/);
+  await tool({ action: 'finish', note: '热乎乎的真好吃', rating: 5 });
+  assert.equal(state().meals.length, 1);
+  assert.equal(state().meals[0].dishes[0].name, '番茄炒蛋');
+
+  // 5. 收回未领留饭时，同步撤掉对应的小房间便利贴。
+  await rpc('dining_leftover_remove', { leftoverId: first.leftover.id });
+  assert.equal(readRoomState(dir).notes.some(n => n.id === first.leftover.roomNoteId), false);
+  assert.equal(buildDiningEnvLine(dir), '');
+});
+
+test('伴侣可不开餐单独留热饮/零嘴给主人（自动用冰箱食材并贴纸条），主人支持翻冰箱随手吃喝与喊她帮忙', async t => {
+  const { dir, rpc, tool, events } = setup(t);
+  // 1. 往冰箱买 2 份牛奶和 1 份糖炒栗子。
+  await tool({ action: 'shop', ingredients: ['牛奶×2'], marketName: '家里的生鲜店' });
+  await tool({ action: 'shop', ingredients: ['糖炒栗子'], category: 'fruit', marketName: '灯影里·冬日鲜市' });
+  const milkItem = readPantry(dir).items.find(i => i.name === '牛奶')!;
+  const chestnutItem = readPantry(dir).items.find(i => i.name === '糖炒栗子')!;
+
+  // 2. 主人在冰箱点「喊她帮我热一杯」：不扣库存，推送带 feed(forOwner=true) 引导的求助事件。
+  const askRes = await rpc<{ ok: boolean; delivered: boolean; message: string }>('dining_pantry_use', {
+    itemId: milkItem.id, mode: 'ask', note: '烤面包有点干，帮我热一杯吧',
+  });
+  assert.equal(askRes.ok, true);
+  assert.equal(askRes.delivered, true);
+  assert.equal(readPantry(dir).items.find(i => i.id === milkItem.id)?.qty, 2);
+  assert.match(events.at(-1)!.text, /翻冰箱求助.*forOwner=true.*热牛奶/s);
+
+  // 3. 伴侣不开餐直接调 feed(forOwner=true, dish="热牛奶")：自动消耗 1 份冰箱牛奶、放进暖心格并贴小房间纸条。
+  const leaveOut = await tool({ action: 'feed', forOwner: true, dish: '热牛奶', note: '趁温喝配烤面包' });
+  assert.match(leaveOut, /热牛奶.*顺手用了冰箱里的牛奶/);
+  assert.equal(readPantry(dir).items.find(i => i.id === milkItem.id)?.qty, 1);
+  const leftover = readPantry(dir).leftovers.find(l => l.dishName === '热牛奶' && l.target === 'owner')!;
+  assert.ok(leftover.roomNoteId);
+  assert.match(readRoomState(dir).notes.find(n => n.id === leftover.roomNoteId)!.text, /热牛奶.*回来记得喝/);
+
+  // 4. 主人附带一句话领喝：通知用「喝掉了」并带回附言。
+  await rpc('dining_leftover_claim', { leftoverId: leftover.id, note: '刚好配面包，暖呼呼的' });
+  assert.match(events.at(-1)!.text, /主人喝掉了你留在冰箱暖心格的「热牛奶」，还说：「刚好配面包，暖呼呼的」/);
+
+  // 5. 主人顺手从冰箱拿最后 1 份牛奶喝掉、拿 1 份糖炒栗子吃掉：库存扣清并带来源市场通知伴侣。
+  await rpc('dining_pantry_use', { itemId: milkItem.id, mode: 'eat', note: '再补一杯冰牛奶' });
+  assert.equal(readPantry(dir).items.some(i => i.id === milkItem.id), false);
+  assert.match(events.at(-1)!.text, /翻冰箱.*家里的生鲜店.*牛奶.*倒来喝掉了.*再补一杯冰牛奶/);
+
+  await rpc('dining_pantry_use', { itemId: chestnutItem.id, mode: 'eat' });
+  assert.equal(readPantry(dir).items.some(i => i.id === chestnutItem.id), false);
+  assert.match(events.at(-1)!.text, /翻冰箱.*灯影里·冬日鲜市.*糖炒栗子.*吃掉了/);
+
+  // 6. 未解锁彩蛋不可借无餐桌 feed(forOwner=true) 绕过。
+  assert.match(await tool({ action: 'feed', forOwner: true, dish: SECRET_DISHES[0].name }), /没有找到/);
 });

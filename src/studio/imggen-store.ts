@@ -11,13 +11,14 @@ import { ensureDir, writeJsonAtomic } from '../store.ts';
 import { sniffStudioImage, studioRootDir } from './library.ts';
 import { cleanPromptText } from './prompt-text.ts';
 import { removeGalleryThumbs } from './thumbs.ts';
-import { summarizeApiGraph, type ComfyApiGraph } from './comfy-workflow.ts';
+import { comfyLoraKey, summarizeApiGraph, type ComfyApiGraph } from './comfy-workflow.ts';
 import type {
   CloudRefMode,
   CloudRequestStyle,
   ComfyArchKind,
   ComfyLoraItem,
   ComfyLoraLayer,
+  ComfyLoraWeightPreset,
   ComfyPromptOrder,
   QqSendMode,
   StudioBackendKind,
@@ -196,6 +197,39 @@ function normalizeDefaultLoras(raw: unknown): ComfyLoraItem[] | undefined {
   return out.length > 0 ? out : undefined;
 }
 
+function normalizeLoraWeightPresets(
+  raw: unknown,
+  defaultLoras?: ReadonlyArray<ComfyLoraItem>,
+): ComfyLoraWeightPreset[] | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  const validKeys = new Set((defaultLoras ?? []).map((item) => comfyLoraKey(item.file)).filter(Boolean));
+  const out: ComfyLoraWeightPreset[] = [];
+  const seen = new Set<string>();
+  for (let i = 0; i < raw.length && out.length < 16; i += 1) {
+    const item = raw[i];
+    if (!item || typeof item !== 'object') continue;
+    const o = item as Record<string, unknown>;
+    const name = cleanStr(o.name, 48);
+    if (!name) continue;
+    let id = cleanStr(o.id, 40).replace(/[^\w-]/g, '') || `wpreset-${i + 1}`;
+    while (seen.has(id)) id = `${id}-${out.length + 1}`;
+    seen.add(id);
+    const note = cleanStr(o.note, 160);
+    const weights: Record<string, number> = {};
+    if (o.weights && typeof o.weights === 'object' && !Array.isArray(o.weights)) {
+      for (const [rawKey, rawVal] of Object.entries(o.weights as Record<string, unknown>)) {
+        const key = comfyLoraKey(cleanStr(rawKey, 200));
+        if (!key || !validKeys.has(key)) continue;
+        const num = Number(rawVal);
+        if (!Number.isFinite(num)) continue;
+        weights[key] = Math.max(-2, Math.min(3, Math.round(num * 100) / 100));
+      }
+    }
+    out.push({ id, name, ...(note ? { note } : {}), weights });
+  }
+  return out.length > 0 ? out : undefined;
+}
+
 function normalizeProfile(raw: unknown, idx: number): StudioProfile | null {
   if (!raw || typeof raw !== 'object') return null;
   const o = raw as Record<string, unknown>;
@@ -216,6 +250,12 @@ function normalizeProfile(raw: unknown, idx: number): StudioProfile | null {
   const comfyNegative = cleanPromptText(o.comfyNegative);
   const comfyPromptGuide = cleanPromptText(o.comfyPromptGuide);
   const comfyDefaultLoras = normalizeDefaultLoras(o.comfyDefaultLoras);
+  const comfyLoraWeightPresets = normalizeLoraWeightPresets(o.comfyLoraWeightPresets, comfyDefaultLoras);
+  const rawActiveWeightId = cleanStr(o.comfyActiveLoraWeightPresetId, 40);
+  const comfyActiveLoraWeightPresetId = rawActiveWeightId
+    && comfyLoraWeightPresets?.some((p) => p.id === rawActiveWeightId)
+    ? rawActiveWeightId
+    : undefined;
 
   return {
     id,
@@ -260,6 +300,8 @@ function normalizeProfile(raw: unknown, idx: number): StudioProfile | null {
       : {}),
     ...(comfyPromptGuide ? { comfyPromptGuide } : {}),
     ...(comfyDefaultLoras ? { comfyDefaultLoras } : {}),
+    ...(comfyLoraWeightPresets ? { comfyLoraWeightPresets } : {}),
+    ...(comfyActiveLoraWeightPresetId ? { comfyActiveLoraWeightPresetId } : {}),
   };
 }
 

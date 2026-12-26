@@ -27,7 +27,13 @@ import {
   parseImportedComfyWorkflow,
   type ComfyApiGraph,
 } from './comfy-workflow.ts';
-import { composeCloudDrawPrompt, composeLocalDrawPrompt, type ComposeExtraRef } from './compose.ts';
+import {
+  composeCloudDrawPrompt,
+  composeLocalDrawPrompt,
+  isDefaultLoraWeightPresetToken,
+  resolveComfyLoraWeightPreset,
+  type ComposeExtraRef,
+} from './compose.ts';
 import {
   findGalleryRecord,
   readGalleryRecords,
@@ -114,6 +120,8 @@ export interface StudioDrawRequest {
   light?: string;
   /** 可选：画风快捷包 ID 或名称（自动匹配当前档案架构的画风 LoRA、激活词与推荐角色权重）。 */
   style?: string;
+  /** 可选：本地档案常驻 LoRA 权重快捷包 ID 或名称（传 "default" 显式回退档案基础默认权重）。 */
+  loraWeightPreset?: string;
   size?: string;
   aspectRatio?: string;
   count?: number;
@@ -692,7 +700,11 @@ export function buildImggenEnvLine(dataDir: string): string {
     const outfitTip = resolveLocalPromptMode(active) === 'direct'
       ? ' 画衣柜服装可先查 companion_wardrobe(action="get")，非衣柜服装直接自由描写。'
       : '';
-    return `生图工坊：「${active.name}」（本地·${comfyArchLabel(active.comfyArch)}，${qqText}）。写词：${guide} 激活词由系统按衣柜自动拼接。${outfitTip}${styleTip}${refLibTip}`;
+    const weightPresets = active.comfyLoraWeightPresets ?? [];
+    const weightTip = weightPresets.length > 0
+      ? ` 常驻权重包：${weightPresets.slice(0, 6).map((w) => (w.id === active.comfyActiveLoraWeightPresetId ? `${w.name}(当前)` : w.name)).join('/')}${weightPresets.length > 6 ? '等' : ''}。`
+      : '';
+    return `生图工坊：「${active.name}」（本地·${comfyArchLabel(active.comfyArch)}，${qqText}）。写词：${guide} 激活词由系统按衣柜自动拼接。${outfitTip}${weightTip}${styleTip}${refLibTip}`;
   }
   return `生图工坊：「${active.name}」（云端·${active.model || '未填模型'}，${active.size || '1024x1024'}，${qqText}）。${styleTip}${refLibTip}`.replace(/\s+/g, ' ').trim();
 }
@@ -709,6 +721,19 @@ export function previewStudioDrawPrompt(
   const wardrobe = settings.autoWearFromWardrobe ? readWardrobeState(dataDir) : null;
   const stylePreset = resolveStylePreset(dataDir, settings, req.style, profile.backend === 'comfyui');
   const styleMissing = cleanStr(req.style, 48) && !stylePreset ? [`画风「${cleanStr(req.style, 48)}」`] : [];
+  const rawWeightPreset = cleanStr(req.loraWeightPreset, 48);
+  const weightResolved = profile.backend === 'comfyui'
+    ? resolveComfyLoraWeightPreset(profile, rawWeightPreset || undefined)
+    : { preset: null, explicitDefault: false };
+  const weightMissing: string[] = [];
+  if (rawWeightPreset && profile.backend !== 'comfyui' && !isDefaultLoraWeightPresetToken(rawWeightPreset)) {
+    weightMissing.push(`常驻权重包「${rawWeightPreset}」（云端档案不支持本地常驻权重包，已忽略）`);
+  } else if (weightResolved.missingName) {
+    const avail = (profile.comfyLoraWeightPresets ?? []).map((w) => w.name);
+    weightMissing.push(
+      `常驻权重包「${weightResolved.missingName}」${avail.length ? `（当前档案可用：${avail.join('、')}）` : '（当前档案尚未配置常驻权重包）'}`,
+    );
+  }
 
   const previewExtra = resolveUnifiedExtraRefs(dataDir, req, { materialize: false });
   const prompt = cleanPromptText(req.prompt);
@@ -738,6 +763,7 @@ export function previewStudioDrawPrompt(
       currentWardrobeOutfit: req.autoWardrobe === false ? undefined : (wardrobe?.currentOutfit || undefined),
       disableAutoOutfit: req.autoWardrobe === false,
       stylePreset,
+      loraWeightPreset: weightResolved.preset,
       extraRefs: previewExtra.items,
       hasInitImage: hasInitPreview,
       maxRefs: profile.maxRefs ?? 4,
@@ -755,6 +781,8 @@ export function previewStudioDrawPrompt(
       loras: composed.loras,
       loraNotes: composed.loraNotes,
       stylePreset: stylePreset?.name,
+      loraWeightPreset: weightResolved.preset?.name,
+      loraWeightPresetId: weightResolved.preset?.id,
       refs: composed.refs.map((r) => ({
         category: r.category,
         entryId: r.entryId,
@@ -763,7 +791,7 @@ export function previewStudioDrawPrompt(
         ...(r.purpose ? { purpose: r.purpose } : {}),
       })),
       outfitNote: composed.outfitNote,
-      missing: [...composed.missing, ...styleMissing, ...previewExtra.missing],
+      missing: [...composed.missing, ...styleMissing, ...weightMissing, ...previewExtra.missing],
       noImage: composed.noImage,
     };
   }
@@ -803,7 +831,7 @@ export function previewStudioDrawPrompt(
       ...(r.purpose ? { purpose: r.purpose } : {}),
     })),
     outfitNote: composed.outfitNote,
-    missing: [...composed.missing, ...styleMissing, ...previewExtra.missing],
+    missing: [...composed.missing, ...styleMissing, ...weightMissing, ...previewExtra.missing],
     noImage: composed.noImage,
   };
 }
@@ -971,10 +999,24 @@ export async function executeStudioDraw(
   const wardrobe = settings.autoWearFromWardrobe ? readWardrobeState(dataDir) : null;
   const stylePreset = resolveStylePreset(dataDir, settings, req.style, profile.backend === 'comfyui');
   const styleMissing = cleanStr(req.style, 48) && !stylePreset ? [`画风「${cleanStr(req.style, 48)}」`] : [];
+  const rawWeightPreset = cleanStr(req.loraWeightPreset, 48);
+  const weightResolved = profile.backend === 'comfyui'
+    ? resolveComfyLoraWeightPreset(profile, rawWeightPreset || undefined)
+    : { preset: null, explicitDefault: false };
+  const weightMissing: string[] = [];
+  if (rawWeightPreset && profile.backend !== 'comfyui' && !isDefaultLoraWeightPresetToken(rawWeightPreset)) {
+    weightMissing.push(`常驻权重包「${rawWeightPreset}」（云端档案不支持本地常驻权重包，已忽略）`);
+  } else if (weightResolved.missingName) {
+    const avail = (profile.comfyLoraWeightPresets ?? []).map((w) => w.name);
+    weightMissing.push(
+      `常驻权重包「${weightResolved.missingName}」${avail.length ? `（当前档案可用：${avail.join('、')}）` : '（当前档案尚未配置常驻权重包）'}`,
+    );
+  }
   const explicitSize = cleanStr(req.aspectRatio, 32) || cleanStr(req.size, 32);
   const galleryParams = (size: string) => ({
     ...(/^[\d.]+\s*[:：]\s*[\d.]+$/.test(size) ? { aspectRatio: size } : {}),
     ...(stylePreset ? { stylePreset: stylePreset.name, stylePresetId: stylePreset.id } : {}),
+    ...(weightResolved.preset ? { loraWeightPreset: weightResolved.preset.name, loraWeightPresetId: weightResolved.preset.id } : {}),
     ...(req.extraLoras?.length ? {
       extraLoras: req.extraLoras.map(({ file, strength, trigger }) =>
         file + (strength !== undefined ? `:${strength}` : '') + (trigger ? `:${trigger}` : '')),
@@ -1067,6 +1109,7 @@ export async function executeStudioDraw(
       currentWardrobeOutfit: req.autoWardrobe === false ? undefined : (wardrobe?.currentOutfit || undefined),
       disableAutoOutfit: req.autoWardrobe === false,
       stylePreset,
+      loraWeightPreset: weightResolved.preset,
       extraRefs: resolvedExtra.items,
       hasInitImage: Boolean(initImage),
       maxRefs: profile.maxRefs ?? 4,
@@ -1074,6 +1117,7 @@ export async function executeStudioDraw(
       negative,
     });
     if (styleMissing.length) composed.missing.push(...styleMissing);
+    if (weightMissing.length) composed.missing.push(...weightMissing);
     if (resolvedExtra.missing.length) composed.missing.push(...resolvedExtra.missing);
 
     const effectiveLocalRefPaths = composed.refs.map((r) => r.path).filter(Boolean);
@@ -1096,6 +1140,7 @@ export async function executeStudioDraw(
           steps: req.steps,
           cfg: req.cfg,
           loras: composed.loras.map((l) => ({ file: l.file, strength: l.strength })),
+          disabledLoraKeys: composed.skippedLoraKeys,
           loadWorkflow: () => resolveCustomWorkflowGraph(dataDir, profile),
           autoStart: settings.comfyAutoStart,
           refPaths: effectiveLocalRefPaths,
@@ -1335,6 +1380,7 @@ export async function executeStudioDraw(
     redrawDiscipline: settings.redrawDiscipline,
   });
   if (styleMissing.length) composed.missing.push(...styleMissing);
+  if (weightMissing.length) composed.missing.push(...weightMissing);
   if (resolvedCloudExtra.missing.length) composed.missing.push(...resolvedCloudExtra.missing);
 
   const apiKey = resolveProfileApiKey(dataDir, profile.id, profile.apiKeyEnv);
@@ -1579,15 +1625,29 @@ export async function handleImggenTool(
 
   if (action === 'keywords') {
     const base = formatPresetsSummary(readStudioPresets(dataDir));
-    const styles = readImggenSettings(dataDir).stylePresets ?? [];
-    if (styles.length === 0) return base;
-    const styleLines = styles.map((s) => {
-      const archs = Object.keys(s.loras ?? {});
-      const archTag = archs.length ? ` [本地架构: ${archs.join('/')}]` : '';
-      const note = s.note ? ` — ${s.note}` : '';
-      return `- ${s.name}${archTag}${note}`;
-    });
-    return `${base}\n\n【可用画风快捷包（draw 时传 style="画风名" 自动联动对应架构画风 LoRA 与权重）】\n${styleLines.join('\n')}`;
+    const settings = readImggenSettings(dataDir);
+    const styles = settings.stylePresets ?? [];
+    const active = pickProfile(settings);
+    const weightPresets = active.backend === 'comfyui' ? (active.comfyLoraWeightPresets ?? []) : [];
+    const sections = [base];
+    if (weightPresets.length > 0) {
+      const weightLines = weightPresets.map((w) => {
+        const mark = w.id === active.comfyActiveLoraWeightPresetId ? '（当前默认）' : '';
+        const note = w.note ? ` — ${w.note}` : '';
+        return `- ${w.name}${mark}${note}`;
+      });
+      sections.push(`【当前档案「${active.name}」常驻权重包（draw 传 lora_preset="包名" 按次切换，use_profile 设为默认，传 "default" 恢复基础权重）】\n${weightLines.join('\n')}`);
+    }
+    if (styles.length > 0) {
+      const styleLines = styles.map((s) => {
+        const archs = Object.keys(s.loras ?? {});
+        const archTag = archs.length ? ` [本地架构: ${archs.join('/')}]` : '';
+        const note = s.note ? ` — ${s.note}` : '';
+        return `- ${s.name}${archTag}${note}`;
+      });
+      sections.push(`【可用画风快捷包（draw 时传 style="画风名" 自动联动对应架构画风 LoRA 与权重）】\n${styleLines.join('\n')}`);
+    }
+    return sections.join('\n\n');
   }
 
   if (action === 'profiles') {
@@ -1600,15 +1660,23 @@ export async function handleImggenTool(
       if (profileSupportsRefImages(p)) caps.push('多图参考');
       if (profileSupportsRedraw(p)) caps.push('可重绘');
       const capTag = caps.length > 0 ? ` [${caps.join(' / ')}]` : '';
+      const weightList = p.backend === 'comfyui' ? (p.comfyLoraWeightPresets ?? []) : [];
+      const weightDesc = weightList.length > 0
+        ? `；常驻权重包：${weightList.map((w) => {
+          const cur = w.id === p.comfyActiveLoraWeightPresetId ? '(当前)' : '';
+          const note = w.note ? `:${w.note}` : '';
+          return `${w.name}${cur}${note}`;
+        }).join('、')}`
+        : '';
       const desc = p.backend === 'cloud'
         ? `云端 ${p.model || '未填模型'}，${sizeText}`
-        : `本地 ComfyUI · ${comfyArchLabel(p.comfyArch)}，${sizeText}（写词：${resolveLocalPromptGuide(p)}）`;
+        : `本地 ComfyUI · ${comfyArchLabel(p.comfyArch)}，${sizeText}${weightDesc}（写词：${resolveLocalPromptGuide(p)}）`;
       lines.push(`- ${p.name} [id=${p.id}]${capTag}${mark}：${desc}`);
     }
     if ((settings.stylePresets ?? []).length > 0) {
       lines.push(`可用画风快捷包：${settings.stylePresets.map((s) => s.name).join('、')}（draw 时传 style="画风名" 即可一键叠加）。`);
     }
-    lines.push('提示：以上所有云端与本地档案均可在 companion_draw 中通过 size 参数（如 16:9 / 3:4 / 9:16 / 1920x1080 / 横版 / 竖版）按次覆盖画幅；标有 [多图参考] 的档案支持传 refs 参数，标有 [可重绘] 的档案支持 action="redraw"。');
+    lines.push('提示：以上所有云端与本地档案均可在 companion_draw 中通过 size 参数（如 16:9 / 3:4 / 9:16 / 1920x1080 / 横版 / 竖版）按次覆盖画幅；标有 [多图参考] 的档案支持传 refs 参数，标有 [可重绘] 的档案支持 action="redraw"；配了「常驻权重包」的本地档案可在 draw 传 lora_preset 按次切换，或用 use_profile(lora_preset=...) 设为默认。');
     lines.push(`提示（本地直写档案如 Krea2/MOSS/Anima/SDXL）：${DIRECT_OUTFIT_GUIDE}`);
     return lines.join('\n');
   }
@@ -1685,16 +1753,43 @@ export async function handleImggenTool(
 
   if (action === 'use_profile') {
     const target = cleanStr(args.profile ?? args.profileId, 48);
-    if (!target) return '切换档案需要提供 profile（档案 ID 或名称）。';
+    const presetRaw = cleanStr(args.lora_preset ?? args.loraWeightPreset, 48);
+    if (!target && !presetRaw) return '切换档案或常驻权重包需要提供 profile 或 lora_preset。';
     const settings = readImggenSettings(dataDir);
-    const hit = settings.profiles.find((p) => p.id === target || p.name === target);
+    const hit = target
+      ? settings.profiles.find((p) => p.id === target || p.name === target)
+      : pickProfile(settings);
     if (!hit) return `未找到生图档案「${target}」，可先用 action="profiles" 查看清单。`;
-    writeImggenSettings(dataDir, { ...settings, activeProfileId: hit.id });
-    if (hit.backend === 'comfyui') {
-      const outfitTip = resolveLocalPromptMode(hit) === 'direct' ? ` ${DIRECT_OUTFIT_GUIDE}` : '';
-      return `已切换生图档案为「${hit.name}」（本地 ComfyUI · ${comfyArchLabel(hit.comfyArch)}）。写词要求：${resolveLocalPromptGuide(hit)}（人物与服饰 LoRA 及激活词会自动联动）。${outfitTip}`;
+
+    let nextProfiles = settings.profiles;
+    let weightNote = '';
+    if (presetRaw) {
+      if (hit.backend !== 'comfyui') {
+        return `生图档案「${hit.name}」为云端档案，不支持本地常驻权重包。`;
+      }
+      const resolved = resolveComfyLoraWeightPreset(hit, presetRaw);
+      if (resolved.missingName) {
+        const avail = (hit.comfyLoraWeightPresets ?? []).map((w) => w.name);
+        return `档案「${hit.name}」下未找到常驻权重包「${resolved.missingName}」${avail.length ? `，可用权重包：${avail.join('、')}（传 "default" 可恢复基础权重）` : '（该档案尚未配置常驻权重包）'}。`;
+      }
+      const nextActivePresetId = resolved.preset?.id;
+      nextProfiles = settings.profiles.map((p) => (
+        p.id === hit.id ? { ...p, comfyActiveLoraWeightPresetId: nextActivePresetId } : p
+      ));
+      weightNote = resolved.preset
+        ? `，常驻权重包已设为「${resolved.preset.name}」`
+        : '，常驻权重包已恢复为「基础默认」';
     }
-    return `已切换生图档案为「${hit.name}」（云端 ${hit.model}）。`;
+
+    writeImggenSettings(dataDir, { ...settings, activeProfileId: hit.id, profiles: nextProfiles });
+    const updatedHit = nextProfiles.find((p) => p.id === hit.id) ?? hit;
+    if (updatedHit.backend === 'comfyui') {
+      const curPreset = resolveComfyLoraWeightPreset(updatedHit).preset;
+      const presetSummary = !weightNote && curPreset ? `，当前常驻权重包「${curPreset.name}」` : '';
+      const outfitTip = resolveLocalPromptMode(updatedHit) === 'direct' ? ` ${DIRECT_OUTFIT_GUIDE}` : '';
+      return `已切换生图档案为「${updatedHit.name}」（本地 ComfyUI · ${comfyArchLabel(updatedHit.comfyArch)}）${weightNote || presetSummary}。写词要求：${resolveLocalPromptGuide(updatedHit)}（人物与服饰 LoRA 及激活词会自动联动）。${outfitTip}`;
+    }
+    return `已切换生图档案为「${updatedHit.name}」（云端 ${updatedHit.model}）。`;
   }
 
   if (action === 'queue') {
@@ -1836,6 +1931,7 @@ export async function handleImggenTool(
         shot: cleanStr(args.shot, 32) || undefined,
         light: cleanStr(args.light, 32) || undefined,
         style: cleanStr(args.style, 48) || undefined,
+        loraWeightPreset: cleanStr(args.lora_preset ?? args.loraWeightPreset, 48) || undefined,
         size: cleanStr(args.size, 32) || undefined,
         count: typeof args.count === 'number' ? args.count : undefined,
         extraLoras: parseExtraLoras(args.loras),

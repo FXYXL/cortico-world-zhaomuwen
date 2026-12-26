@@ -1,12 +1,13 @@
 import { useRef, useState } from 'react';
 import { Apple, ChevronDown, Flame, MapPin, Plus, Refrigerator, Search, ShoppingBag, ShoppingBasket, Snowflake, Star, Trash2, Wheat, X } from 'lucide-react';
 import { evaluateFreshness, ingredientsById } from '../../../dining/ingredients.ts';
+import { isDrinkName } from '../../../dining/types.ts';
 import type { DiningMarket, Ingredient, MarketKind, Zone } from '../../api/types.ts';
 import { toErrorMessage } from '../../api/client.ts';
 import { confirmAction } from '../../utils/hooks.ts';
 import { localDateTime, OutingDialog } from '../outing/Shared.tsx';
 import type { DiningProps } from './DiningView.tsx';
-import { Choices, DeleteButton, DishStickerThumb, ingredientGroups, IngredientPicker, MarketPhotoStrip, Notes, SelectField } from './Shared.tsx';
+import { Choices, ClaimLeftoverAction, DeleteButton, DishStickerThumb, ingredientGroups, IngredientPicker, LeaveLeftoverForm, MarketPhotoStrip, Notes, SelectField } from './Shared.tsx';
 
 const zones = [
   ['fridge', '冷藏鲜食', Apple], ['freezer', '冷冻囤货', Snowflake], ['pantry', '常温与灵魂料', Wheat],
@@ -246,15 +247,22 @@ function NearbyMarketsSection({
   </section>;
 }
 
-function LeftoverShelf({ data, run, busy }: Pick<DiningProps, 'data' | 'run' | 'busy'>) {
+function LeftoverShelf({ ctx, data, run, busy, petName }: Pick<DiningProps, 'ctx' | 'data' | 'run' | 'busy' | 'petName'>) {
+  const [leaving, setLeaving] = useState(false);
   const leftovers = data.pantry.leftovers.filter(item => item.eatenAt === undefined);
   const groups = [
     { title: '她留给我的', items: leftovers.filter(item => item.target !== 'companion') },
     { title: '我留给她的', items: leftovers.filter(item => item.target === 'companion') },
   ];
   return <section className="cw-stack-sm cw-dining-shelf is-leftover">
-    <div className="cw-chips"><b>🍱 暖心留饭格</b><small>{leftovers.length} 份</small></div>
-    {!leftovers.length && <small>留饭格空着，双人共餐或独食时可以把好吃的留一份在这里</small>}
+    <div className="cw-outing-row">
+      <div className="cw-chips"><b>🍱 暖心留饭格</b><small>{leftovers.length} 份</small></div>
+      <button type="button" className="cw-chip" aria-expanded={leaving} disabled={busy}
+        onClick={() => setLeaving(v => !v)}><Plus size={13} />给她留一份</button>
+    </div>
+    {leaving && <LeaveLeftoverForm ctx={ctx} data={data} run={run} busy={busy} petName={petName}
+      onDone={() => setLeaving(false)} onCancel={() => setLeaving(false)} />}
+    {!leftovers.length && !leaving && <small>留饭格空着，平时也能随时单独给她留一份，或共餐时把好吃的留在这里</small>}
     {groups.map(({ title, items }) => items.length > 0 && <section className="cw-stack-sm" key={title}>
       <strong>{title}</strong>
       {items.map(item => {
@@ -271,11 +279,10 @@ function LeftoverShelf({ data, run, busy }: Pick<DiningProps, 'data' | 'run' | '
           {item.note && <div className="cw-outing-quote">{item.note}</div>}
           <div className="cw-outing-row">
             <small>{localDateTime(item.createdAt)}</small>
-            {forHer ? <DeleteButton label="收回" busy={busy} detail={'收回留给她的「' + item.dishName + '」？'}
-              remove={() => run('dining_leftover_remove', { leftoverId: item.id }, '已收回留给她的这一份。')} />
-              : <button type="button" className="cw-btn is-sm" disabled={busy}
-                onClick={() => run('dining_leftover_claim', { leftoverId: item.id }, '吃到了她留的这一份。')}>吃掉她留的这一份</button>}
+            {forHer && <DeleteButton label="收回" busy={busy} detail={'收回留给她的「' + item.dishName + '」？'}
+              remove={() => run('dining_leftover_remove', { leftoverId: item.id }, '已收回留给她的这一份。')} />}
           </div>
+          {!forHer && <ClaimLeftoverAction leftoverId={item.id} dishName={item.dishName} busy={busy} run={run} />}
         </article>;
       })}
     </section>)}
@@ -290,6 +297,8 @@ export function PantryTab(props: DiningProps) {
   const [shopNote, setShopNote] = useState('');
   const [pickedMarket, setPickedMarket] = useState<string>();
   const [cleaningUrgent, setCleaningUrgent] = useState(false);
+  const [activePantryItemId, setActivePantryItemId] = useState('');
+  const [pantryActionNote, setPantryActionNote] = useState('');
   const { pantry, ingredients, market, activeMarketTrip: trip } = data;
   const activeMarketName = pickedMarket || pantry.favoriteMarket?.name || market.name;
   const nowMs = Date.now();
@@ -403,17 +412,83 @@ export function PantryTab(props: DiningProps) {
             <div className="cw-chips cw-dining-bin">
               {items.map(item => {
                 const freshness = evaluateFreshness(item, nowMs);
-                return <span className="cw-dining-stock" key={item.id} title={item.sourceMarket}>
-                  {item.name}{item.qty > 1 && ' × ' + item.qty}
+                const selected = activePantryItemId === item.id;
+                return <span className="cw-dining-stock" key={item.id}
+                  style={selected ? { borderColor: 'var(--cw-accent)', boxShadow: '0 0 0 1px var(--cw-accent)' } : undefined}
+                  title={[item.sourceMarket, '点击可随手吃/喝掉或喊她帮忙弄'].filter(Boolean).join(' · ')}>
+                  <button type="button" className="cw-btn is-sm is-ghost" style={{ padding: '0 2px', minHeight: 'auto' }}
+                    aria-expanded={selected} disabled={busy || cleaningUrgent}
+                    onClick={() => {
+                      setActivePantryItemId(selected ? '' : item.id);
+                      setPantryActionNote('');
+                    }}>
+                    {item.name}{item.qty > 1 && ' × ' + item.qty}
+                  </button>
                   {key === 'fridge' && <small className={'is-' + freshness}>{labels[freshness]}</small>}
                   <button type="button" className="cw-btn is-sm is-ghost" disabled={busy || cleaningUrgent} aria-label={'移除' + item.name}
                     onClick={async () => {
                       if (!await confirmAction(ctx, '移除食材', `确认把「${item.name}」从冰箱里移除吗？`)) return;
+                      if (selected) setActivePantryItemId('');
                       await run('dining_pantry_remove', { itemId: item.id }, '已移除' + item.name);
                     }}><X size={13} /></button>
                 </span>;
               })}
             </div>
+            {(() => {
+              const activeItem = items.find(i => i.id === activePantryItemId);
+              if (!activeItem) return null;
+              const drink = isDrinkName(activeItem.name);
+              return <div className="cw-stack-sm cw-outing-basket">
+                <div className="cw-outing-row">
+                  <small>
+                    已选 <b>{activeItem.name}</b>
+                    {activeItem.sourceMarket ? ` · 来自${activeItem.sourceMarket}` : ''}
+                    {` · 剩余 ${activeItem.qty} 份`}
+                  </small>
+                  <button type="button" className="cw-btn is-sm is-ghost" disabled={busy}
+                    onClick={() => setActivePantryItemId('')}>收起</button>
+                </div>
+                <input className="cw-input" maxLength={200} value={pantryActionNote} disabled={busy}
+                  aria-label={'关于' + activeItem.name + '的附言'}
+                  placeholder={drink ? '顺口跟她说一句（选填），如：烤面包有点干，帮我热一杯吧~' : '顺口跟她说一句（选填），如：趁新鲜吃两颗~'}
+                  onChange={e => setPantryActionNote(e.target.value)} />
+                <div className="cw-chips">
+                  <button type="button" className="cw-btn is-sm is-primary" disabled={busy || cleaningUrgent}
+                    onClick={async () => {
+                      const ok = await run('dining_pantry_use', {
+                        itemId: activeItem.id, mode: 'eat', note: pantryActionNote.trim() || undefined,
+                      });
+                      if (ok) {
+                        setPantryActionNote('');
+                        if (activeItem.qty <= 1) setActivePantryItemId('');
+                      }
+                    }}>
+                    {drink ? '🥛 随手喝掉 1 份' : '🍎 随手吃掉 1 份'}
+                  </button>
+                  <button type="button" className="cw-btn is-sm" disabled={busy || cleaningUrgent}
+                    onClick={async () => {
+                      const ok = await run('dining_pantry_use', {
+                        itemId: activeItem.id, mode: 'ask', note: pantryActionNote.trim() || undefined,
+                      });
+                      if (ok) {
+                        setPantryActionNote('');
+                        setActivePantryItemId('');
+                      }
+                    }}>
+                    🔥 喊{petName}帮我{drink ? '热一杯' : '弄来吃'}
+                  </button>
+                  {!data.session && cookUrgentIngredients && (
+                    <button type="button" className="cw-btn is-sm is-ghost" disabled={busy || cleaningUrgent}
+                      onClick={() => {
+                        setActivePantryItemId('');
+                        cookUrgentIngredients([activeItem.ingredientId]);
+                      }}>
+                      <Flame size={13} />拿去乱炖
+                    </button>
+                  )}
+                </div>
+              </div>;
+            })()}
           </section>;
         })}
         <LeftoverShelf {...props} />
