@@ -22,11 +22,12 @@ export interface CompanionConfig {
   builtinWardrobeEnabled: boolean;
   /** 启用内置生图工坊模块（开启后工作台「工坊」显示生图工坊面板并开放 companion_draw 工具）。 */
   builtinImggenEnabled: boolean;
-  /** 启用内置 2D 温馨小房间模块（开启后侧栏「日常」显示小房间面板并开放 companion_room 工具）。 */
+  /** 启用内置 温馨小房间模块（开启后侧栏「日常」显示小房间面板并开放 companion_room 工具）。 */
   builtinRoomEnabled: boolean;
   /** 启用内置漫游图鉴、手账与 companion_outing 工具。 */
   builtinOutingEnabled: boolean;
   builtinDiningEnabled: boolean;
+  builtinLettersEnabled: boolean;
   diningCookPace: 'light' | 'guided';
   diningNearbyMarketEnabled: boolean;
   outingNearbyEnabled: boolean;
@@ -34,6 +35,8 @@ export interface CompanionConfig {
   outingNearbyRadiusKm: number;
   /** 开启内置小房间时，是否在「此刻」页签顶部展示精巧的迷你房间橱窗。 */
   roomShowInNow: boolean;
+  room3dEnabled: boolean;
+  room3dInNow: boolean;
   /** 模型调用 companion_wardrobe(list) 时附带自定义标签（用于简要说明服装大体样子与风格）。 */
   wardrobeListIncludeTags: boolean;
   /** 模型调用 companion_wardrobe(list) 时附带季节与场合标签。 */
@@ -179,12 +182,15 @@ export const COMPANION_DEFAULTS: CompanionConfig = {
   builtinRoomEnabled: false,
   builtinOutingEnabled: false,
   builtinDiningEnabled: false,
+  builtinLettersEnabled: false,
   diningCookPace: 'light',
   diningNearbyMarketEnabled: true,
   outingNearbyEnabled: false,
   outingNearbyAnchor: '',
   outingNearbyRadiusKm: 3,
   roomShowInNow: true,
+  room3dEnabled: true,
+  room3dInNow: false,
   wardrobeListIncludeTags: true,
   wardrobeListIncludeSeasonsOccasions: true,
   wardrobeListIncludeDesc: false,
@@ -318,8 +324,8 @@ export const COMPANION_CONFIG_GROUP: CompanionConfigGroup = {
       },
       'worlds.chaomuwen-xishuwen.builtinRoomEnabled': {
         type: 'boolean',
-        title: '内置 2D 温馨小房间',
-        description: '开启后在工作台「日常」显示 2D 温馨小房间面板（实时昼夜天气、日程落位、相框/手记/穿搭联动与自定义交互摆件），并向角色开放 companion_room 工具。',
+        title: '内置 温馨小房间',
+        description: '开启后在工作台「日常」显示 温馨小房间面板（实时昼夜天气、日程落位、相框/手记/穿搭联动与自定义交互摆件），并向角色开放 companion_room 工具。',
         'x-hot': true,
       },
       'worlds.chaomuwen-xishuwen.builtinOutingEnabled': {
@@ -348,6 +354,10 @@ export const COMPANION_CONFIG_GROUP: CompanionConfigGroup = {
         maximum: 15,
         'x-hot': true,
       },
+      'worlds.chaomuwen-xishuwen.builtinLettersEnabled': {
+        type: 'boolean', title: '慢邮局 & 时光胶囊', 'x-hot': true,
+        description: '在「生活手记」展示慢邮局 & 时光胶囊，并开放 companion_letter 工具。关闭后不注册工具、不占用上下文、不读取信箱。手记批注始终可用。',
+      },
       'worlds.chaomuwen-xishuwen.builtinDiningEnabled': {
         type: 'boolean', title: '朝暮小灶', description: '一起买菜、下厨、共餐和留饭。关闭后隐藏工具和餐桌提示。', 'x-hot': true,
       },
@@ -357,10 +367,18 @@ export const COMPANION_CONFIG_GROUP: CompanionConfigGroup = {
       'worlds.chaomuwen-xishuwen.diningNearbyMarketEnabled': {
         type: 'boolean', title: '小灶借用附近菜场名', description: '启用附近实景时，可沿用漫游里找到的菜场或生鲜铺名。', 'x-hot': true,
       },
+      'worlds.chaomuwen-xishuwen.room3dEnabled': {
+        type: 'boolean', title: '3D 微缩盲盒小房间', 'x-hot': true,
+        description: '开启后 5 套盲盒户型以 WebGL 真 3D 盲盒呈现；关闭或设备不支持 WebGL 时，每套盲盒会自动无缝落回同款 2.5D 轻量 SVG（保留墙面贴纸、摆件、窗景与时节装扮），重新开启自动切回真 3D；原有独立 2.5D 与平面房间不受影响。',
+      },
+      'worlds.chaomuwen-xishuwen.room3dInNow': {
+        type: 'boolean', title: '「此刻」橱窗实时 3D', 'x-hot': true,
+        description: '开启后「此刻」首页迷你橱窗也使用实时 3D；关闭时自动以同款 2.5D 轻量 SVG 呈现，外观、贴纸与摆件和大房间保持一致，显著降低首页 GPU 占用。',
+      },
       'worlds.chaomuwen-xishuwen.roomShowInNow': {
         type: 'boolean',
         title: '在「此刻」页顶部显示迷你小房间橱窗',
-        description: '开启内置 2D 小房间后，在「此刻」总览页优雅嵌入一张精巧的房间实时预览卡片，方便一眼看到她在哪并一键推门进入。',
+        description: '开启内置小房间后，在「此刻」总览页优雅嵌入一张精巧的房间实时预览卡片，方便一眼看到她在哪并一键推门进入。',
         'x-hot': true,
       },
       'worlds.chaomuwen-xishuwen.wardrobeListIncludeTags': {
@@ -881,9 +899,10 @@ const BUILTIN_KEYS = [
   'builtinWardrobeEnabled',
   'builtinImggenEnabled',
   'builtinRoomEnabled',
+  'builtinLettersEnabled',
   'builtinOutingEnabled', 'outingNearbyEnabled', 'outingNearbyAnchor', 'outingNearbyRadiusKm',
   'builtinDiningEnabled', 'diningCookPace', 'diningNearbyMarketEnabled',
-  'roomShowInNow',
+  'roomShowInNow', 'room3dEnabled', 'room3dInNow',
   'wardrobeListIncludeTags',
   'wardrobeListIncludeSeasonsOccasions',
   'wardrobeListIncludeDesc',

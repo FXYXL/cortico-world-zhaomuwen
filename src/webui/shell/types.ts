@@ -36,6 +36,7 @@ export interface ModuleRuntimeProps {
   refreshDashboard: () => Promise<void>;
   navigate: (moduleId: string, options?: WorkspaceNavigateOptions) => void;
   initialSubTab?: string;
+  navigationId?: number;
   initialDate?: string;
   targetId?: string;
   petDisplayName: string;

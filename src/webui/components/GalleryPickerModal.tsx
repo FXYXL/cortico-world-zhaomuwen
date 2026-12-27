@@ -76,6 +76,7 @@ export function GalleryPickerModal({
   const [loadedRecords, setLoadedRecords] = useState<StudioGalleryRecord[]>(records ?? []);
   const [loadingList, setLoadingList] = useState<boolean>(!records);
   const [category, setCategory] = useState<GalleryCategoryFilter>(defaultCategory);
+  const [sortMode, setSortMode] = useState<'newest' | 'starred'>('newest');
   const [profileFilter, setProfileFilter] = useState<string>('all');
   const [query, setQuery] = useState<string>('');
   const [page, setPage] = useState<number>(1);
@@ -147,14 +148,24 @@ export function GalleryPickerModal({
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
-    return loadedRecords.filter((r) => {
+    const list = loadedRecords.filter((r) => {
       if (category !== 'all' && normalizeGalleryCategory(r) !== category) return false;
       if (effectiveProfileFilter !== 'all' && profileKeyOf(r) !== effectiveProfileFilter) return false;
       if (!q) return true;
       const hay = `${r.filename} ${r.date} ${r.profileName} ${r.model} ${r.prompt} ${r.characters.join(' ')} ${r.outfits.join(' ')} ${r.scene}`.toLowerCase();
       return hay.includes(q);
     });
-  }, [loadedRecords, category, effectiveProfileFilter, query]);
+    // 全站相册挑图默认按拍摄时间从新到旧排序，支持一键切换收藏优先。
+    return list.sort((a, b) => {
+      if (sortMode === 'starred') {
+        const starDiff = Number(Boolean(b.starred)) - Number(Boolean(a.starred));
+        if (starDiff !== 0) return starDiff;
+      }
+      const timeDiff = (b.createdAt || 0) - (a.createdAt || 0);
+      if (timeDiff !== 0) return timeDiff;
+      return String(b.date || '').localeCompare(String(a.date || ''));
+    });
+  }, [loadedRecords, category, effectiveProfileFilter, query, sortMode]);
 
   const totalPages = Math.max(1, Math.ceil(filtered.length / PAGE_SIZE));
   const safePage = Math.min(page, totalPages);
@@ -236,7 +247,7 @@ export function GalleryPickerModal({
         }}
         onClick={(e) => e.stopPropagation()}
       >
-        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
           <b style={{ fontSize: 15 }}>
             {title}
             {mode === 'multi' && (
@@ -246,9 +257,25 @@ export function GalleryPickerModal({
               </span>
             )}
           </b>
-          <button type="button" className="cw-btn is-sm is-ghost" onClick={onCancel}>
-            <X size={14} />
-          </button>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+            <button
+              type="button"
+              className={`cw-chip${sortMode === 'newest' ? ' is-active' : ''}`}
+              onClick={() => { setSortMode('newest'); setPage(1); }}
+            >
+              按时间最新
+            </button>
+            <button
+              type="button"
+              className={`cw-chip${sortMode === 'starred' ? ' is-active' : ''}`}
+              onClick={() => { setSortMode('starred'); setPage(1); }}
+            >
+              收藏优先
+            </button>
+            <button type="button" className="cw-btn is-sm is-ghost" onClick={onCancel}>
+              <X size={14} />
+            </button>
+          </div>
         </div>
 
         {/* 分类筛选 + 搜索栏 */}
@@ -385,8 +412,8 @@ export function GalleryPickerModal({
                           padding: '1px 5px',
                           borderRadius: 999,
                           fontSize: 9.5,
-                          background: 'rgba(18, 22, 32, 0.72)',
-                          color: '#fff',
+                          background: 'var(--cw-media-glass)',
+                          color: 'var(--cw-media-ink)',
                         }}
                       >
                         {GALLERY_CATEGORY_LABELS[cat]}
@@ -402,8 +429,8 @@ export function GalleryPickerModal({
                           height: 20,
                           padding: '0 5px',
                           borderRadius: 999,
-                          background: 'var(--cw-accent)',
-                          color: '#fff',
+                          background: 'var(--cw-accent-strong)',
+                          color: 'var(--cw-accent-ink)',
                           fontSize: 11,
                           fontWeight: 700,
                           display: 'inline-flex',

@@ -11,17 +11,24 @@ import { isDeepStrictEqual } from 'node:util';
 import { ensureDir, readJson, writeJsonAtomic } from '../store.ts';
 import { readOutingKeepsakes, writeOutingKeepsakes } from '../outing/store.ts';
 import { isValidChibiPose } from '../studio/library.ts';
+import { roomModels, type RoomPlacement3d, type RoomVector } from './types.ts';
 import type { StudioChibiPose } from '../studio/types.ts';
+import { defaultSize, parseBlueprint } from './blueprint.ts';
+import { anchorPercent, isoAnchors, isDiorama, isIso, roomComposition } from './diorama.ts';
 import type {
+  DioramaLayout,
   RoomAction,
   RoomBadgeSource,
   RoomFrameMode,
+  RoomIsoConfig,
+  RoomIsoFurnitureKey,
   RoomLampMode,
   RoomLayoutPreset,
   RoomNote,
   RoomObject,
   RoomPresetCharacter,
   RoomSpace,
+  RoomSpacePatch,
   RoomSpot,
   RoomSpotConfig,
   RoomState,
@@ -34,7 +41,7 @@ export const MAX_TOTAL_ROOMS = 8;
 const ROOM_STATE_FILE = 'room-state.json';
 const MAX_ROOM_ASSET_BYTES = 10 * 1024 * 1024;
 const VALID_THEMES = new Set<RoomTheme>(['cream', 'starlight', 'sea']);
-const VALID_LAYOUTS = new Set<RoomLayoutPreset>(['bedroom', 'living', 'blank']);
+const VALID_LAYOUTS = new Set<RoomLayoutPreset>(['bedroom', 'living', 'blank', 'iso_bedroom', 'iso_living', 'diorama_bedroom', 'diorama_living', 'diorama_lounge', 'diorama_terrace', 'diorama_tatami']);
 const VALID_FRAME_MODES = new Set<RoomFrameMode>(['pinned', 'latest', 'daily_shuffle', 'visit_shuffle', 'starred_shuffle']);
 const VALID_LAMPS = new Set<RoomLampMode>(['auto', 'on', 'off']);
 const VALID_PRESETS = new Set<RoomPresetCharacter>(['cat', 'whale']);
@@ -46,6 +53,43 @@ const MODULE_DIR = dirname(fileURLToPath(import.meta.url));
 const PRESETS_ROOT = resolve(MODULE_DIR, '..', '..', 'assets', 'room-presets');
 
 const presetCache = new Map<string, string>();
+
+const ISO_OPTIONS = {
+  wallStyle: ['solid', 'stripe', 'wainscot', 'wood'],
+  floorStyle: ['plank', 'herringbone', 'tile', 'stone'],
+  rugStyle: ['round', 'woven', 'star', 'none'],
+  windowStyle: ['bay', 'arch', 'grid'],
+  exteriorMode: ['world', 'ambient', 'minimal'],
+  windowScenic: ['auto', 'sakura_town', 'neon_city', 'sunset_sea', 'misty_forest', 'aurora_snow', 'cloud_sea'],
+  seasonalDecor: ['auto', 'none', 'spring', 'summer', 'autumn', 'winter', 'festive', 'christmas', 'newyear', 'midautumn', 'halloween', 'qingming', 'dragonboat', 'qixi', 'winter_solstice'],
+};
+const FURNITURE = new Set<RoomIsoFurnitureKey>(['bed', 'desk', 'sofa', 'bookshelf', 'plant', 'lamp', 'cabinet', 'tea', 'dining', 'kitchen', 'media',
+  'swing', 'telescope', 'greenhouse', 'kotatsu', 'shishiodoshi']);
+
+export function sanitizeIsoConfig(raw: unknown): RoomIsoConfig | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  const r = raw as Record<string, unknown>;
+  const config: RoomIsoConfig = {};
+  for (const [key, values] of Object.entries(ISO_OPTIONS)) {
+    const value = r[key];
+    if (typeof value === 'string' && values.includes(value)) Object.assign(config, { [key]: value });
+  }
+  for (const key of ['ambientMotion', 'parallax'] as const) {
+    if (typeof r[key] === 'boolean') config[key] = r[key];
+  }
+  if (Array.isArray(r.hiddenFurniture)) {
+    const keys = r.hiddenFurniture.filter((k): k is RoomIsoFurnitureKey => FURNITURE.has(k));
+    if (keys.length || !r.hiddenFurniture.length) config.hiddenFurniture = [...new Set(keys)];
+  }
+  if (r.customBlueprint !== undefined) {
+    try {
+      config.customBlueprint = parseBlueprint(r.customBlueprint);
+    } catch {
+      // 损坏的蓝图不影响同一间房里的材质与摆件。
+    }
+  }
+  return Object.keys(config).length ? config : undefined;
+}
 
 function cleanStr(v: unknown, max: number): string {
   return typeof v === 'string' ? v.trim().slice(0, max) : '';
@@ -217,8 +261,58 @@ export function defaultRoomSpots(): RoomSpotConfig[] {
   ];
 }
 
+/** 坐标为等轴测画布上角色脚底的百分比，沙发在客厅更靠窗。 */
+export function defaultIsoSpotsForLayout(layout: 'iso_bedroom' | 'iso_living' | DioramaLayout): RoomSpotConfig[] {
+  const lounge = layout === 'diorama_lounge';
+  const terrace = layout === 'diorama_terrace';
+  const tatami = layout === 'diorama_tatami';
+  const living = layout === 'iso_living' || layout === 'diorama_living' || lounge || terrace || tatami;
+  const positions = isoAnchors(living);
+  const scales: Record<string, number> = { desk: .82, sofa: .88, window: .77, bed: .9, away: 1 };
+  const [desk, sofa, window, bed, away] = defaultRoomSpots();
+  const anchors = (terrace || tatami) && roomComposition(layout).plan.anchors;
+  const spots = tatami ? [
+    { ...sofa, id: 'kotatsu', label: '暖被炉边', keywords: ['和室', '榻榻米', '被炉', '喝茶', '品茶', '取暖'] },
+    { ...window, id: 'engawa', label: '缘侧廊下', keywords: ['缘侧', '廊下', '长廊', '赏枫', '吹风'] },
+    { ...desk, label: '茶室书案', keywords: ['茶室', '书案', '写字', '手帐', '看书', '工作'] },
+    { ...window, label: '枯山水庭院', keywords: ['庭院', '枯山水', '惊鹿', '听水', '石灯笼'] },
+    { ...away, label: '外出中' },
+  ] : terrace ? [
+    { ...sofa, label: '藤编吊椅', keywords: ['吊椅', '摇椅', '晒太阳', '荡秋千'] },
+    { ...desk, id: 'tea', label: '下午茶桌', keywords: ['喝下午茶', '下午茶', '喝茶', '品茶', '茶点'] },
+    { ...window, id: 'stargaze', label: '观星望远镜', keywords: ['看星星', '观星', '望远镜', '星空', '看月亮'] },
+    { ...window, label: '花房窗边', keywords: ['阳台', '露台', '花房', '种花', '赏花', '浇花', '吹风'] },
+    { ...away, label: '外出中' },
+  ] : lounge ? [
+    { ...desk, id: 'dining', label: '餐桌旁', keywords: ['吃饭', '用餐', '早餐', '午餐', '晚餐', '餐桌', '宵夜'] },
+    { ...desk, id: 'kitchen', label: '小灶台旁', defaultPose: 'idle', keywords: ['下厨', '做饭', '烹饪', '厨房', '烘焙', '煮'] },
+    { ...sofa, label: '追剧沙发', keywords: ['沙发', '游戏', '看剧', '追剧', '追番', '电影', '电视'] }, window, away,
+  ] : layout === 'diorama_living' ? [
+    { ...desk, label: '原木书桌' },
+    { ...sofa, label: '海景沙发', keywords: ['沙发', '海景', '听歌', '放松'] }, window,
+    { ...desk, id: 'tea', label: '茶角单椅', keywords: ['喝茶', '茶角', '下午茶', '泡茶'] }, away,
+  ] : [desk, sofa, window, bed, away];
+  return spots.map(spot => {
+    const [x, y] = isDiorama(layout) ? anchorPercent(living, spot.id, lounge, terrace, tatami) : positions[spot.id];
+    return { ...spot, x, y, scale: isDiorama(layout) ? 1 : scales[spot.id],
+      ...(anchors && !spot.isAway && { pos3d: anchors[spot.id] }) };
+  });
+}
+
 /** 为用户新建的额外房间生成按户型壳定制的轻量默认热点（不塞卧室专属衣架等）。 */
 export function defaultSpaceObjects(layoutPreset: RoomLayoutPreset): RoomObject[] {
+  if (isIso(layoutPreset)) {
+    const terrace = layoutPreset === 'diorama_terrace';
+    const tatami = layoutPreset === 'diorama_tatami';
+    const living = layoutPreset === 'iso_living' || layoutPreset === 'diorama_living' || layoutPreset === 'diorama_lounge' || terrace || tatami;
+    const anchors = isoAnchors(living);
+    return defaultRoomObjects().map((obj) => {
+      const key = obj.builtinKey === 'window' ? 'windowPane' : obj.builtinKey!;
+      const [x, y] = isDiorama(layoutPreset) ? anchorPercent(living, key, layoutPreset === 'diorama_lounge', terrace, tatami) : anchors[key];
+      return { ...obj, x, y, ...(tatami && key === 'desk_journal' && { label: '茶室书案 · 生活手记' }),
+        ...(terrace && key === 'desk_journal' && { label: '下午茶桌 · 生活手记' }) };
+    });
+  }
   if (layoutPreset === 'bedroom') return defaultRoomObjects();
   if (layoutPreset === 'living') {
     return [
@@ -303,6 +397,7 @@ export function defaultSpaceObjects(layoutPreset: RoomLayoutPreset): RoomObject[
 
 /** 为用户新建的额外房间生成按户型壳定制的初始落位点（均允许用户自由编辑、拖拽与删除）。 */
 export function defaultSpaceSpots(layoutPreset: RoomLayoutPreset): RoomSpotConfig[] {
+  if (isIso(layoutPreset)) return defaultIsoSpotsForLayout(layoutPreset);
   if (layoutPreset === 'bedroom') {
     return defaultRoomSpots().filter((s) => !s.isAway).map((s) => ({ ...s, builtin: false }));
   }
@@ -358,6 +453,7 @@ export function defaultRoomState(): RoomState {
   return {
     theme: 'cream',
     lampMode: 'auto',
+    ceilingLightMode: 'auto',
     background: { mode: 'svg' },
     character: {
       mode: 'library',
@@ -392,19 +488,59 @@ function sanitizeSpotKeywords(raw: unknown): string[] {
   return out;
 }
 
-function sanitizeSpots(raw: unknown): RoomSpotConfig[] {
-  const defaults = defaultRoomSpots();
+// 存档没有拖动标记，只认同一内置编号的完整历史坐标对，保留单轴微调和其他属性。
+const oldDiorama: Record<string, [number, number]> = {
+  bed: [44.039, 62.864], desk: [55.1, 58.194], window: [68.005, 62.537],
+  frame: [23.146, 37.883], windowPane: [74.58, 38.786], lamp: [74.887, 52.249],
+  desk_journal: [56.452, 42.143], wardrobe_rack: [32.917, 33.065], note_board: [59.586, 27.594],
+};
+
+const previousDefaults = [...VALID_LAYOUTS].flatMap(layout => [
+  ...defaultSpaceObjects(layout), ...defaultSpaceSpots(layout),
+]);
+
+function migratePosition<T extends RoomSpotConfig | RoomObject>(item: T, def?: RoomSpotConfig | RoomObject) {
+  if (!def || (def.x === item.x && def.y === item.y)) return item;
+  const key = 'builtinKey' in def ? (def.builtinKey === 'window' ? 'windowPane' : def.builtinKey) : def.id;
+  const legacy = key === 'sofa' ? [[32.794, 70.361], [49.754, 74.212]] : [oldDiorama[key ?? '']];
+  const old = previousDefaults.find(p => p.id === item.id && p.x === item.x && p.y === item.y);
+  if (!old && !legacy.some(p => p && p[0] === item.x && p[1] === item.y)) return item;
+  return { ...item, x: def.x, y: def.y, scale: item.scale === old?.scale ? def.scale : item.scale };
+}
+
+function spotPosition(value: unknown, size = defaultSize): RoomVector | undefined {
+  if (!Array.isArray(value) || value.length !== 3) return;
+  const [x, y, z] = value;
+  if (![x, y, z].every(Number.isFinite) || Math.abs(x) > size.width / 2 || Math.abs(z) > size.depth / 2
+    || y < 0 || y > size.height) return;
+  return [x, y, z];
+}
+
+function sanitizeSpots(raw: unknown, layout: RoomLayoutPreset, config?: RoomIsoConfig): RoomSpotConfig[] {
+  const defaults = isIso(layout) ? defaultIsoSpotsForLayout(layout) : defaultRoomSpots();
   if (!Array.isArray(raw) || raw.length === 0) return defaults;
   const out: RoomSpotConfig[] = [];
   const seen = new Set<string>();
+  const maxSpots = 24 + defaults.length;
+  let customCount = 0;
   for (const item of raw) {
     if (!item || typeof item !== 'object') continue;
     const r = item as Record<string, unknown>;
     const rawId = cleanStr(r.id, 32).toLowerCase();
     const id = SPOT_ID_RE.test(rawId) ? rawId : `spot-${randomUUID().slice(0, 6)}`;
     if (seen.has(id)) continue;
-    seen.add(id);
     const def = defaults.find((d) => d.id === id);
+    const pos3d = isDiorama(layout) ? spotPosition(r.pos3d, config?.customBlueprint?.roomSize) : undefined;
+    // 早期书房误用卧室模板，仅替换没有被用户改造的软床。
+    if (layout === 'diorama_living' && id === 'bed' && r.builtin && r.label === '软床上' && !pos3d
+      && !raw.some(s => s?.id === 'tea') && (r.x === anchorPercent(true, 'bed')[0]
+        || previousDefaults.some(p => p.id === id && p.x === r.x && p.y === r.y)
+        || (r.x === oldDiorama.bed[0] && r.y === oldDiorama.bed[1]))) {
+      out.push(defaults.find(s => s.id === 'tea')!);
+      continue;
+    }
+    if (!def && ++customCount > 24) continue;
+    seen.add(id);
     const label = cleanStr(r.label, 24) || def?.label || '自定义角落';
     const rawPose = cleanStr(r.defaultPose, 32).toLowerCase();
     const defaultPose = isValidChibiPose(rawPose) ? rawPose : (def?.defaultPose ?? 'idle');
@@ -412,6 +548,7 @@ function sanitizeSpots(raw: unknown): RoomSpotConfig[] {
     out.push({
       id,
       label,
+      ...(pos3d ? { pos3d } : {}),
       ...(def ? { builtin: true } : {}),
       isAway: def ? Boolean(def.isAway) : r.isAway === true,
       x: clamp(r.x, 4, 96, def?.x ?? 50),
@@ -420,12 +557,20 @@ function sanitizeSpots(raw: unknown): RoomSpotConfig[] {
       defaultPose,
       keywords,
     });
-    if (out.length >= 24) break;
+    if (out.length >= maxSpots) break;
   }
-  for (const def of defaults) {
-    if (!seen.has(def.id)) out.push(def);
-  }
-  return out;
+  if (!out.some(s => !s.isAway)) out.unshift(defaults[0]);
+  if (!seen.has('away')) out.push(defaults.find(d => d.isAway)!);
+  if (!isDiorama(layout)) return out;
+  return out.map(item => {
+    const def = defaults.find(d => d.id === item.id);
+    if (!def || item.pos3d) return item;
+    const old = defaultRoomSpots().find(d => d.id === item.id);
+    const aligned = migratePosition(item, def);
+    if (!old || layout !== 'diorama_living' || !raw.some(s => s?.id === 'bed' && s?.builtin)) return aligned;
+    return { ...aligned, label: item.label === old.label ? def.label : item.label,
+      keywords: isDeepStrictEqual(item.keywords, old.keywords) ? def.keywords : item.keywords };
+  });
 }
 
 function sanitizeAction(raw: unknown, fallback: RoomAction): RoomAction {
@@ -472,9 +617,31 @@ function sanitizeAction(raw: unknown, fallback: RoomAction): RoomAction {
   }
 }
 
-function sanitizeObjects(raw: unknown): RoomObject[] {
-  const defaults = defaultRoomObjects();
-  if (!Array.isArray(raw) || raw.length === 0) return defaults;
+function sanitizePlacement(raw: unknown): RoomPlacement3d | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return;
+  const { mode, pos, normal, rotY, scale, shelfIndex, storedInCabinet } = raw as RoomPlacement3d;
+  if (mode !== 'surface' && mode !== 'standee' && mode !== 'cabinet') return;
+  const vector = (v: unknown): v is RoomVector =>
+    Array.isArray(v) && v.length === 3 && [v[0], v[1], v[2]].every(Number.isFinite);
+  // 最大蓝图尺寸为十二米，预留墙沿和底座厚度。
+  if (!vector(pos) || Math.abs(pos[0]) > 6.5 || Math.abs(pos[2]) > 6.5 || pos[1] < -.6 || pos[1] > 6.5) return;
+  const out: RoomPlacement3d = { mode, pos: [...pos] };
+  if (normal !== undefined) {
+    if (!vector(normal) || Math.abs(Math.hypot(...normal) - 1) > .001) return;
+    out.normal = [...normal];
+  }
+  if (Number.isFinite(rotY)) out.rotY = clamp(rotY, -360, 360, 0);
+  if (Number.isFinite(scale)) out.scale = clamp(scale, .15, 3, 1);
+  if (mode === 'cabinet') {
+    if (shelfIndex === 0 || shelfIndex === 1 || shelfIndex === 2) out.shelfIndex = shelfIndex;
+    if (typeof storedInCabinet === 'boolean') out.storedInCabinet = storedInCabinet;
+  }
+  return out;
+}
+
+function sanitizeObjects(raw: unknown, layout: RoomLayoutPreset, fillDefaults = true): RoomObject[] {
+  const defaults = isIso(layout) ? defaultSpaceObjects(layout) : defaultRoomObjects();
+  if (!Array.isArray(raw)) return fillDefaults ? defaults : defaultSpaceObjects(layout);
   const out: RoomObject[] = [];
   const seen = new Set<string>();
   for (const item of raw) {
@@ -495,7 +662,11 @@ function sanitizeObjects(raw: unknown): RoomObject[] {
       const ref = cleanStr(im.ref, 120);
       if (ref) image = { kind, ref };
     }
+    const placement3d = sanitizePlacement(r.placement3d);
+    const model3d = roomModels.find(key => key === r.model3d);
     out.push({
+      ...(placement3d ? { placement3d } : {}),
+      ...(model3d ? { model3d } : {}),
       id,
       label,
       ...(def?.builtinKey ? { builtinKey: def.builtinKey } : {}),
@@ -510,10 +681,10 @@ function sanitizeObjects(raw: unknown): RoomObject[] {
     });
   }
   // 补齐缺失的内置热点，兼容未来版本升级
-  for (const def of defaults) {
+  if (fillDefaults) for (const def of defaults) {
     if (!seen.has(def.id)) out.push(def);
   }
-  return out;
+  return isDiorama(layout) ? out.map(item => migratePosition(item, defaults.find(d => d.id === item.id))) : out;
 }
 
 function sanitizeNotes(raw: unknown): RoomNote[] {
@@ -534,7 +705,8 @@ function sanitizeNotes(raw: unknown): RoomNote[] {
   return out.sort((a, b) => b.at - a.at).slice(0, 24);
 }
 
-function sanitizeExtraSpaceSpots(raw: unknown, layoutPreset: RoomLayoutPreset): RoomSpotConfig[] {
+function sanitizeExtraSpaceSpots(raw: unknown, layoutPreset: RoomLayoutPreset, config?: RoomIsoConfig): RoomSpotConfig[] {
+  if (isIso(layoutPreset)) return sanitizeSpots(raw, layoutPreset, config);
   if (!Array.isArray(raw) || raw.length === 0) return defaultSpaceSpots(layoutPreset);
   const out: RoomSpotConfig[] = [];
   const seen = new Set<string>();
@@ -543,7 +715,7 @@ function sanitizeExtraSpaceSpots(raw: unknown, layoutPreset: RoomLayoutPreset): 
     const r = item as Record<string, unknown>;
     const rawId = cleanStr(r.id, 32).toLowerCase();
     const id = SPOT_ID_RE.test(rawId) ? rawId : `spot-${randomUUID().slice(0, 6)}`;
-    if (seen.has(id)) continue;
+    if (seen.has(id) || (out.length >= 28 && !seen.has('away') && id !== 'away')) continue;
     seen.add(id);
     const label = cleanStr(r.label, 24) || '房间角落';
     const rawPose = cleanStr(r.defaultPose, 32).toLowerCase();
@@ -552,56 +724,17 @@ function sanitizeExtraSpaceSpots(raw: unknown, layoutPreset: RoomLayoutPreset): 
     out.push({
       id,
       label,
-      isAway: false,
+      ...(r.builtin === true ? { builtin: true } : {}),
+      isAway: r.isAway === true,
       x: clamp(r.x, 4, 96, 50),
       y: clamp(r.y, 8, 94, 72),
       scale: clamp(r.scale, 0.45, 1.8, 1),
       defaultPose,
       keywords,
     });
-    if (out.length >= 24) break;
+    if (out.length >= 29) break;
   }
-  return out.length > 0 ? out : defaultSpaceSpots(layoutPreset);
-}
-
-function sanitizeExtraSpaceObjects(raw: unknown, layoutPreset: RoomLayoutPreset): RoomObject[] {
-  const defaults = defaultSpaceObjects(layoutPreset);
-  if (!Array.isArray(raw)) return defaults;
-  const out: RoomObject[] = [];
-  const seen = new Set<string>();
-  const allBuiltinDefs = defaultRoomObjects();
-  for (const item of raw) {
-    if (!item || typeof item !== 'object') continue;
-    const r = item as Record<string, unknown>;
-    const id = cleanStr(r.id, 64) || `obj-${randomUUID().slice(0, 8)}`;
-    if (seen.has(id)) continue;
-    seen.add(id);
-    const def = allBuiltinDefs.find((d) => d.id === id);
-    const label = cleanStr(r.label, 48) || def?.label || '房间摆件';
-    const badge: RoomBadgeSource = VALID_BADGES.has(r.badge as RoomBadgeSource)
-      ? (r.badge as RoomBadgeSource)
-      : (def?.badge ?? 'none');
-    let image: RoomObject['image'];
-    if (r.image && typeof r.image === 'object') {
-      const im = r.image as Record<string, unknown>;
-      const kind = im.kind === 'room_asset' || im.kind === 'gallery' ? im.kind : 'builtin';
-      const ref = cleanStr(im.ref, 120);
-      if (ref) image = { kind, ref };
-    }
-    out.push({
-      id,
-      label,
-      ...(def?.builtinKey ? { builtinKey: def.builtinKey } : {}),
-      visible: r.visible !== false,
-      x: clamp(r.x, 4, 96, def?.x ?? 50),
-      y: clamp(r.y, 6, 94, def?.y ?? 55),
-      scale: clamp(r.scale, 0.35, 2.2, def?.scale ?? 1),
-      zIndex: Math.round(clamp(r.zIndex, 1, 60, def?.zIndex ?? 20)),
-      ...(image ? { image } : {}),
-      badge,
-      action: sanitizeAction(r.action, def?.action ?? { type: 'room_note' }),
-    });
-  }
+  if (!out.some(s => !s.isAway)) out.unshift(defaultSpaceSpots(layoutPreset)[0]);
   return out;
 }
 
@@ -629,13 +762,16 @@ function sanitizeExtraRooms(raw: unknown): RoomSpace[] {
       : 'living';
     const bg = (r.background && typeof r.background === 'object' ? r.background : {}) as Record<string, unknown>;
     const frameGalleryId = cleanStr(r.frameGalleryId, 80) || undefined;
+    const isoConfig = sanitizeIsoConfig(r.isoConfig);
     out.push({
       id,
       name,
       layoutPreset,
+      isoConfig,
       keywords: sanitizeSpotKeywords(r.keywords),
       theme: VALID_THEMES.has(r.theme as RoomTheme) ? (r.theme as RoomTheme) : 'cream',
       lampMode: VALID_LAMPS.has(r.lampMode as RoomLampMode) ? (r.lampMode as RoomLampMode) : 'auto',
+      ceilingLightMode: VALID_LAMPS.has(r.ceilingLightMode as RoomLampMode) ? r.ceilingLightMode as RoomLampMode : 'auto',
       background: {
         mode: bg.mode === 'custom' ? 'custom' : 'svg',
         ...(cleanStr(bg.dayAsset, 120) ? { dayAsset: cleanStr(bg.dayAsset, 120) } : {}),
@@ -643,8 +779,8 @@ function sanitizeExtraRooms(raw: unknown): RoomSpace[] {
       },
       ...(frameGalleryId ? { frameGalleryId } : {}),
       frameMode: resolveFrameMode(r.frameMode, frameGalleryId),
-      objects: sanitizeExtraSpaceObjects(r.objects, layoutPreset),
-      spots: sanitizeExtraSpaceSpots(r.spots, layoutPreset),
+      objects: sanitizeObjects(r.objects, layoutPreset, isDiorama(layoutPreset)),
+      spots: sanitizeExtraSpaceSpots(r.spots, layoutPreset, isoConfig),
     });
     if (out.length >= MAX_TOTAL_ROOMS - 1) break;
   }
@@ -659,9 +795,11 @@ export function listRoomSpaces(state: RoomState): RoomSpace[] {
     name: state.mainRoomName || '温馨主卧',
     builtin: true,
     layoutPreset: state.mainLayoutPreset && VALID_LAYOUTS.has(state.mainLayoutPreset) ? state.mainLayoutPreset : 'bedroom',
+    isoConfig: state.mainIsoConfig,
     keywords: Array.isArray(state.mainKeywords) ? state.mainKeywords : ['卧室', '主卧', '房间'],
     theme: state.theme,
     lampMode: state.lampMode,
+    ceilingLightMode: state.ceilingLightMode ?? 'auto',
     background: state.background,
     ...(mainFrameId ? { frameGalleryId: mainFrameId } : {}),
     frameMode: resolveFrameMode(state.frameMode, mainFrameId),
@@ -692,9 +830,11 @@ export function applySpacePatch(
       ...state,
       mainRoomName: updated.name || '温馨主卧',
       mainLayoutPreset: updated.layoutPreset,
+      mainIsoConfig: updated.isoConfig,
       mainKeywords: updated.keywords,
       theme: updated.theme,
       lampMode: updated.lampMode,
+      ceilingLightMode: updated.ceilingLightMode,
       background: updated.background,
       frameGalleryId: updated.frameGalleryId,
       frameMode: updated.frameMode,
@@ -717,12 +857,20 @@ export function normalizeRoomState(raw: unknown): RoomState {
   const bg = (r.background && typeof r.background === 'object' ? r.background : {}) as Record<string, unknown>;
   const ch = (r.character && typeof r.character === 'object' ? r.character : {}) as Record<string, unknown>;
 
-  const spots = sanitizeSpots(r.spots);
   const extraRooms = sanitizeExtraRooms(r.extraRooms);
   const rawFrameId = cleanStr(r.frameGalleryId, 80) || undefined;
   const mainLayoutPreset: RoomLayoutPreset = VALID_LAYOUTS.has(r.mainLayoutPreset as RoomLayoutPreset)
     ? (r.mainLayoutPreset as RoomLayoutPreset)
     : 'bedroom';
+
+  const custom = r.mainCustomLayout === true && !isDiorama(mainLayoutPreset);
+  const mainIsoConfig = sanitizeIsoConfig(r.mainIsoConfig);
+  const spots = custom ? sanitizeExtraSpaceSpots(r.spots, mainLayoutPreset) : sanitizeSpots(r.spots, mainLayoutPreset, mainIsoConfig);
+  if (custom) {
+    const away = spots.find(s => s.id === 'away');
+    if (away) Object.assign(away, { builtin: true, isAway: true });
+    else spots.push(defaultRoomSpots().find(s => s.id === 'away')!);
+  }
 
   // 校验 manualRoomId 与 manualSpot（支持跨任意已存在房间）
   const rawManualRoomId = cleanStr(ch.manualRoomId, 32).toLowerCase();
@@ -735,6 +883,7 @@ export function normalizeRoomState(raw: unknown): RoomState {
   const rawManualSpot = cleanStr(ch.manualSpot, 32).toLowerCase();
   const rawManualPose = cleanStr(ch.manualPose, 32).toLowerCase();
   const hasValidManualSpot = Boolean(rawManualSpot && validSpotIds.has(rawManualSpot));
+  const focus = ch.focus as RoomState['character']['focus'];
   const dining = ch.dining as RoomState['character']['dining'];
   const diningActive = dining && cleanStr(dining.sessionId, 64) && rawManualPose === 'eating'
     && dining.at === ch.manualSetAt && Number.isFinite(dining.at) && cleanStr(dining.status, 80) === ch.manualStatus;
@@ -747,6 +896,7 @@ export function normalizeRoomState(raw: unknown): RoomState {
   return {
     theme: VALID_THEMES.has(r.theme as RoomTheme) ? (r.theme as RoomTheme) : base.theme,
     lampMode: VALID_LAMPS.has(r.lampMode as RoomLampMode) ? (r.lampMode as RoomLampMode) : base.lampMode,
+    ceilingLightMode: VALID_LAMPS.has(r.ceilingLightMode as RoomLampMode) ? r.ceilingLightMode as RoomLampMode : 'auto',
     background: {
       mode: bg.mode === 'custom' ? 'custom' : 'svg',
       ...(cleanStr(bg.dayAsset, 120) ? { dayAsset: cleanStr(bg.dayAsset, 120) } : {}),
@@ -758,6 +908,8 @@ export function normalizeRoomState(raw: unknown): RoomState {
       presetId: VALID_PRESETS.has(ch.presetId as RoomPresetCharacter) ? (ch.presetId as RoomPresetCharacter) : 'cat',
       ...(hasValidManualSpot && resolvedManualRoomId !== MAIN_ROOM_ID ? { manualRoomId: resolvedManualRoomId } : {}),
       ...(hasValidManualSpot ? { manualSpot: rawManualSpot } : {}),
+      ...(focus && cleanStr(focus.sessionId, 64) && Number.isFinite(focus.at) && cleanStr(focus.status, 160)
+        ? { focus: { sessionId: cleanStr(focus.sessionId, 64), at: focus.at, status: cleanStr(focus.status, 160) } } : {}),
       ...(diningActive ? { dining: { sessionId: dining.sessionId, at: dining.at, status: dining.status } } : {}),
       ...(outingActive ? { outing: { sessionId: outing.sessionId, status: outing.status, at: outing.at } } : {}),
       ...(rawManualPose && isValidChibiPose(rawManualPose) ? { manualPose: rawManualPose } : {}),
@@ -770,12 +922,14 @@ export function normalizeRoomState(raw: unknown): RoomState {
     frameMode: resolveFrameMode(r.frameMode, rawFrameId),
     mainRoomName: cleanStr(r.mainRoomName, 24) || '温馨主卧',
     mainLayoutPreset,
+    mainIsoConfig,
     mainKeywords: r.mainKeywords !== undefined ? sanitizeSpotKeywords(r.mainKeywords) : ['卧室', '主卧', '房间'],
     notes: sanitizeNotes(r.notes),
     ...(typeof r.lastOwnerNotesReadAt === 'number' && Number.isFinite(r.lastOwnerNotesReadAt) && r.lastOwnerNotesReadAt >= 0
       ? { lastOwnerNotesReadAt: r.lastOwnerNotesReadAt }
       : {}),
-    objects: sanitizeObjects(r.objects),
+    ...(custom ? { mainCustomLayout: true } : {}),
+    objects: sanitizeObjects(r.objects, mainLayoutPreset, !custom),
     spots,
     ...(extraRooms.length > 0 ? { extraRooms } : {}),
     updatedAt: Number(r.updatedAt) || Date.now(),
@@ -843,9 +997,11 @@ export function createRoomSpace(
   input: {
     name: string;
     layoutPreset?: RoomLayoutPreset;
+    isoConfig?: RoomIsoConfig;
     theme?: RoomTheme;
     keywords?: string[] | string;
     background?: RoomSpace['background'];
+    ceilingLightMode?: RoomLampMode;
   },
 ): { state: RoomState; room: RoomSpace } {
   const name = cleanStr(input.name, 24);
@@ -873,9 +1029,11 @@ export function createRoomSpace(
     id,
     name,
     layoutPreset,
+    isoConfig: sanitizeIsoConfig(input.isoConfig),
     keywords: sanitizeSpotKeywords(input.keywords),
     theme,
     lampMode: 'auto',
+    ceilingLightMode: input.ceilingLightMode ?? 'auto',
     background: bg,
     frameMode: 'latest',
     objects: defaultSpaceObjects(layoutPreset),
@@ -888,30 +1046,103 @@ export function createRoomSpace(
   return { state: next, room: getRoomSpace(next, id) };
 }
 
+/** 切换户型只跟随原始坐标，手动对齐也保留改过的名字、关键词和姿态。 */
+function alignLayout(cur: RoomSpace, patch: RoomSpacePatch) {
+  const layout = patch.layoutPreset ?? cur.layoutPreset;
+  const changed = layout !== cur.layoutPreset && (isIso(layout) || isIso(cur.layoutPreset));
+  const reset = patch.resetIsoSpots === true && (!changed || isIso(layout));
+  if (!changed && !reset) return {};
+  const defaults = (key: RoomLayoutPreset) => cur.builtin && !isIso(key)
+    ? { spots: defaultRoomSpots(), objects: defaultRoomObjects() }
+    : { spots: defaultSpaceSpots(key), objects: defaultSpaceObjects(key) };
+  const before = defaults(cur.layoutPreset);
+  const after = defaults(layout);
+  function align<T extends RoomSpotConfig | RoomObject>(item: T, from: T[], to: T[], force: boolean) {
+    const next = to.find((s) => s.id === item.id);
+    const old = from.find((s) => s.id === item.id);
+    if (!next || (!force && (old?.x !== item.x || old.y !== item.y))) return item;
+    const label = changed && 'builtinKey' in item && item.label === old?.label ? next.label : item.label;
+    return { ...item, label, x: next.x, y: next.y, scale: force || item.scale === old?.scale ? next.scale : item.scale };
+  }
+  const current = patch.spots ?? cur.spots;
+  const spots = after.spots.map(next => {
+    const item = current.find(s => s.id === next.id);
+    if (!item) return next;
+    const old = before.spots.find(s => s.id === next.id);
+    const aligned = align(item, before.spots, after.spots, reset);
+    const result = { ...aligned, builtin: next.builtin, isAway: next.isAway,
+      label: changed && old?.label === item.label ? next.label : item.label,
+      keywords: changed && isDeepStrictEqual(old?.keywords, item.keywords) ? next.keywords : item.keywords };
+    if (reset || (aligned !== item && isDeepStrictEqual(item.pos3d, old?.pos3d))) {
+      if (next.pos3d) result.pos3d = next.pos3d;
+      else delete result.pos3d;
+    }
+    return result;
+  });
+  for (const item of current) {
+    if (after.spots.some(s => s.id === item.id)) continue;
+    const old = before.spots.find(s => s.id === item.id);
+    if (item.builtin && item.isAway && !cur.builtin && !isIso(layout)) continue;
+    if (!old || !isDeepStrictEqual(item.pos3d, old.pos3d) || item.label !== old.label || item.x !== old.x || item.y !== old.y
+      || item.scale !== old.scale || item.defaultPose !== old.defaultPose || !isDeepStrictEqual(item.keywords, old.keywords))
+      spots.push(item);
+  }
+  return {
+    spots,
+    objects: (patch.objects ?? cur.objects).map((o) => changed ? align(o, before.objects, after.objects, false) : o),
+  };
+}
+
 /** 更新指定房间（主房或自建房）的属性、点位、摆件、相框或底图。 */
 export function updateRoomSpace(
   dataDir: string,
   roomId: string,
-  patch: Partial<Omit<RoomSpace, 'id' | 'builtin'>>,
+  patch: RoomSpacePatch,
   syncKeepsakes = true,
 ): { state: RoomState; room: RoomSpace } {
-  const next = updateRoomState(dataDir, (prev) =>
-    applySpacePatch(prev, roomId || MAIN_ROOM_ID, (cur) => ({
+  const next = updateRoomState(dataDir, (prev) => {
+    const target = listRoomSpaces(prev).find(room => room.id === roomId);
+    if (!target) throw new Error('目标房间已不存在，请重新选择房间');
+    if (patch.spots) {
+      if (!patch.spots.some(s => s && !s.isAway && s.id !== 'away')) throw new Error('请至少保留一个室内站位');
+      const missing = target.spots.filter(s => s.isAway && !patch.spots!.some(p => p.id === s.id && p.isAway));
+      if (missing.length) patch = { ...patch, spots: [...missing, ...patch.spots] };
+    }
+    return applySpacePatch(prev, roomId, (cur) => ({
       ...cur,
       ...(patch.name !== undefined ? { name: cleanStr(patch.name, 24) || cur.name } : {}),
       ...(patch.layoutPreset !== undefined ? { layoutPreset: patch.layoutPreset } : {}),
       ...(patch.keywords !== undefined ? { keywords: sanitizeSpotKeywords(patch.keywords) } : {}),
       ...(patch.theme !== undefined ? { theme: patch.theme } : {}),
+      ...(patch.ceilingLightMode !== undefined ? { ceilingLightMode: patch.ceilingLightMode } : {}),
       ...(patch.lampMode !== undefined ? { lampMode: patch.lampMode } : {}),
       ...(patch.background !== undefined ? { background: patch.background } : {}),
       ...(patch.frameGalleryId !== undefined ? { frameGalleryId: patch.frameGalleryId || undefined } : {}),
       ...(patch.frameMode !== undefined ? { frameMode: patch.frameMode } : {}),
       ...(patch.objects !== undefined ? { objects: patch.objects } : {}),
       ...(patch.spots !== undefined ? { spots: patch.spots } : {}),
-    })),
-    syncKeepsakes,
-  );
+      ...(patch.isoConfig !== undefined ? { isoConfig: patch.isoConfig } : {}),
+      ...alignLayout(cur, patch),
+    }));
+  }, syncKeepsakes);
   return { state: next, room: getRoomSpace(next, roomId || MAIN_ROOM_ID) };
+}
+
+/** 一次原子写入互换两间房的内容，门牌顺序不变，手动停留随房间移动。 */
+export function setMainRoomSpace(dataDir: string, roomId: string, syncKeepsakes = true): RoomState {
+  return updateRoomState(dataDir, prev => {
+    const target = prev.extraRooms?.find(room => room.id === roomId);
+    if (!target) throw new Error('请选择一间存在的副房');
+    const original = getRoomSpace(prev);
+    const next = applySpacePatch(applySpacePatch(prev, MAIN_ROOM_ID, () => target), roomId, () => original);
+    next.mainCustomLayout = !isDiorama(target.layoutPreset);
+    const ch = prev.character;
+    const current = ch.manualRoomId ?? MAIN_ROOM_ID;
+    if (ch.manualSpot && ch.manualSpot !== 'away' && (current === roomId || current === MAIN_ROOM_ID)) {
+      next.character = { ...ch, manualRoomId: current === roomId ? MAIN_ROOM_ID : roomId };
+    }
+    return next;
+  }, syncKeepsakes);
 }
 
 /** 删除一间用户自建房间（主房不可删除；若角色当时手动停留在该房则自动切回自动跟随）。 */
@@ -958,6 +1189,88 @@ export function reorderRoomSpaces(dataDir: string, orderedIds: string[]): RoomSt
     for (const rest of byId.values()) nextExtra.push(rest);
     return { ...prev, extraRooms: nextExtra };
   });
+}
+
+export function placeGalleryPhoto(
+  dataDir: string, galleryId: string, roomId: string, mode: 'frame' | 'sticker', label?: string,
+) {
+  let roomName = '';
+  updateRoomState(dataDir, state => {
+    const target = listRoomSpaces(state).find(room => room.id === roomId);
+    if (!target) throw new Error('目标房间不存在');
+    roomName = target.name;
+    return applySpacePatch(state, roomId, room => {
+      if (mode === 'frame') return { ...room, frameGalleryId: galleryId, frameMode: 'pinned' };
+      const id = 'gallery:' + galleryId;
+      const previous = room.objects.find(item => item.id === id);
+      const sticker: RoomObject = {
+        id, x: 50, y: 55, scale: 1, zIndex: 25, badge: 'none',
+        ...previous,
+        label: cleanStr(label, 48) || previous?.label || '时光相册',
+        image: { kind: 'gallery', ref: galleryId },
+        action: { type: 'open_lightbox', galleryId },
+        visible: true,
+      };
+      if (isDiorama(room.layoutPreset)) {
+        const placement = previous?.placement3d;
+        if (!placement) {
+          sticker.placement3d = { mode: 'cabinet', pos: [0, 0, 0], shelfIndex: 0, storedInCabinet: false };
+        } else if (placement.storedInCabinet) {
+          sticker.placement3d = { ...placement, shelfIndex: placement.shelfIndex ?? 0, storedInCabinet: false };
+        }
+      }
+      const objects = previous ? room.objects.map(item => item.id === id ? sticker : item) : [...room.objects, sticker];
+      return { ...room, objects };
+    });
+  }, false);
+  return { ok: true, roomId, roomName, mode };
+}
+
+/** 将房间内的单个自定义摆件跨房间搬移到另一间房，并按目标户型自动重置 3D 摆放位置。 */
+export function moveRoomObject(
+  dataDir: string,
+  fromRoomId: string,
+  toRoomId: string,
+  objectId: string,
+  syncKeepsakes = true,
+): { state: RoomState; object: RoomObject; targetRoomName: string } {
+  let moved: RoomObject | undefined;
+  let targetRoomName = '';
+  const next = updateRoomState(dataDir, (prev) => {
+    const spaces = listRoomSpaces(prev);
+    const source = spaces.find((r) => r.id === fromRoomId);
+    const target = spaces.find((r) => r.id === toRoomId);
+    if (!source) throw new Error('原房间不存在');
+    if (!target) throw new Error('目标房间不存在');
+    if (source.id === target.id) throw new Error('摆件已经在这间房里了');
+    const found = source.objects.find((o) => o.id === objectId);
+    if (!found) throw new Error('未在当前房间找到该摆件');
+    if (found.builtinKey) throw new Error('内置场景热点不可跨房搬移');
+    targetRoomName = target.name;
+    const nextObj: RoomObject = {
+      ...found,
+      visible: true,
+      placement3d: isDiorama(target.layoutPreset)
+        ? {
+            mode: 'cabinet',
+            pos: [0, 0, 0],
+            shelfIndex: 0,
+            storedInCabinet: false,
+            ...(found.placement3d?.scale !== undefined ? { scale: found.placement3d.scale } : {}),
+          }
+        : undefined,
+    };
+    moved = nextObj;
+    const removed = applySpacePatch(prev, source.id, (cur) => ({
+      ...cur,
+      objects: cur.objects.filter((o) => o.id !== objectId),
+    }));
+    return applySpacePatch(removed, target.id, (cur) => ({
+      ...cur,
+      objects: [...cur.objects.filter((o) => o.id !== objectId), nextObj],
+    }));
+  }, syncKeepsakes);
+  return { state: next, object: moved!, targetRoomName };
 }
 
 export function addRoomNote(

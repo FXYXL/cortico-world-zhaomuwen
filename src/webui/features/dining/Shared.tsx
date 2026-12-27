@@ -1,4 +1,5 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useSkinAttributes } from '../../theme/useTheme.ts';
 import { createPortal } from 'react-dom';
 import { Camera } from 'lucide-react';
 import { isDrinkName, TASTE_AXES, TASTE_LABELS } from '../../../dining/types.ts';
@@ -45,8 +46,8 @@ export function SelectField<T extends string>({ options, label, value, change }:
 export function StudioPortal({ children, label }: { children: ReactNode; label: string }) {
   const ref = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => focusOutingDialog(ref.current!), []);
-  const theme = document.querySelector<HTMLElement>('.cw-root[data-theme]')?.dataset.theme;
-  return createPortal(<div ref={ref} tabIndex={-1} className="cw-root cw-dining-studio" data-theme={theme}
+  const skinAttributes = useSkinAttributes();
+  const dialog = <div ref={ref} tabIndex={-1} className="cw-dining-studio"
     role="dialog" aria-modal="true" aria-label={label} onKeyDown={e => {
       e.stopPropagation();
       if (e.nativeEvent.isComposing || e.defaultPrevented) return;
@@ -64,7 +65,14 @@ export function StudioPortal({ children, label }: { children: ReactNode; label: 
         }
       }
     }}
-    onWheel={e => e.stopPropagation()} onClick={e => e.stopPropagation()}>{children}</div>, document.body);
+    onWheel={e => e.stopPropagation()} onClick={e => e.stopPropagation()}>{children}</div>;
+  // 保持 .cw-root 为外层作用域以命中 @scope (.cw-root)，同时用 fixed 彻底脱离 body 文档流避免挤压宿主页面
+  return createPortal(
+    <div className="cw-root" {...skinAttributes} style={{ position: 'fixed', inset: 0, zIndex: 10010 }}>
+      {dialog}
+    </div>,
+    document.body,
+  );
 }
 
 export function DeleteButton({ label, detail, busy, remove }: {

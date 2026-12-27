@@ -541,7 +541,7 @@ export function resolveProfileKeyStatuses(
 }
 
 /** 解析 PNG / JPEG 宽高，失败返回 null。 */
-function probeImageDimensions(buf: Buffer): { width: number; height: number } | null {
+export function probeImageDimensions(buf: Buffer): { width: number; height: number } | null {
   if (buf.length > 24 && buf[0] === 0x89 && buf[1] === 0x50) {
     return { width: buf.readUInt32BE(16), height: buf.readUInt32BE(20) };
   }
@@ -785,6 +785,35 @@ export function updateGalleryQqNote(dataDir: string, recordId: string, qqNote: s
   const records = readGalleryRecords(dataDir);
   const next = records.map((r) => (r.id === recordId ? { ...r, qqNote } : r));
   writeGalleryRecords(dataDir, next);
+}
+
+// 同步读改写整条索引，只改来信一方的字段，原子落盘成功后再更新缓存。
+export function updateGalleryNote(
+  dataDir: string,
+  id: string,
+  patch: Pick<StudioGalleryRecord, 'ownerNote' | 'companionNote' | 'companionMood'>,
+): StudioGalleryRecord | null {
+  const records = readGalleryRecords(dataDir);
+  const index = records.findIndex(record => record.id === id);
+  if (index < 0) return null;
+  const updated = { ...records[index] };
+  const now = Date.now();
+  const limit = (value: string, max: number) => Array.from(value.trim()).slice(0, max).join('');
+  if (typeof patch.ownerNote === 'string') {
+    updated.ownerNote = limit(patch.ownerNote, 500) || undefined;
+    updated.ownerNoteAt = updated.ownerNote ? now : undefined;
+  }
+  if (typeof patch.companionNote === 'string') {
+    updated.companionNote = limit(patch.companionNote, 600) || undefined;
+    updated.companionNoteAt = updated.companionNote ? now : undefined;
+    updated.companionMood = undefined;
+  }
+  if (updated.companionNote && typeof patch.companionMood === 'string') {
+    updated.companionMood = limit(patch.companionMood, 24) || undefined;
+  }
+  records[index] = updated;
+  writeGalleryRecords(dataDir, records);
+  return updated;
 }
 
 export function setGalleryRecordStarred(dataDir: string, id: string, starred: boolean): StudioGalleryRecord | null {

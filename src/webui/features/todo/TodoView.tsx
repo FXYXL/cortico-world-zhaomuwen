@@ -23,6 +23,7 @@ import type {
 } from '../../api/types';
 import type { ModuleRuntimeProps } from '../../shell/types';
 import { confirmAction } from '../../utils/hooks';
+import { FocusWidget, type FocusDraftTodo } from '../focus/FocusWidget';
 
 type TrackFilter = 'all' | TodoTrack;
 type StatusFilter = 'open' | 'overdue' | 'done' | 'all';
@@ -40,8 +41,9 @@ const PRIORITY_LABELS: Record<TodoPriority, string> = {
   high: '重要',
 };
 
-export function TodoView({ ctx, refreshDashboard, petDisplayName }: ModuleRuntimeProps) {
+export function TodoView({ ctx, dashboard, refreshDashboard, petDisplayName }: ModuleRuntimeProps) {
   const petName = petDisplayName || '她';
+  const [draftFocusTodo, setDraftFocusTodo] = useState<FocusDraftTodo | null>(null);
   const trackMeta = useMemo<Record<TodoTrack, { label: string; tone: string }>>(() => ({
     promise: { label: '共同约定', tone: 'tone-danger' },
     whisper: { label: `${petName}小事`, tone: 'tone-violet' },
@@ -149,6 +151,10 @@ export function TodoView({ ctx, refreshDashboard, petDisplayName }: ModuleRuntim
     }
   };
 
+  const focus = (item: UnifiedTodoItem) => {
+    setDraftFocusTodo({ id: item.id, text: item.text, nonce: Date.now() });
+  };
+
   const toggleDone = async (item: UnifiedTodoItem) => {
     const nextStatus = item.status === 'done' ? 'open' : 'done';
     setSaving(true);
@@ -191,10 +197,27 @@ export function TodoView({ ctx, refreshDashboard, petDisplayName }: ModuleRuntim
     }
   };
 
+  const openTodosForFocus = useMemo(
+    () => items.filter((i) => i.status === 'open').map(({ id, text, track }) => ({ id, text, track })),
+    [items],
+  );
+
   return (
     <div className="cw-stack">
       {error && <div className="cw-banner is-error">{error}</div>}
       {notice && <div className="cw-banner">{notice}</div>}
+
+      {/* 顶部可折叠「一起专注屋」轻面板（平时收起为紧凑状态条，点待办专注或进行中自动展开） */}
+      <FocusWidget
+        ctx={ctx}
+        dashboard={dashboard}
+        refreshDashboard={refreshDashboard}
+        petDisplayName={petName}
+        collapsible
+        draftTodo={draftFocusTodo}
+        liveTodos={openTodosForFocus}
+        onTodoChanged={load}
+      />
 
       {/* 统计条 */}
       <div className="cw-stat-strip" style={{ justifyContent: 'space-between', alignItems: 'center' }}>
@@ -423,6 +446,8 @@ export function TodoView({ ctx, refreshDashboard, petDisplayName }: ModuleRuntim
                   )}
                 </div>
 
+                {item.status === 'open' && <button type="button" disabled={saving} className="cw-chip"
+                  title="带入顶部一起专注屋，自由设置时长与护盾" onClick={() => focus(item)}>⏱ 专注</button>}
                 <button
                   type="button"
                   className="cw-btn is-ghost is-sm"

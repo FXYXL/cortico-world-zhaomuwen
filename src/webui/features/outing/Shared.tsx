@@ -1,3 +1,4 @@
+import { useSkinAttributes } from '../../theme/useTheme.ts';
 import { createPortal } from 'react-dom';
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import {
@@ -295,9 +296,9 @@ export function OutingDialog({ title, close, children, variant = '', turn }: {
 }) {
   const ref = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => focusOutingDialog(ref.current!), []);
-  const theme = typeof document !== 'undefined' ? document.querySelector<HTMLElement>('.cw-root[data-theme]')?.dataset.theme : undefined;
+  const skinAttributes = useSkinAttributes();
   const dialog = (
-    <div className={`cw-root cw-outing cw-outing-backdrop ${variant}`} data-theme={theme}
+    <div className={`cw-outing cw-outing-backdrop ${variant}`}
       onWheel={(e) => e.stopPropagation()} onClick={(e) => {
         e.stopPropagation();
         if (e.target === e.currentTarget) close();
@@ -337,7 +338,13 @@ export function OutingDialog({ title, close, children, variant = '', turn }: {
       </div>
     </div>
   );
-  return typeof document === 'undefined' ? dialog : createPortal(dialog, document.body);
+  // 保持 .cw-root 为外层作用域以命中 @scope (.cw-root)，同时用 fixed 彻底脱离 body 文档流避免挤压宿主页面
+  const layer = (
+    <div className="cw-root" {...skinAttributes} style={{ position: 'fixed', inset: 0, zIndex: 10000 }}>
+      {dialog}
+    </div>
+  );
+  return typeof document === 'undefined' ? layer : createPortal(layer, document.body);
 }
 
 export type Photo = { galleryId: string; angle: string; dataUrl?: string };

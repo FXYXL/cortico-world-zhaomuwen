@@ -681,7 +681,7 @@ export function CapabilitiesPanel({ petName = '她', capabilities, builtinFlags,
       >
         <span>
           {dirty ? (
-            <b style={{ color: 'var(--cw-accent)' }}>你有未保存的口子修改，改完记得点右侧保存~</b>
+            <b style={{ color: 'var(--cw-accent-strong)' }}>你有未保存的口子修改，改完记得点右侧保存~</b>
           ) : (
             <>每个标准能力槽位可单独选择<b>关闭、外部插件工具或可用的内置模块</b>，同时只生效一个来源。</>
           )}
@@ -751,7 +751,7 @@ export function CapabilitiesPanel({ petName = '她', capabilities, builtinFlags,
             <div className="cw-stack-sm" style={{ gap: 8 }}>
               <div style={{ fontSize: 12, color: 'var(--cw-ink-3)' }}>
                 点击插件行可展开/折叠工具列表；点击工具名可复制；对不需要的插件点「隐藏工具」，会同步从下方工具名下拉框中过滤掉。
-                {copiedTool && <b style={{ marginLeft: 8, color: 'var(--cw-accent)' }}>已复制：{copiedTool}</b>}
+                {copiedTool && <b style={{ marginLeft: 8, color: 'var(--cw-accent-strong)' }}>已复制：{copiedTool}</b>}
               </div>
               {externalWorlds.map((w) => {
                 const isHidden = hiddenWorldSet.has(w.id);
@@ -764,7 +764,7 @@ export function CapabilitiesPanel({ petName = '她', capabilities, builtinFlags,
                       borderRadius: 'var(--cw-radius-sm)',
                       background: 'var(--cw-surface-muted)',
                       border: '1px solid var(--cw-border)',
-                      opacity: isHidden ? 0.62 : 1,
+                      opacity: isHidden ? 0.9 : 1,
                       display: 'grid',
                       gap: isExpanded ? 8 : 0,
                     }}

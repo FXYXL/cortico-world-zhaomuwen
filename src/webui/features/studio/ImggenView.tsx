@@ -19,7 +19,6 @@ import {
   Power,
   RefreshCw,
   RotateCcw,
-  Search,
   Send,
   Sliders,
   Sparkles,
@@ -62,14 +61,9 @@ import {
   setThumbCache,
   setViewCache,
 } from '../../utils/viewCache';
-import {
-  GALLERY_CATEGORY_LABELS,
-  GALLERY_CATEGORY_TABS,
-  GalleryPickerModal,
-  normalizeGalleryCategory,
-  type GalleryCategoryFilter,
-} from '../../components/GalleryPickerModal';
-import { PaginationBar } from '../../components/PaginationBar';
+import { GalleryPickerModal } from '../../components/GalleryPickerModal';
+import { GalleryStoryWall, useGalleryWall } from './GalleryStoryWall';
+import { GalleryLightbox, useGalleryReplies } from './GalleryLightbox';
 import type { ModuleRuntimeProps } from '../../shell/types';
 import {
   CustomRefPickerModal,
@@ -103,17 +97,7 @@ function fitLocalRedrawSize(w: number, h: number): { size: string; scaled: boole
   return { size: `${snap32(w)}x${snap32(h)}`, scaled: true };
 }
 
-function formatTime(ts: number): string {
-  try {
-    const d = new Date(ts);
-    const pad = (n: number) => String(n).padStart(2, '0');
-    return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
-  } catch {
-    return '';
-  }
-}
-
-export function ImggenView({ ctx, petDisplayName, initialSubTab }: ModuleRuntimeProps) {
+export function ImggenView({ ctx, petDisplayName, initialSubTab, navigate, refreshDashboard }: ModuleRuntimeProps) {
   const cachedOverview = getViewCache<StudioImggenOverviewPayload>('imggen_overview');
   const [data, setData] = useState<StudioImggenOverviewPayload | null>(cachedOverview);
   const [loading, setLoading] = useState<boolean>(!cachedOverview);
@@ -186,13 +170,8 @@ export function ImggenView({ ctx, petDisplayName, initialSubTab }: ModuleRuntime
   const [refImages, setRefImages] = useState<Record<string, string>>({});
   const inflightRefImgRef = useRef<Set<string>>(new Set());
 
-  /** 历史相册：按用途分类、档案筛选、搜索与分页状态 */
-  const [galleryCategoryFilter, setGalleryCategoryFilter] = useState<GalleryCategoryFilter>('photo');
-  const [galleryProfileFilter, setGalleryProfileFilter] = useState<string>('all');
-  const [gallerySearch, setGallerySearch] = useState<string>('');
-  const [starredOnly, setStarredOnly] = useState(false);
-  const [galleryPage, setGalleryPage] = useState<number>(1);
-  const [galleryPageSize, setGalleryPageSize] = useState<number>(24);
+  const wall = useGalleryWall(data);
+  const pagedGallery = wall.paged;
   const [reconcilingGallery, setReconcilingGallery] = useState<boolean>(false);
 
   /** 相册照片一键收录进衣柜 / 素材库弹窗状态 */
@@ -242,12 +221,20 @@ export function ImggenView({ ctx, petDisplayName, initialSubTab }: ModuleRuntime
 
   const [galleryImages, setGalleryImages] = useState<Record<string, string>>({});
   const inflightGalleryRef = useRef<Set<string>>(new Set());
-  const [lightbox, setLightbox] = useState<{ url: string; record?: StudioGalleryRecord; loadingFull?: boolean } | null>(null);
+  const [lightboxId, setLightboxId] = useState('');
+  const lightbox = lightboxId ? data?.gallery.find(photo => photo.id === lightboxId) : undefined;
+  const patchPhoto = useCallback((id: string, fields: Partial<StudioGalleryRecord>) => {
+    setData(prev => prev && ({
+      ...prev, gallery: prev.gallery.map(photo => photo.id === id ? { ...photo, ...fields } : photo),
+    }));
+    const cached = getFullImageCache(id);
+    if (cached?.record) setFullImageCache(id, { ...cached, record: { ...cached.record, ...fields } });
+  }, []);
+  const replies = useGalleryReplies(ctx, patchPhoto);
   const [sendingQqId, setSendingQqId] = useState<string>('');
 
   const toastTimerRef = useRef<number | null>(null);
 
-  useEscapeClose(Boolean(lightbox), () => setLightbox(null));
   useEscapeClose(Boolean(collectTarget) && !collecting, () => setCollectTarget(null));
 
   const showToast = useCallback((msg: string) => {
@@ -321,40 +308,27 @@ export function ImggenView({ ctx, petDisplayName, initialSubTab }: ModuleRuntime
     [ctx, galleryImages],
   );
 
-  const openLightboxForRecord = useCallback(
-    (rec: StudioGalleryRecord) => {
-      const cachedFull = getFullImageCache(rec.id);
-      if (cachedFull) {
-        setLightbox({ url: cachedFull.dataUrl, record: { ...cachedFull.record, ...rec, composedPrompt: cachedFull.record?.composedPrompt || rec.composedPrompt }, loadingFull: false });
-        return;
-      }
-      const thumbUrl = galleryImages[rec.id] || getThumbCache(rec.id) || '';
-      setLightbox({ url: thumbUrl, record: rec, loadingFull: true });
-      void fetchFullGalleryImage(ctx, rec.id).then((hit) => {
-        if (ctx.signal.aborted) return;
-        if (hit?.dataUrl) {
-          setLightbox((cur) => (cur?.record?.id === rec.id
-            ? { url: hit.dataUrl, record: { ...cur.record, composedPrompt: hit.record?.composedPrompt || cur.record.composedPrompt }, loadingFull: false }
-            : cur));
-        } else {
-          setLightbox((cur) => (cur?.record?.id === rec.id ? { ...cur, loadingFull: false } : cur));
-        }
-      });
-    },
-    [ctx, galleryImages],
-  );
+  const openLightboxForRecord = (photo: StudioGalleryRecord) => {
+    setLightboxId(photo.id);
+    setError('');
+    setNotice('');
+    if (tab === 'gallery') {
+      const index = wall.filtered.findIndex(p => p.id === photo.id);
+      if (index >= 0) wall.setPage(Math.floor(index / wall.pageSize) + 1);
+    }
+  };
 
   const handleDownloadFullImage = useCallback(
     async (rec: StudioGalleryRecord) => {
       try {
         const hit = getFullImageCache(rec.id) ?? await fetchFullGalleryImage(ctx, rec.id);
-        if (!hit?.dataUrl) return;
+        if (!hit?.dataUrl) throw new Error('原图暂不可用，无法下载');
         const a = document.createElement('a');
         a.href = hit.dataUrl;
         a.download = rec.filename;
         a.click();
-      } catch {
-        // 忽略下载异常
+      } catch (err) {
+        setError(toErrorMessage(err));
       }
     },
     [ctx],
@@ -362,16 +336,10 @@ export function ImggenView({ ctx, petDisplayName, initialSubTab }: ModuleRuntime
 
   const handleStar = async (rec: StudioGalleryRecord) => {
     try {
-      const { id, starred, record } = await ctx.invoke<{ id: string; starred: boolean; record: StudioGalleryRecord }>(
+      const { id, starred } = await ctx.invoke<{ id: string; starred: boolean }>(
         'studio_gallery_star', [{ id: rec.id, starred: !rec.starred }],
       );
-      setData((prev) => prev && ({
-        ...prev,
-        gallery: prev.gallery.map((item) => item.id === id ? { ...item, starred } : item),
-      }));
-      const cached = getFullImageCache(id);
-      if (cached) setFullImageCache(id, { ...cached, record });
-      setLightbox((cur) => cur?.record?.id === id ? { ...cur, record } : cur);
+      patchPhoto(id, { starred });
     } catch (err) {
       setError(toErrorMessage(err));
     }
@@ -386,7 +354,7 @@ export function ImggenView({ ctx, petDisplayName, initialSubTab }: ModuleRuntime
       aria-pressed={Boolean(rec.starred)}
       style={{
         position: 'absolute', top: 8, right: 8, padding: 6, borderRadius: '50%',
-        background: 'rgba(15, 18, 28, 0.75)', color: rec.starred ? '#ffcf54' : '#fff',
+        background: 'var(--cw-media-glass)', color: rec.starred ? 'var(--cw-media-star)' : 'var(--cw-media-ink)',
       }}
       onClick={(e) => {
         e.stopPropagation();
@@ -396,67 +364,6 @@ export function ImggenView({ ctx, petDisplayName, initialSubTab }: ModuleRuntime
       <Star size={16} fill={rec.starred ? 'currentColor' : 'none'} />
     </button>
   );
-
-  const gallerySource = useMemo(() => {
-    const records = data?.gallery ?? [];
-    return starredOnly ? records.filter((r) => r.starred === true) : records;
-  }, [data, starredOnly]);
-
-  const galleryCounts = useMemo(() => {
-    const map: Record<GalleryCategoryFilter, number> = {
-      all: gallerySource.length,
-      photo: 0,
-      chibi: 0,
-      room_object: 0,
-      room_bg: 0,
-    };
-    for (const r of gallerySource) {
-      map[normalizeGalleryCategory(r)] += 1;
-    }
-    return map;
-  }, [gallerySource]);
-
-  const galleryProfileKey = (r: StudioGalleryRecord): string => (r.profileId || r.profileName || 'unknown').trim() || 'unknown';
-
-  const galleryProfileOptions = useMemo(() => {
-    const activeNames = new Map((data?.settings.profiles ?? []).map((p) => [p.id, p.name]));
-    const buckets = new Map<string, { id: string; label: string; count: number }>();
-    for (const r of gallerySource) {
-      if (galleryCategoryFilter !== 'all' && normalizeGalleryCategory(r) !== galleryCategoryFilter) continue;
-      const key = galleryProfileKey(r);
-      const cur = buckets.get(key);
-      if (cur) {
-        cur.count += 1;
-      } else {
-        const label = activeNames.get(r.profileId) || r.profileName || r.profileId || '未知档案';
-        buckets.set(key, { id: key, label, count: 1 });
-      }
-    }
-    return [...buckets.values()].sort((a, b) => b.count - a.count || a.label.localeCompare(b.label, 'zh-CN'));
-  }, [data, gallerySource, galleryCategoryFilter]);
-
-  const effectiveGalleryProfileFilter = useMemo(
-    () => (galleryProfileFilter === 'all' || galleryProfileOptions.some((o) => o.id === galleryProfileFilter) ? galleryProfileFilter : 'all'),
-    [galleryProfileFilter, galleryProfileOptions],
-  );
-
-  const filteredGallery = useMemo(() => {
-    const q = gallerySearch.trim().toLowerCase();
-    return gallerySource.filter((r) => {
-      if (galleryCategoryFilter !== 'all' && normalizeGalleryCategory(r) !== galleryCategoryFilter) return false;
-      if (effectiveGalleryProfileFilter !== 'all' && galleryProfileKey(r) !== effectiveGalleryProfileFilter) return false;
-      if (!q) return true;
-      const hay = `${r.filename} ${r.date} ${r.profileName} ${r.model} ${r.prompt} ${r.characters.join(' ')} ${r.outfits.join(' ')} ${r.scene}`.toLowerCase();
-      return hay.includes(q);
-    });
-  }, [gallerySource, galleryCategoryFilter, effectiveGalleryProfileFilter, gallerySearch]);
-
-  const galleryTotalPages = Math.max(1, Math.ceil(filteredGallery.length / galleryPageSize));
-  const safeGalleryPage = Math.min(galleryPage, galleryTotalPages);
-  const pagedGallery = useMemo(() => {
-    const start = (safeGalleryPage - 1) * galleryPageSize;
-    return filteredGallery.slice(start, start + galleryPageSize);
-  }, [filteredGallery, safeGalleryPage, galleryPageSize]);
 
   const ensureRefImage = useCallback(
     async (refId: string) => {
@@ -926,6 +833,7 @@ export function ImggenView({ ctx, petDisplayName, initialSubTab }: ModuleRuntime
           message: string;
           records: StudioGalleryRecord[];
           previews: Record<string, string>;
+          gallerySources: StudioImggenOverviewPayload['gallerySources'];
           gallery: StudioGalleryRecord[];
           comfyQueue?: ComfyQueueSnapshot;
         }>('studio_imggen_draw', [i === 1 && seed !== undefined ? { ...payload, seed } : payload]);
@@ -937,7 +845,7 @@ export function ImggenView({ ctx, petDisplayName, initialSubTab }: ModuleRuntime
           return;
         }
         setGalleryImages((prev) => ({ ...prev, ...res.previews }));
-        setData((prev) => prev && { ...prev, gallery: res.gallery });
+        setData(prev => prev && { ...prev, gallery: res.gallery, gallerySources: { ...prev.gallerySources, ...res.gallerySources } });
         setResultIds((prev) => [...prev, ...res.records.map((r) => r.id)]);
         completed += res.records.length;
       }
@@ -980,7 +888,8 @@ export function ImggenView({ ctx, petDisplayName, initialSubTab }: ModuleRuntime
       const res = await ctx.invoke<{ removed: boolean; gallery: StudioGalleryRecord[] }>('studio_gallery_delete', [record.id]);
       setData((prev) => (prev ? { ...prev, gallery: res.gallery } : prev));
       setExtraRefs((prev) => prev.filter((item) => !(item.kind === 'gallery' && item.galleryId === record.id)));
-      if (lightbox?.record?.id === record.id) setLightbox(null);
+      setLightboxId(current => current === record.id ? '' : current);
+      setViewCache('room_snapshot', null);
       showToast('已删除相册图片');
     } catch (err) {
       setError(toErrorMessage(err));
@@ -991,9 +900,9 @@ export function ImggenView({ ctx, petDisplayName, initialSubTab }: ModuleRuntime
     if (reconcilingGallery) return;
     setReconcilingGallery(true);
     try {
-      const res = await ctx.invoke<{ added: number; total: number; gallery: StudioGalleryRecord[] }>('studio_gallery_reconcile');
+      const res = await ctx.invoke<{ added: number; total: number; gallery: StudioGalleryRecord[]; gallerySources: StudioImggenOverviewPayload['gallerySources'] }>('studio_gallery_reconcile');
       if (Array.isArray(res?.gallery)) {
-        setData((prev) => (prev ? { ...prev, gallery: res.gallery } : prev));
+        setData(prev => prev && { ...prev, gallery: res.gallery, gallerySources: res.gallerySources });
       }
       showToast(res.added > 0 ? `已补回 ${res.added} 张历史图片（共 ${res.total} 张）` : '相册已完整，磁盘上没有漏掉的历史图片');
     } catch (err) {
@@ -1275,6 +1184,45 @@ export function ImggenView({ ctx, petDisplayName, initialSubTab }: ModuleRuntime
     }
   };
 
+  const galleryActions = (rec: StudioGalleryRecord) => {
+    const leave = (action: (record: StudioGalleryRecord) => void) => {
+      setLightboxId('');
+      action(rec);
+    };
+    const selected = selectedExtraGalleryIds.includes(rec.id);
+    return (
+      <div className="cw-story-actions">
+        <button type="button" className="cw-btn is-sm" onClick={() => void handleDownloadFullImage(rec)}>
+          <Download size={13} /> 下载原图
+        </button>
+        <button type="button" className="cw-btn is-sm" onClick={() => leave(openCollectModal)}>
+          <FolderPlus size={13} /> 收进素材库
+        </button>
+        <button type="button" className="cw-btn is-sm" onClick={() => leave(handleStartRedrawFromGallery)}>
+          <Wand2 size={13} /> 重绘
+        </button>
+        <button type="button" className="cw-btn is-sm" onClick={() => leave(handleReuseGalleryParams)}>
+          <RotateCcw size={13} /> 同参复画
+        </button>
+        <button type="button" className="cw-btn is-sm" aria-pressed={selected} onClick={() => handleToggleExtraRef(rec)}>
+          <Plus size={13} /> {selected ? '已作参考' : '作参考'}
+        </button>
+        <button type="button" className="cw-btn is-sm" onClick={() => {
+          void ensureGalleryImage(rec.id);
+          leave(setSaveAsRefTarget);
+        }}><BookmarkPlus size={13} /> 存参考</button>
+        {data?.settings.qq.mode !== 'off' && (
+          <button type="button" className="cw-btn is-sm" disabled={sendingQqId === rec.id} onClick={() => void handleResendQq(rec.id)}>
+            <Send size={13} /> 发 QQ
+          </button>
+        )}
+        <button type="button" className="cw-btn is-sm is-danger" onClick={() => void handleDeleteGallery(rec)}>
+          <Trash2 size={13} /> 删除
+        </button>
+      </div>
+    );
+  };
+
   return (
     <div className="cw-stack">
       {/* 顶部栏：当前状态 + 四个子页签 */}
@@ -1305,7 +1253,7 @@ export function ImggenView({ ctx, petDisplayName, initialSubTab }: ModuleRuntime
             <Wand2 size={13} /> 试画工坊
           </button>
           <button type="button" className={`cw-chip${tab === 'gallery' ? ' is-active' : ''}`} onClick={() => setTab('gallery')}>
-            <ImageIcon size={13} /> 历史相册（{data?.gallery.length ?? 0}）
+            <ImageIcon size={13} /> 时光相册（{data?.gallery.length ?? 0}）
           </button>
           <button type="button" className={`cw-chip${tab === 'refs' ? ' is-active' : ''}`} onClick={() => setTab('refs')}>
             <Layers size={13} /> 参考图库（{data?.customRefs?.length ?? 0}）
@@ -1354,7 +1302,7 @@ export function ImggenView({ ctx, petDisplayName, initialSubTab }: ModuleRuntime
                 <Cpu size={14} />
                 <b>本地 ComfyUI：</b>
                 {comfyQueue.running ? (
-                  <span style={{ color: 'var(--cw-accent)', fontWeight: 600 }}>
+                  <span style={{ color: 'var(--cw-accent-strong)', fontWeight: 600 }}>
                     正在生成 [{comfyQueue.running.profileName}] · {comfyQueue.running.progressText || '推理中…'}
                   </span>
                 ) : (
@@ -1689,7 +1637,7 @@ export function ImggenView({ ctx, petDisplayName, initialSubTab }: ModuleRuntime
                                       width: 34,
                                       height: 34,
                                       borderRadius: 6,
-                                      background: 'var(--cw-surface-2)',
+                                      background: 'var(--cw-surface-muted)',
                                       display: 'inline-flex',
                                       alignItems: 'center',
                                       justifyContent: 'center',
@@ -1755,14 +1703,14 @@ export function ImggenView({ ctx, petDisplayName, initialSubTab }: ModuleRuntime
                         flexWrap: 'wrap',
                         padding: '7px 10px',
                         borderRadius: 'var(--cw-radius-sm)',
-                        background: 'rgba(217, 119, 6, 0.10)',
-                        border: '1px solid rgba(217, 119, 6, 0.35)',
+                        background: 'var(--cw-amber-soft)',
+                        border: '1px solid color-mix(in srgb, var(--cw-amber) 55%, var(--cw-border))',
                         fontSize: 12,
                         color: 'var(--cw-ink)',
                       }}
                     >
                       <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
-                        <AlertTriangle size={13} style={{ color: '#b45309', flexShrink: 0 }} />
+                        <AlertTriangle size={13} style={{ color: 'var(--cw-amber)', flexShrink: 0 }} />
                         当前档案「{activeProfile?.name}」未开启参考图传入，本次生成将忽略已选的 {totalExtraRefs} 张附加参考图。
                       </span>
                       <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
@@ -2075,14 +2023,14 @@ export function ImggenView({ ctx, petDisplayName, initialSubTab }: ModuleRuntime
                   flexWrap: 'wrap',
                   padding: '8px 12px',
                   borderRadius: 'var(--cw-radius-sm)',
-                  background: 'rgba(217, 119, 6, 0.10)',
-                  border: '1px solid rgba(217, 119, 6, 0.38)',
+                  background: 'var(--cw-amber-soft)',
+                  border: '1px solid color-mix(in srgb, var(--cw-amber) 55%, var(--cw-border))',
                   fontSize: 12,
                   color: 'var(--cw-ink)',
                 }}
               >
                 <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
-                  <AlertTriangle size={14} style={{ color: '#b45309', flexShrink: 0 }} />
+                  <AlertTriangle size={14} style={{ color: 'var(--cw-amber)', flexShrink: 0 }} />
                   {isLocalProfile
                     ? `当前本地档案「${activeProfile?.name}」未勾选「允许图生图重绘」，本次生成将忽略已载入的重绘底图（${redrawSourceFile || '本地底图'}）。`
                     : `当前已切换为云端档案「${activeProfile?.name}」（云端请使用上方「附加参考图 + 提示词」），本次生成将忽略本地重绘底图（${redrawSourceFile || '本地底图'}）。`}
@@ -2281,250 +2229,9 @@ export function ImggenView({ ctx, petDisplayName, initialSubTab }: ModuleRuntime
         </div>
       )}
 
-      {/* 子页签 2：历史相册（按用途分类 + 关键词检索 + 分页） */}
       {tab === 'gallery' && data && (
-        data.gallery.length === 0 ? (
-          <div className="cw-card" style={{ padding: 28, textAlign: 'center', color: 'var(--cw-ink-3)' }}>
-            相册还是空的，去「试画工坊」拍第一张，或者让{petDisplayName}在聊天里顺手画一张吧～
-          </div>
-        ) : (
-          <div className="cw-stack-sm">
-            <div
-              className="cw-card"
-              style={{
-                padding: '10px 12px',
-                display: 'flex',
-                justifyContent: 'space-between',
-                alignItems: 'center',
-                gap: 10,
-                flexWrap: 'wrap',
-              }}
-            >
-              <div className="cw-chips">
-                <button
-                  type="button"
-                  className={`cw-chip${starredOnly ? ' is-active' : ''}`}
-                  aria-pressed={starredOnly}
-                  onClick={() => {
-                    setStarredOnly((prev) => !prev);
-                    setGalleryPage(1);
-                  }}
-                >
-                  <Star size={13} fill={starredOnly ? 'currentColor' : 'none'} /> 只看收藏
-                </button>
-                {GALLERY_CATEGORY_TABS.map((item) => (
-                  <button
-                    key={item.id}
-                    type="button"
-                    className={`cw-chip${galleryCategoryFilter === item.id ? ' is-active' : ''}`}
-                    onClick={() => {
-                      setGalleryCategoryFilter(item.id);
-                      setGalleryPage(1);
-                    }}
-                  >
-                    {item.label} <span className="cw-chip-count">{galleryCounts[item.id]}</span>
-                  </button>
-                ))}
-              </div>
-              <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-                <select
-                  className="cw-input"
-                  style={{ width: 'auto', minWidth: 150, maxWidth: 220, height: 32, padding: '0 8px', fontSize: 12.5 }}
-                  aria-label="按生图档案筛选"
-                  value={effectiveGalleryProfileFilter}
-                  onChange={(e) => {
-                    setGalleryProfileFilter(e.target.value);
-                    setGalleryPage(1);
-                  }}
-                >
-                  <option value="all">全部档案（{galleryCounts[galleryCategoryFilter]}）</option>
-                  {galleryProfileOptions.map((opt) => (
-                    <option key={opt.id} value={opt.id}>
-                      {opt.label}（{opt.count}）
-                    </option>
-                  ))}
-                </select>
-                <div className="cw-search-box" style={{ minWidth: 170, maxWidth: 240 }}>
-                  <Search size={13} className="cw-search-icon" />
-                  <input
-                    type="text"
-                    className="cw-input has-icon"
-                    placeholder="搜提示词 / 档案 / 日期 / 服饰…"
-                    value={gallerySearch}
-                    onChange={(e) => {
-                      setGallerySearch(e.target.value);
-                      setGalleryPage(1);
-                    }}
-                  />
-                </div>
-                <button
-                  type="button"
-                  className="cw-btn is-ghost is-sm"
-                  disabled={reconcilingGallery}
-                  title="扫描相册文件夹，补回之前因 240 张上限未显示的早期历史图片"
-                  onClick={() => void handleReconcileGallery()}
-                >
-                  <RefreshCw size={12} /> {reconcilingGallery ? '扫描中…' : '补回旧图'}
-                </button>
-              </div>
-            </div>
-
-            {pagedGallery.length === 0 ? (
-              <div className="cw-card" style={{ padding: 24, textAlign: 'center', color: 'var(--cw-ink-3)' }}>
-                当前分类或搜索条件下暂无照片。
-              </div>
-            ) : (
-              <div className="cw-studio-grid">
-                {pagedGallery.map((rec) => {
-                  const url = galleryImages[rec.id] || '';
-                  const cat = normalizeGalleryCategory(rec);
-                  return (
-                    <article key={rec.id} className="cw-studio-card">
-                      <div
-                        className="cw-studio-thumb"
-                        onClick={() => openLightboxForRecord(rec)}
-                      >
-                        {url ? <img src={url} alt={rec.prompt} /> : <ImageIcon size={28} />}
-                        {renderStar(rec)}
-                        {cat !== 'photo' && (
-                          <span
-                            style={{
-                              position: 'absolute',
-                              left: 6,
-                              top: 6,
-                              padding: '1px 6px',
-                              borderRadius: 999,
-                              fontSize: 10.5,
-                              background: 'rgba(18, 22, 32, 0.72)',
-                              color: '#fff',
-                            }}
-                          >
-                            {GALLERY_CATEGORY_LABELS[cat]}
-                          </span>
-                        )}
-                        {rec.width && rec.height && (
-                          <span className="cw-studio-img-count">{rec.width}×{rec.height}</span>
-                        )}
-                      </div>
-                      <div className="cw-studio-card-body">
-                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6 }}>
-                          <span className="cw-time">{formatTime(rec.createdAt)}</span>
-                          <span className="cw-tag">{rec.profileName}</span>
-                        </div>
-                        <div
-                          style={{
-                            fontSize: 12.5,
-                            color: 'var(--cw-ink)',
-                            display: '-webkit-box',
-                            WebkitLineClamp: 2,
-                            WebkitBoxOrient: 'vertical',
-                            overflow: 'hidden',
-                          }}
-                        >
-                          {rec.prompt}
-                        </div>
-                        {(rec.outfits.length > 0 || rec.scene || rec.loraWeightPreset || rec.qqNote) && (
-                          <div style={{ display: 'flex', gap: 4, flexWrap: 'wrap' }}>
-                            {rec.loraWeightPreset && <span className="cw-tag">权重包:{rec.loraWeightPreset}</span>}
-                            {rec.outfits.map((o) => <span key={o} className="cw-tag">{o}</span>)}
-                            {rec.scene && <span className="cw-tag">{rec.scene}</span>}
-                            {rec.qqNote && <span className="cw-time">{rec.qqNote}</span>}
-                          </div>
-                        )}
-                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6, marginTop: 'auto', paddingTop: 6 }}>
-                          <div style={{ display: 'flex', gap: 4, flexWrap: 'wrap' }}>
-                            <button
-                              type="button"
-                              className="cw-btn is-ghost is-sm"
-                              title="用支持重绘的本地 ComfyUI 档案以此图为底图进行图生图重绘"
-                              onClick={() => handleStartRedrawFromGallery(rec)}
-                            >
-                              <Wand2 size={11} /> 重绘
-                            </button>
-                            <button
-                              type="button"
-                              className="cw-btn is-ghost is-sm"
-                              title="一键复用这张图的档案、提示词、尺寸与画风包回试画工坊再抽一张"
-                              onClick={() => handleReuseGalleryParams(rec)}
-                            >
-                              <RotateCcw size={11} /> 同参复画
-                            </button>
-                            <button
-                              type="button"
-                              className={`cw-btn is-sm${selectedExtraGalleryIds.includes(rec.id) ? ' is-primary' : ' is-ghost'}`}
-                              title="加入试画工坊的附加参考图列表（支持 Qwen 2.1 多图参考与云端融合）"
-                              onClick={() => handleToggleExtraRef(rec)}
-                            >
-                              <Plus size={11} /> {selectedExtraGalleryIds.includes(rec.id) ? '已作参考' : '作参考'}
-                            </button>
-                            <button
-                              type="button"
-                              className="cw-btn is-ghost is-sm"
-                              title="存进自定义参考图库（专门存放姿势/服装/构图等参考，不进衣柜）"
-                              onClick={() => {
-                                void ensureGalleryImage(rec.id);
-                                setSaveAsRefTarget(rec);
-                              }}
-                            >
-                              <BookmarkPlus size={11} /> 存参考
-                            </button>
-                            <button
-                              type="button"
-                              className="cw-btn is-ghost is-sm"
-                              title="收进衣柜服饰 / 人物 / 场景 / 道具素材库"
-                              onClick={() => openCollectModal(rec)}
-                            >
-                              <FolderPlus size={11} /> 收录
-                            </button>
-                            {data.settings.qq.mode !== 'off' && (
-                              <button
-                                type="button"
-                                className="cw-btn is-ghost is-sm"
-                                disabled={sendingQqId === rec.id}
-                                onClick={() => void handleResendQq(rec.id)}
-                              >
-                                <Send size={11} /> 发QQ
-                              </button>
-                            )}
-                            <button
-                              type="button"
-                              className="cw-btn is-ghost is-sm"
-                              title="下载无损原图"
-                              onClick={() => void handleDownloadFullImage(rec)}
-                            >
-                              <Download size={11} />
-                            </button>
-                          </div>
-                          <button
-                            type="button"
-                            className="cw-btn is-danger is-sm"
-                            onClick={() => void handleDeleteGallery(rec)}
-                            title="删除这张照片"
-                          >
-                            <Trash2 size={11} />
-                          </button>
-                        </div>
-                      </div>
-                    </article>
-                  );
-                })}
-              </div>
-            )}
-
-            <PaginationBar
-              page={safeGalleryPage}
-              pageSize={galleryPageSize}
-              totalItems={filteredGallery.length}
-              unitLabel="张"
-              pageSizeOptions={[12, 24, 48]}
-              onPageChange={(next) => setGalleryPage(next)}
-              onPageSizeChange={(nextSize) => {
-                setGalleryPageSize(nextSize);
-                setGalleryPage(1);
-              }}
-            />
-          </div>
-        )
+        <GalleryStoryWall data={data} wall={wall} images={galleryImages} scanning={reconcilingGallery}
+          scan={handleReconcileGallery} open={openLightboxForRecord} star={renderStar} actions={galleryActions} />
       )}
 
       {/* 子页签 2.5：自定义参考图库 */}
@@ -2624,74 +2331,12 @@ export function ImggenView({ ctx, petDisplayName, initialSubTab }: ModuleRuntime
         />
       )}
 
-      {/* 灯箱大图与详情预览 */}
-      {lightbox && (
-        <div className="cw-studio-lightbox" onClick={() => setLightbox(null)}>
-          <div
-            style={{
-              display: 'flex',
-              flexDirection: 'column',
-              gap: 10,
-              alignItems: 'center',
-              maxWidth: 'min(92vw, 1000px)',
-              maxHeight: '90vh',
-            }}
-            onClick={(e) => e.stopPropagation()}
-          >
-            <div style={{ position: 'relative' }}>
-              <img src={lightbox.url} alt={lightbox.record?.prompt || '生图预览'} style={{ maxHeight: '72vh' }} />
-              {lightbox.record && renderStar(lightbox.record)}
-            </div>
-            {lightbox.loadingFull && (
-              <div style={{ fontSize: 11.5, color: 'rgba(255,255,255,0.85)' }}>正在载入无损原图…</div>
-            )}
-            {lightbox.record && (
-              <div
-                style={{
-                  width: '100%',
-                  padding: '10px 14px',
-                  borderRadius: 'var(--cw-radius-md)',
-                  background: 'var(--cw-surface)',
-                  color: 'var(--cw-ink)',
-                  fontSize: 12,
-                  maxHeight: '16vh',
-                  overflow: 'auto',
-                }}
-              >
-                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, flexWrap: 'wrap', marginBottom: 4 }}>
-                  <div style={{ fontWeight: 600 }}>
-                    {lightbox.record.filename} · {lightbox.record.profileName}（{lightbox.record.model}） · 参考图 {lightbox.record.refCount} 张
-                  </div>
-                  <div style={{ display: 'flex', gap: 6 }}>
-                    <button
-                      type="button"
-                      className="cw-btn is-sm"
-                      onClick={() => {
-                        const target = lightbox.record!;
-                        setLightbox(null);
-                        handleReuseGalleryParams(target);
-                      }}
-                    >
-                      <RotateCcw size={12} /> 同参复画
-                    </button>
-                    <button
-                      type="button"
-                      className="cw-btn is-sm"
-                      onClick={() => {
-                        const target = lightbox.record!;
-                        setLightbox(null);
-                        openCollectModal(target);
-                      }}
-                    >
-                      <FolderPlus size={12} /> 收进素材库
-                    </button>
-                  </div>
-                </div>
-                <div style={{ whiteSpace: 'pre-wrap', color: 'var(--cw-ink-2)' }}>{lightbox.record.composedPrompt || lightbox.record.prompt}</div>
-              </div>
-            )}
-          </div>
-        </div>
+      {lightbox && data && (
+        <GalleryLightbox ctx={ctx} data={data} photo={lightbox} thumb={galleryImages[lightbox.id]}
+          photos={tab === 'gallery' ? wall.filtered : drawResults}
+          close={() => setLightboxId('')} open={openLightboxForRecord} actions={galleryActions(lightbox)}
+          star={() => void handleStar(lightbox)} patch={patchPhoto} replies={replies} feedback={error || notice}
+          navigate={navigate} refreshDashboard={refreshDashboard} />
       )}
 
       {/* 相册一键收录进衣柜 / 素材库轻弹窗 */}

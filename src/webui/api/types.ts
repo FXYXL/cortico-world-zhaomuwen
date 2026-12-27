@@ -9,7 +9,9 @@ import type {
   DiningMarket, DiningProfile, DiningSession, DiningState, DiningWishItem, DishStats, ForWho, Ingredient, MarketKind,
   Mode, Pantry, RecipeDetail, TasteAxis, TasteProfile, TasteRadar, Weather,
 } from '../../dining/types.ts';
+import type { FocusFinish, FocusRecord, FocusSession, FocusStart } from '../../life/focus-types.ts';
 import type { CalendarOutingItem } from '../../life/types.ts';
+import type { BondPanelMethods } from '../../life/bond-types.ts';
 import type {
   OutingActionResult, OutingInteraction, OutingKeepsakeSpec, OutingNearbyMapInput, OutingNearbyMapResult,
   OutingNearbySearchInput, OutingNearbySearchResult, OutingPoiPhotosResult, OutingOverviewPayload, OutingPlace,
@@ -21,6 +23,7 @@ export type {
 export type { BundleModule, CalendarOutingItem, LifeSegmentSpeakMode };
 export type * from '../../outing/types.ts';
 export type * from '../../dining/types.ts';
+export type * from '../../life/bond-types.ts';
 
 export interface DiningMenuInput {
   collection?: 'public' | 'private';
@@ -304,6 +307,11 @@ export interface WebUiPanelContext {
   readonly language?: string;
   readonly root: HTMLElement;
   readonly signal: AbortSignal;
+  invoke<K extends keyof FocusPanelInputs>(method: K, ...args: {} extends FocusPanelInputs[K]
+    ? [args?: [FocusPanelInputs[K]]] : [args: [FocusPanelInputs[K]]]): Promise<FocusOverview>;
+  invoke(method: 'todos_toggle', args: [{ id: string; done?: boolean }]): Promise<TodosListPayload>;
+  invoke<K extends keyof BondPanelMethods>(method: K, ...args: {} extends BondPanelMethods[K][0]
+    ? [args?: [BondPanelMethods[K][0]]] : [args: [BondPanelMethods[K][0]]]): Promise<BondPanelMethods[K][1]>;
   invoke<K extends keyof DiningPanelMethods>(method: K, ...args: {} extends DiningPanelMethods[K][0]
     ? [args?: [DiningPanelMethods[K][0]]] : [args: [DiningPanelMethods[K][0]]]): Promise<DiningPanelMethods[K][1]>;
   invoke(method: 'outing_overview'): Promise<OutingOverviewPayload>;
@@ -613,11 +621,41 @@ export interface LifeNowDashboardPayload {
   actualCount: number;
 }
 
+export type FocusNow = Pick<FocusSession, 'id' | 'taskTitle' | 'status' | 'shieldActive' | 'endsAt' | 'plannedMinutes' | 'breakMinutes'>
+  & { remainingMs: number };
+
+export interface FocusOverview {
+  active: FocusNow | null;
+  today: { totalMinutes: number; completedSessions: number };
+  week: { totalMinutes: number; completedSessions: number };
+  recent: FocusRecord[];
+  todos: Pick<UnifiedTodoItem, 'id' | 'text' | 'track'>[];
+  now: number;
+}
+
+interface FocusPanelInputs {
+  focus_overview: {};
+  focus_start: FocusStart;
+  focus_pause: { sessionId: string };
+  focus_resume: { sessionId: string };
+  focus_finish: FocusFinish & { sessionId?: string; recordId?: string };
+  focus_end_break: { sessionId: string };
+  focus_delete_record: { id: string };
+}
+
 export interface DashboardData {
+  firstDate?: string | null;
+  companionDays?: number;
+  todayTodos?: number;
+  todayPromises?: number;
+  dueCapsules?: number;
+  focusNow: FocusNow | null;
   name: string;
   customName?: string;
   journal: JournalEntry[];
   now: {
+    timeZone?: string;
+    weatherText?: string;
     date: string;
     weekday: string;
     time: string;
@@ -654,13 +692,17 @@ export interface DashboardData {
   lifeNow?: LifeNowDashboardPayload | null;
   upcomingMilestones?: UpcomingMilestone[];
   journalConfig?: JournalConfigPayload;
+  lettersUnreadCount?: number;
   builtins?: {
+    letters?: boolean;
     dining?: boolean;
     outing?: boolean;
     outingNearby?: boolean;
     wardrobe?: boolean;
     imggen?: boolean;
     room?: boolean;
+    room3d?: boolean;
+    room3dInNow?: boolean;
     roomShowInNow?: boolean;
   };
   diningNow?: DiningSession['stage'] | 'leftover';
@@ -678,6 +720,7 @@ export interface DashboardData {
     isMarket?: boolean;
   } | null;
   wardrobeNow?: WardrobeState | null;
+  roomLive?: RoomLiveSync;
   roomPreview?: RoomNowPreview | null;
   roomUnreadNotesCount?: number;
   timeline: Array<{ at: string; kind: string; text: string }>;
@@ -716,7 +759,9 @@ export interface SettingFieldItem {
   value: unknown;
 }
 
-export type ThemeMode = 'system' | 'light' | 'dark';
+export type DaySkin = 'cream' | 'sea' | 'sakura';
+export type ThemeSkin = DaySkin | 'starlight';
+export type ThemeMode = ThemeSkin | 'day_night' | 'system' | 'light' | 'dark';
 
 /* ==================== 生活引擎 / 日程 / 日历 / 待办 / 能力口子类型 ==================== */
 
@@ -1004,6 +1049,7 @@ export interface JournalConfigPayload {
 }
 
 export interface CalendarDaySummary {
+  focusMinutes?: number;
   diningCount?: number;
   diningSummary?: string[];
   outingCount?: number;
@@ -1062,6 +1108,7 @@ export interface CalendarMonthPayload {
 }
 
 export interface CalendarDayDetailPayload {
+  focus?: { totalMinutes: number; sessions: FocusRecord[] };
   date: string;
   plan: DayPlan | null;
   actual: DayActual;
@@ -1386,6 +1433,11 @@ export type StudioPresets = Record<PresetGroup, StudioPresetItem[]>;
 export type StudioGalleryCategory = 'photo' | 'chibi' | 'room_object' | 'room_bg';
 
 export interface StudioGalleryRecord {
+  ownerNote?: string;
+  ownerNoteAt?: number;
+  companionNote?: string;
+  companionNoteAt?: number;
+  companionMood?: string;
   id: string;
   createdAt: number;
   date: string;
@@ -1397,7 +1449,7 @@ export interface StudioGalleryRecord {
   height?: number;
   profileId: string;
   profileName: string;
-  backend: StudioBackendKind;
+  backend: StudioBackendKind | 'local';
   model: string;
   prompt: string;
   composedPrompt: string;
@@ -1451,6 +1503,10 @@ export interface StudioSessionBlobsStatus {
   totalBlobs: number;
   studioBlobs: number;
   otherBlobs: number;
+  totalBytes?: number;
+  studioBytes?: number;
+  otherBytes?: number;
+  sizedBlobs?: number;
   warning: boolean;
 }
 
@@ -1470,6 +1526,8 @@ export interface StudioImggenOverviewPayload {
   onebotTokenMask: string;
   presets: StudioPresets;
   gallery: StudioGalleryRecord[];
+  gallerySources?: Record<string, 'diorama' | 'outing' | 'dining' | 'studio'>;
+  galleryRooms?: Array<{ id: string; name: string; isDiorama: boolean }>;
   customRefs?: StudioRefItem[];
   currentOutfit: string;
   activeCharacterId?: string;
@@ -1544,7 +1602,25 @@ export interface MemoryHealthReport {
 export type StudioChibiPose = string;
 
 export type RoomTheme = 'cream' | 'starlight' | 'sea';
-export type RoomLayoutPreset = 'bedroom' | 'living' | 'blank';
+import type { RoomLayoutPreset, RoomIsoConfig, RoomLiveSync, RoomModel3d, RoomPlacement3d } from '../../room/types.ts';
+export type { RoomLayoutPreset, RoomIsoConfig, RoomIsoFurnitureKey, Room3dBlueprint, Room3dBlueprintItem, RoomModel3d, RoomPlacement3d } from '../../room/types.ts';
+
+export interface RoomCharacterInteraction {
+  action: 'pet' | 'tea' | 'beckon' | 'pose' | 'photo' | 'custom';
+  roomId?: string;
+  spot?: string;
+  pose?: string;
+  text?: string;
+}
+
+export interface RoomInteractionResult {
+  ok: true;
+  delivered: boolean;
+  message: string;
+  snapshot: RoomSnapshot;
+}
+
+export type RoomSpacePatch = Partial<Omit<RoomSpace, 'id' | 'builtin'>> & { resetIsoSpots?: boolean };
 export type RoomFrameMode = 'pinned' | 'latest' | 'daily_shuffle' | 'visit_shuffle' | 'starred_shuffle';
 export type RoomTimePhase = 'morning' | 'day' | 'dusk' | 'night';
 export type RoomWeatherKind = 'clear' | 'cloudy' | 'rain' | 'snow';
@@ -1555,6 +1631,7 @@ export type RoomBuiltinObjectKey = 'frame' | 'desk_journal' | 'wardrobe_rack' | 
 export type RoomBadgeSource = 'none' | 'journal' | 'outfit' | 'todos' | 'weather' | 'note';
 
 export interface RoomSpotConfig {
+  pos3d?: [number, number, number];
   id: RoomSpot;
   label: string;
   builtin?: boolean;
@@ -1566,30 +1643,8 @@ export interface RoomSpotConfig {
   keywords: string[];
 }
 
-export type RoomAction =
-  | { type: 'souvenir'; keepsakeId: string }
-  | { type: 'navigate'; target: string; subTab?: string }
-  | { type: 'open_lightbox'; galleryId?: string }
-  | { type: 'room_note' }
-  | { type: 'toggle_lamp' }
-  | { type: 'wear_outfit' }
-  | { type: 'invite'; kind: 'journal' | 'plan' | 'draw'; prompt?: string }
-  | { type: 'open_url'; url: string }
-  | { type: 'send_cue'; text: string };
-
-export interface RoomObject {
-  id: string;
-  label: string;
-  builtinKey?: RoomBuiltinObjectKey;
-  visible: boolean;
-  x: number;
-  y: number;
-  scale: number;
-  zIndex: number;
-  image?: { kind: 'builtin' | 'room_asset' | 'gallery'; ref: string };
-  badge?: RoomBadgeSource;
-  action: RoomAction;
-}
+import type { RoomObject } from '../../room/types.ts';
+export type { RoomObject, RoomAction } from '../../room/types.ts';
 
 export interface RoomNote {
   id: string;
@@ -1603,9 +1658,11 @@ export interface RoomSpace {
   name: string;
   builtin?: boolean;
   layoutPreset: RoomLayoutPreset;
+  isoConfig?: RoomIsoConfig;
   keywords: string[];
   theme: RoomTheme;
   lampMode: RoomLampMode;
+  ceilingLightMode?: RoomLampMode;
   background: {
     mode: 'svg' | 'custom';
     dayAsset?: string;
@@ -1632,6 +1689,7 @@ export interface RoomSpaceSummary {
 export interface RoomState {
   theme: RoomTheme;
   lampMode: RoomLampMode;
+  ceilingLightMode?: RoomLampMode;
   background: {
     mode: 'svg' | 'custom';
     dayAsset?: string;
@@ -1646,6 +1704,7 @@ export interface RoomState {
     manualPose?: StudioChibiPose;
     manualStatus?: string;
     manualSetAt?: number;
+    focus?: { sessionId: string; at: number; status: string };
     dining?: { sessionId: string; status: string; at: number };
     outing?: { sessionId: string; status: string; at: number };
   };
@@ -1653,6 +1712,7 @@ export interface RoomState {
   frameMode?: RoomFrameMode;
   mainRoomName?: string;
   mainLayoutPreset?: RoomLayoutPreset;
+  mainIsoConfig?: RoomIsoConfig;
   mainKeywords?: string[];
   notes: RoomNote[];
   lastOwnerNotesReadAt?: number;
@@ -1663,6 +1723,7 @@ export interface RoomState {
 }
 
 export interface RoomSnapshot {
+  live?: RoomLiveSync;
   state: RoomState;
   character: {
     spritePose: StudioChibiPose;
@@ -1684,12 +1745,14 @@ export interface RoomSnapshot {
     temp?: number;
     city?: string;
     lampOn: boolean;
+    ceilingLightOn: boolean;
   };
   presence: {
     roomId: string;
     roomName: string;
     spot: RoomSpot;
     spotLabel: string;
+    pos3d?: [number, number, number];
     isAway: boolean;
     x: number;
     y: number;
@@ -1741,19 +1804,124 @@ export interface RoomSnapshot {
   activeCharacterId?: string;
 }
 
+export type {
+  CustomProactiveRule,
+  ProactiveCapabilityPriority,
+  ProactiveCapabilitySlot,
+  ProactiveConfig,
+  ProactiveTriggerBias,
+  ProactiveTriggerGroupId,
+  ProactiveTriggerSetting,
+} from '../../proactive-types.ts';
+
+export interface ProactiveDecisionItem {
+  at: string;
+  mode: 'gate' | 'shadow' | 'utility';
+  code: string;
+  score: number;
+  benefit: number;
+  cost: number;
+  threshold: number;
+  source: string;
+  reason: string;
+  terms: Array<{ label: string; value: number }>;
+}
+
+export interface ProactiveOverviewPayload {
+  petName: string;
+  status: {
+    ok: boolean;
+    code: string;
+    reason: string;
+    countToday: number;
+    dailyCap: number;
+    sinceUserMin: number | null;
+    sinceProactiveMin: number | null;
+    cooldownRemainMin: number;
+    idleRemainMin: number;
+    unanswered: number;
+    busy: boolean;
+    currentActivity: string;
+    sleeping: boolean;
+    lastProactiveAt: string | null;
+    lastProactiveReason: string | null;
+    pendingTrigger: {
+      key: string;
+      reason: string;
+      source: string;
+      salience: number;
+      at: string;
+    } | null;
+    lastDecision: ProactiveDecisionItem | null;
+  };
+  settings: {
+    proactiveEnabled: boolean;
+    proactiveDailyCap: number;
+    proactiveDecision: string;
+    proactiveClinginess: number;
+    idleGateMin: number;
+    quietStart: string;
+    quietEnd: string;
+    cognitionMode: 'off' | 'shadow' | 'act';
+    cognitionContactMode: 'hold' | 'send';
+    heartbeatEnabled: boolean;
+    heartbeatMinIdleMinutes: number;
+    heartbeatChancePercent: number;
+  };
+  config: import('../../proactive-types.ts').ProactiveConfig;
+  triggerGroups: ReadonlyArray<{
+    id: import('../../proactive-types.ts').ProactiveTriggerGroupId;
+    label: string;
+    desc: string;
+    source: string;
+  }>;
+}
+
+export interface ProactivePreviewResult {
+  gate: { ok: boolean; blockedBy?: string; code?: string };
+  decision: {
+    ok: boolean;
+    score: number;
+    reason: string;
+    code: string;
+    mode: 'gate' | 'shadow' | 'utility';
+    benefit?: number;
+    cost?: number;
+    threshold?: number;
+    terms?: Array<{ label: string; value: number }>;
+  };
+  reason: string;
+  group: string;
+  promptText: string;
+  hasExtras: boolean;
+}
+
+export interface ProactiveTestSendResult {
+  ok: boolean;
+  delivered: boolean;
+  message: string;
+  promptText: string;
+  overview?: ProactiveOverviewPayload;
+}
+
 export interface RoomNowPreview {
+  live?: RoomLiveSync;
   roomId?: string;
   roomName?: string;
   layoutPreset?: RoomLayoutPreset;
+  isoConfig?: RoomIsoConfig;
   theme: RoomTheme;
   phase: RoomTimePhase;
   weatherKind: RoomWeatherKind;
   weatherText: string;
   lampOn: boolean;
+  ceilingLightOn: boolean;
   spot: RoomSpot;
   spotLabel?: string;
   isAway?: boolean;
   spotX?: number;
+  pos3d?: [number, number, number];
+  roomDate?: string;
   spotY?: number;
   spotScale?: number;
   pose: StudioChibiPose;
@@ -1773,5 +1941,7 @@ export interface RoomNowPreview {
     zIndex: number;
     builtinRef?: string;
     imageDataUrl?: string;
+    model3d?: RoomModel3d;
+    placement3d?: RoomPlacement3d;
   }>;
 }

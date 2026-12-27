@@ -8,10 +8,11 @@
  */
 import { execFile } from 'node:child_process';
 import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, unlinkSync } from 'node:fs';
-import { readFile } from 'node:fs/promises';
+import { readFile, rename, unlink } from 'node:fs/promises';
+import { promisify } from 'node:util';
 import { join } from 'node:path';
 import { sniffStudioImage, studioRootDir } from './library.ts';
-import { readGalleryRecords, resolveGalleryImagePath } from './imggen-store.ts';
+import { probeImageDimensions, readGalleryRecords, resolveGalleryImagePath } from './imggen-store.ts';
 import type { StudioGalleryRecord } from './imggen-types.ts';
 
 const THUMBS_DIR = '.thumbs';
@@ -62,24 +63,29 @@ function isFreshThumb(srcPath: string, thumbPath: string): boolean {
   }
 }
 
-function generateThumbWin32(srcPath: string, thumbPath: string, maxWidth: number): Promise<boolean> {
+function generateThumbWin32(srcPath: string, thumbPath: string, maxWidth: number, forNote: boolean): Promise<boolean> {
   return new Promise((resolveOk) => {
     const tmpPath = `${thumbPath}.${process.pid}.${Date.now()}.tmp`;
     const escSrc = srcPath.replace(/'/g, "''");
     const escTmp = tmpPath.replace(/'/g, "''");
     const escDst = thumbPath.replace(/'/g, "''");
     const script = [
+      "$ErrorActionPreference='Stop'",
       'Add-Type -AssemblyName System.Drawing',
       `$img=[System.Drawing.Image]::FromFile('${escSrc}')`,
       'try {',
       `  $mw=${maxWidth}`,
-      '  if ($img.Width -le $mw) { $nw=$img.Width; $nh=$img.Height } else { $nw=$mw; $nh=[Math]::Max(1, [int][Math]::Round($img.Height * ($mw / [double]$img.Width))) }',
+      forNote ? '  $edge=[Math]::Max($img.Width,$img.Height)' : '  $edge=$img.Width',
+      '  $scale=[Math]::Min(1.0, $mw / [double]$edge)',
+      '  $nw=[Math]::Max(1, [int][Math]::Round($img.Width * $scale))',
+      '  $nh=[Math]::Max(1, [int][Math]::Round($img.Height * $scale))',
       '  $bmp=New-Object System.Drawing.Bitmap $nw,$nh',
       '  try {',
       '    $g=[System.Drawing.Graphics]::FromImage($bmp)',
       '    try {',
       '      $g.InterpolationMode=[System.Drawing.Drawing2D.InterpolationMode]::HighQualityBicubic',
       '      $g.SmoothingMode=[System.Drawing.Drawing2D.SmoothingMode]::HighQuality',
+      '      $g.Clear([System.Drawing.Color]::White)',
       '      $g.DrawImage($img, 0, 0, $nw, $nh)',
       '    } finally { $g.Dispose() }',
       '    $enc=[System.Drawing.Imaging.ImageCodecInfo]::GetImageEncoders() | Where-Object { $_.MimeType -eq "image/jpeg" } | Select-Object -First 1',
@@ -89,10 +95,10 @@ function generateThumbWin32(srcPath: string, thumbPath: string, maxWidth: number
       '  } finally { $bmp.Dispose() }',
       '} finally { $img.Dispose() }',
       `Move-Item -LiteralPath '${escTmp}' -Destination '${escDst}' -Force`,
-    ].join('; ');
+    ].join('\n');
     execFile(
       'powershell.exe',
-      ['-NoProfile', '-NonInteractive', '-Command', script],
+      ['-NoProfile', '-NonInteractive', '-EncodedCommand', Buffer.from(script, 'utf16le').toString('base64')],
       { timeout: 15_000, windowsHide: true },
       (err) => {
         if (err) {
@@ -110,23 +116,45 @@ function generateThumbWin32(srcPath: string, thumbPath: string, maxWidth: number
   });
 }
 
-/** 异步确保缩略图落盘缓存并返回路径；小图或不支持环境返回 null（调用方安全回退原图）。 */
+// 非 Windows 系统或系统绘图库不支持的格式，可使用本机已有的转码器。
+async function generateNoteThumbFallback(src: string, dst: string, edge: number): Promise<boolean> {
+  const tmp = dst + '.' + process.pid + '.tmp';
+  try {
+    await promisify(execFile)('ffmpeg', [
+      '-nostdin', '-loglevel', 'error', '-protocol_whitelist', 'file', '-f', 'image2',
+      '-pattern_type', 'none', '-i', src, '-frames:v', '1', '-map_metadata', '-1',
+      '-vf', "scale='min(iw," + edge + ")':'min(ih," + edge + ")':force_original_aspect_ratio=decrease",
+      '-q:v', '5', '-c:v', 'mjpeg', '-f', 'image2', '-update', '1', '-y', tmp,
+    ], { timeout: 15000, windowsHide: true });
+    await rename(tmp, dst);
+    return true;
+  } catch {
+    await unlink(tmp).catch(() => {});
+    return false;
+  }
+}
+
+/** 浏览小图可跳过压缩，邀写一律强制生成缩略图，失败返回空值。 */
 export async function ensureGalleryThumbFile(
   dataDir: string,
   record: StudioGalleryRecord,
   maxWidth = 420,
+  forNote = false,
 ): Promise<string | null> {
+  maxWidth = Math.max(120, Math.min(forNote ? 768 : 1024, Math.round(maxWidth) || 420));
   const srcPath = resolveGalleryImagePath(dataDir, record);
   if (!srcPath) return null;
   try {
     const srcStat = statSync(srcPath);
-    if (srcStat.size <= SMALL_IMAGE_THRESHOLD_BYTES) return null;
+    if (!forNote && srcStat.size <= SMALL_IMAGE_THRESHOLD_BYTES) return null;
   } catch {
     return null;
   }
-  const dstPath = thumbFilePath(dataDir, record.id, maxWidth);
+  // 邀写缓存独立命名，避免命中旧版只限制宽度的竖图。
+  const path = thumbFilePath(dataDir, record.id, maxWidth);
+  const dstPath = forNote ? path.replace(/\.jpg$/, '-note.jpg') : path;
   if (isFreshThumb(srcPath, dstPath)) return dstPath;
-  if (process.platform !== 'win32') return null;
+  if (!forNote && process.platform !== 'win32') return null;
 
   const existing = inflightThumbs.get(dstPath);
   if (existing) return existing;
@@ -136,8 +164,9 @@ export async function ensureGalleryThumbFile(
     try {
       if (isFreshThumb(srcPath, dstPath)) return dstPath;
       mkdirSync(studioThumbsDir(dataDir), { recursive: true });
-      const ok = await generateThumbWin32(srcPath, dstPath, maxWidth);
-      return ok ? dstPath : null;
+      if (process.platform === 'win32' && await generateThumbWin32(srcPath, dstPath, maxWidth, forNote)) return dstPath;
+      if (forNote && await generateNoteThumbFallback(srcPath, dstPath, maxWidth)) return dstPath;
+      return null;
     } catch {
       return null;
     } finally {
@@ -148,6 +177,22 @@ export async function ensureGalleryThumbFile(
 
   inflightThumbs.set(dstPath, task);
   return task;
+}
+
+// 邀写只允许发送经过校验的缩略图，绝不使用相册浏览接口的原图回退。
+export async function readGalleryNoteThumb(dataDir: string, record: StudioGalleryRecord): Promise<Buffer> {
+  const limit = 256 * 1024;
+  for (const edge of [768, 512]) {
+    const path = await ensureGalleryThumbFile(dataDir, record, edge, true);
+    if (!path) break;
+    if (statSync(path).size > limit) continue;
+    const bytes = await readFile(path);
+    const dims = probeImageDimensions(bytes);
+    if (bytes.length <= limit && sniffStudioImage(bytes)?.mime === 'image/jpeg'
+      && dims && dims.width > 0 && dims.height > 0 && Math.max(dims.width, dims.height) <= edge
+      && bytes.subarray(-2).toString('hex') === 'ffd9') return bytes;
+  }
+  throw new Error('无法生成安全的轻缩略图，未发送照片。');
 }
 
 /** 同步读取已命中的缩略图 DataURL；若未命中则在后台静默预热缓存并返回 null。 */

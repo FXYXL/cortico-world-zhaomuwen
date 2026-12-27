@@ -2,7 +2,7 @@
  * 心理轨迹模块：最多 500 条完整日志、按天折叠、日期真分页、关键词搜索、类型筛选与关联记忆原文展开。
  */
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { CalendarDays, ChevronDown, ChevronRight, RefreshCw, Search } from 'lucide-react';
+import { CalendarDays, ChevronDown, ChevronRight, ListTree, MessageCircleHeart, RefreshCw, Search } from 'lucide-react';
 import {
   KIND_META,
   MIND_META,
@@ -16,8 +16,17 @@ import type { MindEventItem, MindResponse } from '../../api/types';
 import { CollapsibleSection } from '../../components/CollapsibleSection';
 import { PaginationBar } from '../../components/PaginationBar';
 import type { ModuleRuntimeProps } from '../../shell/types';
+import { ProactivePanel } from './ProactivePanel';
 
-export function MindView({ ctx }: ModuleRuntimeProps) {
+type MindSubTab = 'proactive' | 'logs';
+
+export function MindView({ ctx, initialSubTab }: ModuleRuntimeProps) {
+  const [subTab, setSubTab] = useState<MindSubTab>(() => (initialSubTab === 'logs' ? 'logs' : 'proactive'));
+  useEffect(() => {
+    if (initialSubTab === 'logs' || initialSubTab === 'proactive') {
+      setSubTab(initialSubTab);
+    }
+  }, [initialSubTab]);
   const [events, setEvents] = useState<MindEventItem[]>([]);
   const [loading, setLoading] = useState<boolean>(true);
   const [error, setError] = useState<string>('');
@@ -114,7 +123,33 @@ export function MindView({ ctx }: ModuleRuntimeProps) {
 
   return (
     <div className="cw-stack">
-      <div className="cw-stat-strip" style={{ justifyContent: 'space-between', alignItems: 'center' }}>
+      <div className="cw-subtabs" role="tablist" aria-label="心理轨迹子视图">
+        <button
+          type="button"
+          role="tab"
+          aria-selected={subTab === 'proactive'}
+          className={`cw-subtab${subTab === 'proactive' ? ' is-active' : ''}`}
+          onClick={() => setSubTab('proactive')}
+        >
+          <MessageCircleHeart size={14} /> 主动开口
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={subTab === 'logs'}
+          className={`cw-subtab${subTab === 'logs' ? ' is-active' : ''}`}
+          onClick={() => setSubTab('logs')}
+        >
+          <ListTree size={14} /> 心理日志
+          {events.length > 0 && <span className="cw-chip-count">{events.length}</span>}
+        </button>
+      </div>
+
+      {subTab === 'proactive' ? (
+        <ProactivePanel ctx={ctx} />
+      ) : (
+        <>
+          <div className="cw-stat-strip" style={{ justifyContent: 'space-between', alignItems: 'center' }}>
         <div style={{ display: 'flex', gap: 22, flexWrap: 'wrap' }}>
           <div className="cw-stat-item">
             <b>{filtered.length}</b>
@@ -308,6 +343,8 @@ export function MindView({ ctx }: ModuleRuntimeProps) {
             }}
           />
         </div>
+      )}
+        </>
       )}
     </div>
   );

@@ -114,7 +114,7 @@ export function DayTypesPanel({
                     <span className="cw-time">基础权 {entry.baseWeight} → 有效 {entry.effectiveWeight}</span>
                   </div>
                   <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-                    <b style={{ fontVariantNumeric: 'tabular-nums', color: 'var(--cw-accent)' }}>
+                    <b style={{ fontVariantNumeric: 'tabular-nums', color: 'var(--cw-accent-strong)' }}>
                       {entry.probability}%
                     </b>
                     <button

@@ -322,6 +322,11 @@ export interface StudioExtraRefInput {
 }
 
 export interface StudioGalleryRecord {
+  ownerNote?: string;
+  ownerNoteAt?: number;
+  companionNote?: string;
+  companionNoteAt?: number;
+  companionMood?: string;
   id: string;
   createdAt: number;
   date: string;
@@ -336,7 +341,7 @@ export interface StudioGalleryRecord {
   height?: number;
   profileId: string;
   profileName: string;
-  backend: StudioBackendKind;
+  backend: StudioBackendKind | 'local';
   model: string;
   prompt: string;
   composedPrompt: string;

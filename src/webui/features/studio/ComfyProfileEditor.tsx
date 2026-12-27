@@ -1085,7 +1085,7 @@ export function ComfyProfileEditor({
                       padding: '8px 10px',
                       borderRadius: 'var(--cw-radius-sm)',
                       background: 'var(--cw-surface)',
-                      border: isDefault ? '1px solid var(--cw-accent)' : '1px solid var(--cw-border)',
+                      border: isDefault ? '1px solid var(--cw-accent-strong)' : '1px solid var(--cw-border)',
                     }}
                   >
                     <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
@@ -1186,7 +1186,7 @@ export function ComfyProfileEditor({
                                     if (Number.isFinite(v)) setWeightPresetOverride(wp.id, row.file, v);
                                   }}
                                 />
-                                <span style={{ fontSize: 11, color: isDisabled ? 'var(--cw-warn, #b45309)' : hasOverride ? 'var(--cw-accent)' : 'var(--cw-ink-3)' }}>
+                                <span style={{ fontSize: 11, color: isDisabled ? 'var(--cw-amber)' : hasOverride ? 'var(--cw-accent-strong)' : 'var(--cw-ink-3)' }}>
                                   {isDisabled
                                     ? '已禁用（跳过挂载与触发词）'
                                     : hasOverride

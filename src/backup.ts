@@ -6,8 +6,9 @@ import type {
   AssetBundleFile, AssetBundleImportResult, AssetBundleMode, AssetBundleModule, AssetBundlePayload, BackupSnapshotInfo,
 } from './backup-types.ts';
 import {
-  listRoomSpaces, MAX_TOTAL_ROOMS, normalizeRoomState, readRoomState, roomAssetsDir, roomStatePath, writeRoomState,
+  applySpacePatch, listRoomSpaces, MAX_TOTAL_ROOMS, normalizeRoomState, readRoomState, roomAssetsDir, roomStatePath, writeRoomState,
 } from './room/store.ts';
+import { isIso } from './room/diorama.ts';
 import type { RoomSpace } from './room/types.ts';
 import { exportDiningCustom, importDiningCustom } from './dining/portable.ts';
 import { portableOutingPlaces, readOutingPlacesFile, writeOutingPlacesFile } from './outing/store.ts';
@@ -269,6 +270,7 @@ export function exportAssetBundle(dataDir: string, rawModules: AssetBundleModule
     checked(dataDir, roomStatePath(dataDir));
     const state = readRoomState(dataDir);
     // 离房纸条与拾物属于本机手账，不能随布局迁移。
+    delete state.character.focus;
     if (state.character.dining) {
       delete state.character.dining;
       delete state.character.manualRoomId;
@@ -529,7 +531,13 @@ export function importAssetBundle(
       writeRoomState(dataDir, incomingState);
       counts.updated += listRoomSpaces(incomingState).length;
     } else {
-      const curState = readRoomState(dataDir);
+      // 空实例合并时也接收小方盒主房布局，已有主房仍由本地配置优先。
+      const main = listRoomSpaces(incomingState)[0];
+      const takeMain = !existsSync(roomStatePath(dataDir))
+        && (main.isoConfig || isIso(main.layoutPreset));
+      const local = readRoomState(dataDir);
+      const curState = takeMain ? applySpacePatch(local, 'main', () => main) : local;
+      if (takeMain) counts.updated++;
       const existingRooms = [...(curState.extraRooms ?? [])];
       const incomingExtra = incomingState.extraRooms ?? [];
       for (const room of incomingExtra) {

@@ -70,7 +70,13 @@ test('主会话图片附件体检与安全剥离（保留最近 N 条 / 全部�
     assert.equal(missing.available, false);
     assert.equal(missing.totalBlobs, 0);
 
-    // 2. 写入混合记录：普通对话 + 3 条工坊生图 + 1 条视频分镜图
+    // 2. 写入混合记录：普通对话 + 3 条工坊生图 + 1 条视频分镜图，并在同级 media/ 落盘对应图片体积
+    const mediaDir = join(root, 'media');
+    mkdirSync(mediaDir, { recursive: true });
+    writeFileSync(join(mediaDir, '1.png'), Buffer.alloc(120 * 1024));
+    writeFileSync(join(mediaDir, '2.png'), Buffer.alloc(380 * 1024));
+    writeFileSync(join(mediaDir, '3.png'), Buffer.alloc(240 * 1024));
+    writeFileSync(join(mediaDir, '4.png'), Buffer.alloc(260 * 1024));
     const rows = [
       JSON.stringify({ version: 1, item: { role: 'user', content: '早安' }, context: { ts: '2026-12-11T01:00:00Z' } }),
       JSON.stringify({
@@ -103,6 +109,11 @@ test('主会话图片附件体检与安全剥离（保留最近 N 条 / 全部�
     assert.equal(st1.totalBlobs, 4);
     assert.equal(st1.studioBlobs, 3);
     assert.equal(st1.otherBlobs, 1);
+    assert.equal(st1.sizedBlobs, 4);
+    assert.equal(st1.totalBytes, 1000 * 1024);
+    assert.equal(st1.studioBytes, 620 * 1024);
+    assert.equal(st1.otherBytes, 380 * 1024);
+    assert.equal(st1.warning, false);
 
     // 3. 保留最近 2 条含图消息，移出更早的 2 条
     const resKeep = stripSessionBlobs(dataDir, { keepRecent: 2 });
@@ -110,6 +121,7 @@ test('主会话图片附件体检与安全剥离（保留最近 N 条 / 全部�
     assert.equal(resKeep.removedBlobs, 2);
     assert.equal(resKeep.keptBlobs, 2);
     assert.equal(resKeep.status.totalBlobs, 2);
+    assert.equal(resKeep.status.totalBytes, 500 * 1024);
     assert.ok(resKeep.backupFile.startsWith('session-main.jsonl.bak-'));
     assert.equal(existsSync(join(root, resKeep.backupFile)), true);
 
@@ -126,6 +138,7 @@ test('主会话图片附件体检与安全剥离（保留最近 N 条 / 全部�
     assert.equal(resAll.removedBlobs, 2);
     assert.equal(resAll.keptBlobs, 0);
     assert.equal(resAll.status.totalBlobs, 0);
+    assert.equal(resAll.status.totalBytes, 0);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

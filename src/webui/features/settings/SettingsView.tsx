@@ -1,6 +1,6 @@
 /**
  * 朝暮温-夕拾温 · 配置中心面板（独立 settings 页签）。
- * 与工作台共用温润杂志风设计令牌与浅/深色主题。
+ * 与工作台共用温润杂志风设计令牌与外观主题。
  */
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
@@ -8,10 +8,8 @@ import {
   Blocks,
   Brain,
   FolderOpen,
-  FlaskConical,
   Globe,
-  Monitor,
-  Moon,
+  MessageCircleHeart,
   RotateCcw,
   Save,
   Search,
@@ -20,89 +18,212 @@ import {
   Sun,
 } from 'lucide-react';
 import { toErrorMessage } from '../../api/client.ts';
-import type { OutingNearbySecretStatus, SettingFieldItem, ThemeMode, WebUiPanelContext } from '../../api/types.ts';
+import type { OutingNearbySecretStatus, SettingFieldItem, WebUiPanelContext } from '../../api/types.ts';
+import { ThemePicker } from '../../theme/ThemePicker.tsx';
 import { useTheme } from '../../theme/useTheme.ts';
 import { MigrationSection } from './MigrationSection.tsx';
+
+interface SettingSubGroup {
+  id: string;
+  title: string;
+  hint?: string;
+  keys: string[];
+}
 
 interface SectionDef {
   id: string;
   name: string;
   icon: typeof Sliders;
-  keys: string[];
-  more?: string[];
+  banner?: string;
+  groups: SettingSubGroup[];
 }
 
 const SECTIONS: SectionDef[] = [
   {
     id: 'quick',
-    name: '常用开关',
+    name: '常用总览',
     icon: Sparkles,
-    keys: ['displayName', 'lifeEngineEnabled', 'idleActivitiesEnabled', 'proactiveEnabled', 'memoryEnabled'],
+    groups: [
+      {
+        id: 'quick-core',
+        title: '角色与核心总开关',
+        hint: '最常调整的基础称呼与主引擎开关',
+        keys: ['displayName', 'lifeEngineEnabled', 'proactiveEnabled', 'memoryEnabled', 'idleActivitiesEnabled'],
+      },
+      {
+        id: 'quick-modules',
+        title: '内置生活空间开关',
+        hint: '按需启停各互动模块，关闭后侧栏与工具会同步收起',
+        keys: [
+          'builtinRoomEnabled', 'builtinOutingEnabled', 'builtinDiningEnabled',
+          'builtinWardrobeEnabled', 'builtinImggenEnabled', 'builtinLettersEnabled',
+        ],
+      },
+    ],
   },
   {
     id: 'life',
-    name: '生活与联系',
+    name: '生活与日程',
     icon: Sun,
-    keys: ['displayName', 'lifeEngineEnabled', 'lifePlanTime', 'lifeReminderPreset', 'lifeFreeSlots', 'proactiveEnabled'],
-    more: [
-      'lifeSegmentNotifyMode', 'lifeSegmentSpeakMode', 'lifeFreeBusyCall', 'lifeJournalReminderEnabled', 'lifeJournalReminderTime',
-      'lifeJournalReminderPrompt', 'lifeJournalMaxChars', 'lifeJournalContextChars',
-      'idleActivitiesEnabled', 'proactiveDailyCap', 'quietStart', 'quietEnd',
-      'styleNote', 'agendaEnabled', 'sleepStart', 'sleepEnd', 'energyDecayPerHour',
-      'proactiveDecision', 'proactiveClinginess', 'idleGateMin',
-      'weatherEnabled', 'weatherCity', 'holidayEnabled',
+    groups: [
+      {
+        id: 'life-schedule',
+        title: '每日日程引擎',
+        hint: '控制每日计划生成时刻、提醒频次与切段互动方式',
+        keys: [
+          'lifeEngineEnabled', 'lifePlanTime', 'lifeReminderPreset', 'lifeFreeSlots',
+          'lifeSegmentNotifyMode', 'lifeSegmentSpeakMode', 'lifeFreeBusyCall',
+        ],
+      },
+      {
+        id: 'life-journal',
+        title: '生活手记与随笔',
+        hint: '定时写手记提醒、篇幅与注入上下文的字数预算',
+        keys: [
+          'lifeJournalReminderEnabled', 'lifeJournalReminderTime', 'lifeJournalReminderPrompt',
+          'lifeJournalMaxChars', 'lifeJournalContextChars', 'journalInPrompt',
+        ],
+      },
+      {
+        id: 'life-rhythm',
+        title: '作息、精力与说话风格',
+        hint: '角色的睡眠窗口、精力自然衰减与日常口吻备注',
+        keys: ['displayName', 'sleepStart', 'sleepEnd', 'energyDecayPerHour', 'agendaEnabled', 'idleActivitiesEnabled', 'styleNote'],
+      },
+    ],
+  },
+  {
+    id: 'proactive',
+    name: '主动开口',
+    icon: MessageCircleHeart,
+    banner: '这里收拢了全部主动开口基础开关；如需细分 8 类触发由头、挂接外部插件工具、查看决策打分或创建自定义开口规则，请打开「心理轨迹 → 主动开口」控制台。',
+    groups: [
+      {
+        id: 'proactive-core',
+        title: '开口开关与性格节奏',
+        hint: '控制每天主动次数、决策方式与主动积极程度',
+        keys: ['proactiveEnabled', 'proactiveDailyCap', 'proactiveDecision', 'proactiveClinginess'],
+      },
+      {
+        id: 'proactive-guard',
+        title: '打扰边界与冷却时段',
+        hint: '保护刚聊完的静默窗口和夜间免打扰边界',
+        keys: ['idleGateMin', 'quietStart', 'quietEnd'],
+      },
+      {
+        id: 'proactive-cognition',
+        title: '后台认知念头',
+        hint: '角色在后台定期审视近况形成念头，可选择只留心里或允许自然开口',
+        keys: ['cognitionMode', 'cognitionContactMode', 'cognitionIntervalMin'],
+      },
+      {
+        id: 'proactive-heartbeat',
+        title: '低频轻心跳补漏',
+        hint: '长时间没有明确由头时，按空闲时长与低概率偶尔冒泡',
+        keys: ['heartbeatEnabled', 'heartbeatMinIdleMinutes', 'heartbeatChancePercent'],
+      },
+    ],
+  },
+  {
+    id: 'sense',
+    name: '环境与感知',
+    icon: Globe,
+    groups: [
+      {
+        id: 'sense-world',
+        title: '天气与节日感知',
+        hint: '把所在城市的实时天气变化和节日节气带进她的生活',
+        keys: ['weatherEnabled', 'weatherCity', 'holidayEnabled'],
+      },
+      {
+        id: 'sense-screen',
+        title: '桌面看屏陪伴',
+        hint: '仅在你长时间没说话且确认你在电脑前时，可按需看一眼桌面',
+        keys: ['screenEnabled', 'screenProbeAfterMinutes', 'screenProbeSalience', 'screenProbeIdleLimitSeconds'],
+      },
+      {
+        id: 'sense-web',
+        title: '按需联网搜索',
+        hint: '查天气外的实时新闻、攻略或资料时启用',
+        keys: ['webSearchEnabled', 'webSearchModel', 'webSearchMaxSearches', 'webSearchMaxTokens'],
+      },
     ],
   },
   {
     id: 'builtins',
-    name: '内置能力',
+    name: '内置空间与插件',
     icon: Blocks,
-    keys: [
-      'builtinWardrobeEnabled', 'builtinImggenEnabled', 'builtinRoomEnabled', 'roomShowInNow',
-      'builtinOutingEnabled', 'outingNearbyEnabled', 'outingNearbyAnchor', 'outingNearbyRadiusKm',
-      'builtinDiningEnabled', 'diningCookPace', 'diningNearbyMarketEnabled',
-    ],
-    more: [
-      'wardrobeListIncludeTags',
-      'wardrobeListIncludeSeasonsOccasions',
-      'wardrobeListIncludeDesc',
-      'wardrobeListLimit',
+    groups: [
+      {
+        id: 'builtins-room',
+        title: '温馨小房间',
+        hint: '3D 微缩盲盒、2.5D 同款轻画与「此刻」首页橱窗展示',
+        keys: ['builtinRoomEnabled', 'roomShowInNow', 'room3dEnabled', 'room3dInNow'],
+      },
+      {
+        id: 'builtins-outing',
+        title: '漫游与周边探索',
+        hint: '出门散步、手账拾物以及可选的真实周边地点搜索',
+        keys: ['builtinOutingEnabled', 'outingNearbyEnabled', 'outingNearbyAnchor', 'outingNearbyRadiusKm'],
+      },
+      {
+        id: 'builtins-dining',
+        title: '朝暮小灶',
+        hint: '冰箱食材、做饭共餐节奏与周边菜场联动',
+        keys: ['builtinDiningEnabled', 'diningCookPace', 'diningNearbyMarketEnabled'],
+      },
+      {
+        id: 'builtins-letters',
+        title: '慢邮局与时光胶囊',
+        hint: '双向长信与定时开启的未来胶囊',
+        keys: ['builtinLettersEnabled'],
+      },
+      {
+        id: 'builtins-studio',
+        title: '生图工坊与衣柜素材',
+        hint: '生图工具总开关以及衣柜列表传给模型的详细度',
+        keys: [
+          'builtinImggenEnabled', 'builtinWardrobeEnabled',
+          'wardrobeListIncludeTags', 'wardrobeListIncludeSeasonsOccasions', 'wardrobeListIncludeDesc', 'wardrobeListLimit',
+        ],
+      },
     ],
   },
   {
     id: 'memory',
-    name: '记忆系统',
+    name: '记忆与上下文',
     icon: Brain,
-    keys: ['memoryEnabled', 'memoryCapture', 'memoryAutoRecallEnabled', 'memoryNotesInPrompt', 'journalInPrompt'],
-    more: [
-      'selfBeliefsInPrompt', 'selfBeliefsOrder', 'recentMemoryInPrompt', 'memorySnippetChars', 'contextRulesMaxChars', 'exposeMaintenanceTools',
-      'userModelInPrompt', 'workingMemoryInPrompt', 'emotionEchoEnabled', 'memoryRetentionDays',
-      'musingEnabled', 'musingIdleHours', 'musingDailyCap',
-      'mergeEnabled', 'mergeMode', 'mergeSimilarity', 'mindLogLevel',
-      'gitmemWorkspace', 'gitmemReadThrough',
+    groups: [
+      {
+        id: 'memory-core',
+        title: '记忆采集与联想',
+        hint: '控制记忆记录方式、自动按话题回忆与保留周期',
+        keys: ['memoryEnabled', 'memoryCapture', 'memoryAutoRecallEnabled', 'memoryRetentionDays'],
+      },
+      {
+        id: 'memory-context',
+        title: '上下文注入与预算',
+        hint: '调节每次聊天带入的记忆条数、心底默契排序与单段字符上限',
+        keys: [
+          'memoryNotesInPrompt', 'selfBeliefsInPrompt', 'selfBeliefsOrder', 'recentMemoryInPrompt',
+          'memorySnippetChars', 'contextRulesMaxChars', 'userModelInPrompt', 'workingMemoryInPrompt', 'emotionEchoEnabled',
+        ],
+      },
+      {
+        id: 'memory-musing-merge',
+        title: '胡思乱想与夜间整理',
+        hint: '空闲碎碎念频次与夜间相似琐事合并遗忘策略',
+        keys: ['musingEnabled', 'musingIdleHours', 'musingDailyCap', 'mergeEnabled', 'mergeMode', 'mergeSimilarity'],
+      },
+      {
+        id: 'memory-tools-sync',
+        title: '日志、维护工具与 GitMem 同步',
+        hint: '底层排障、心理日志详细度与工作区镜像读取',
+        keys: ['mindLogLevel', 'exposeMaintenanceTools', 'gitmemWorkspace', 'gitmemReadThrough'],
+      },
     ],
   },
-  {
-    id: 'media',
-    name: '感知与联网',
-    icon: Globe,
-    keys: ['screenEnabled', 'webSearchEnabled'],
-    more: [
-      'screenProbeAfterMinutes', 'screenProbeSalience', 'screenProbeIdleLimitSeconds',
-      'webSearchModel', 'webSearchMaxSearches', 'webSearchMaxTokens',
-    ],
-  },
-  {
-    id: 'lab',
-    name: '实验功能',
-    icon: FlaskConical,
-    keys: ['cognitionMode', 'heartbeatEnabled'],
-    more: [
-      'cognitionIntervalMin', 'cognitionContactMode',
-      'heartbeatMinIdleMinutes', 'heartbeatChancePercent',
-    ],
-  },
-  { id: 'migration', name: '数据与迁移', icon: Archive, keys: [] },
+  { id: 'migration', name: '数据与迁移', icon: Archive, groups: [] },
 ];
 
 const ENUM_LABELS: Record<string, string> = {
@@ -129,12 +250,6 @@ const SEGMENT_SPEAK_LABELS: Record<string, string> = {
 };
 
 const TIME_KEYS = new Set(['quietStart', 'quietEnd', 'sleepStart', 'sleepEnd', 'lifePlanTime']);
-
-const THEME_LABELS: Record<ThemeMode, string> = {
-  system: '跟随系统',
-  light: '浅色',
-  dark: '深色',
-};
 
 function validateField(field: SettingFieldItem, value: unknown): string {
   const s = field.schema;
@@ -211,7 +326,7 @@ function AmapKeyRow({ ctx }: SettingsViewProps) {
 }
 
 export function SettingsView({ ctx }: SettingsViewProps) {
-  const { mode, resolved, cycleMode } = useTheme(ctx.memo);
+  const theme = useTheme(ctx.memo);
   const [fields, setFields] = useState<Map<string, SettingFieldItem>>(new Map());
   const [draft, setDraft] = useState<Map<string, unknown>>(new Map());
   const [activeSectionId, setActiveSectionId] = useState<string>('quick');
@@ -343,16 +458,26 @@ export function SettingsView({ ctx }: SettingsViewProps) {
     }
   };
 
-  const categoryKeys = useCallback(
-    (section: SectionDef): string[] => {
-      const base = [...section.keys, ...(section.more ?? [])];
-      if (section.id === 'lab') {
-        const assigned = new Set(SECTIONS.flatMap((s) => [...s.keys, ...(s.more ?? [])]));
-        for (const key of fields.keys()) {
-          if (!assigned.has(key)) base.push(key);
+  const sectionGroups = useCallback(
+    (section: SectionDef): SettingSubGroup[] => {
+      const result: SettingSubGroup[] = [];
+      for (const group of section.groups) {
+        const present = group.keys.filter((k) => fields.has(k));
+        if (present.length > 0) {
+          result.push({ ...group, keys: present });
         }
       }
-      return base.filter((k) => fields.has(k));
+      if (section.id === 'memory') {
+        const assigned = new Set(SECTIONS.flatMap((s) => s.groups.flatMap((g) => g.keys)));
+        const rest: string[] = [];
+        for (const key of fields.keys()) {
+          if (!assigned.has(key)) rest.push(key);
+        }
+        if (rest.length > 0) {
+          result.push({ id: 'extra-other', title: '其他设置项', keys: rest });
+        }
+      }
+      return result;
     },
     [fields],
   );
@@ -365,18 +490,25 @@ export function SettingsView({ ctx }: SettingsViewProps) {
   const searchResults = useMemo(() => {
     const q = query.trim().toLowerCase();
     if (!q) return null;
-    const out: Array<{ section: SectionDef; keys: string[] }> = [];
+    const out: Array<{ section: SectionDef; groupTitle: string; keys: string[] }> = [];
+    const seenKeys = new Set<string>();
     for (const sec of SECTIONS.slice(1)) {
-      const matched = categoryKeys(sec).filter((k) => {
-        const f = fields.get(k);
-        if (!f) return false;
-        const text = `${sec.name} ${k} ${f.schema.title} ${f.schema.description || ''}`.toLowerCase();
-        return text.includes(q) || (k === 'outingNearbyEnabled' && AMAP_LABEL.toLowerCase().includes(q));
-      });
-      if (matched.length > 0) out.push({ section: sec, keys: matched });
+      for (const grp of sectionGroups(sec)) {
+        const matched = grp.keys.filter((k) => {
+          if (seenKeys.has(k)) return false;
+          const f = fields.get(k);
+          if (!f) return false;
+          const text = `${sec.name} ${grp.title} ${grp.hint || ''} ${k} ${f.schema.title} ${f.schema.description || ''}`.toLowerCase();
+          return text.includes(q) || (k === 'outingNearbyEnabled' && AMAP_LABEL.toLowerCase().includes(q));
+        });
+        if (matched.length > 0) {
+          matched.forEach((k) => seenKeys.add(k));
+          out.push({ section: sec, groupTitle: grp.title, keys: matched });
+        }
+      }
     }
     return out;
-  }, [query, categoryKeys, fields]);
+  }, [query, sectionGroups, fields]);
 
   const outingEnabled = draft.get('builtinOutingEnabled') ?? fields.get('builtinOutingEnabled')?.value;
   const diningEnabled = draft.get('builtinDiningEnabled') ?? fields.get('builtinDiningEnabled')?.value;
@@ -496,11 +628,10 @@ export function SettingsView({ ctx }: SettingsViewProps) {
       : row;
   };
 
-  const ThemeIcon = mode === 'system' ? Monitor : mode === 'dark' ? Moon : Sun;
   const showMigration = activeSection.id === 'migration' && searchResults === null;
 
   return (
-    <div className="cw-root" data-theme={resolved}>
+    <div className="cw-root" data-theme={theme.resolved} data-skin={theme.skin}>
       <div className="cw-settings-shell">
         <nav className="cw-settings-nav" aria-label="设置分组">
           {SECTIONS.map((sec) => {
@@ -545,14 +676,7 @@ export function SettingsView({ ctx }: SettingsViewProps) {
                   onChange={(e) => setQuery(e.target.value)}
                 />
               </div>
-              <button
-                type="button"
-                className="cw-icon-btn"
-                title={`主题：${THEME_LABELS[mode]}`}
-                onClick={cycleMode}
-              >
-                <ThemeIcon size={14} />
-              </button>
+              <ThemePicker theme={theme} compact />
             </div>
           </header>
 
@@ -566,9 +690,9 @@ export function SettingsView({ ctx }: SettingsViewProps) {
                 {searchResults.length === 0 ? (
                   <div className="cw-empty">没有找到与「{query.trim()}」相关的设置项。</div>
                 ) : (
-                  searchResults.map(({ section, keys }) => (
-                    <section key={section.id} className="cw-stack-sm">
-                      <h3 className="cw-section-title">{section.name}</h3>
+                  searchResults.map(({ section, groupTitle, keys }) => (
+                    <section key={`${section.id}-${groupTitle}`} className="cw-stack-sm">
+                      <h3 className="cw-section-title">{section.name} · {groupTitle}</h3>
                       <div className="cw-settings-list">
                         {keys.map((k) => {
                           const f = fields.get(k);
@@ -581,32 +705,31 @@ export function SettingsView({ ctx }: SettingsViewProps) {
               </div>
             ) : (
               <div className="cw-stack">
-                <section className="cw-stack-sm">
-                  <h3 className="cw-section-title">{activeSection.name}</h3>
-                  <div className="cw-settings-list">
-                    {activeSection.keys.map((k) => {
+                {activeSection.banner && (
+                  <div className="cw-banner" style={{ fontSize: 12.5, lineHeight: 1.6 }}>
+                    {activeSection.banner}
+                  </div>
+                )}
+                {sectionGroups(activeSection).map((grp) => {
+                  const rows = grp.keys
+                    .map((k) => {
                       const f = fields.get(k);
                       return f ? renderRow(f) : null;
-                    })}
-                  </div>
-                </section>
-
-                {(() => {
-                  const primarySet = new Set(activeSection.keys);
-                  const moreKeys = categoryKeys(activeSection).filter((k) => !primarySet.has(k));
-                  if (moreKeys.length === 0) return null;
+                    })
+                    .filter(Boolean);
+                  if (rows.length === 0) return null;
                   return (
-                    <section className="cw-stack-sm">
-                      <h3 className="cw-section-title">更多细项</h3>
+                    <section key={grp.id} className="cw-stack-sm">
+                      <div style={{ display: 'flex', alignItems: 'baseline', justifyContent: 'space-between', gap: 10, flexWrap: 'wrap' }}>
+                        <h3 className="cw-section-title" style={{ margin: 0 }}>{grp.title}</h3>
+                        {grp.hint && <span style={{ fontSize: 12, color: 'var(--cw-ink-3)' }}>{grp.hint}</span>}
+                      </div>
                       <div className="cw-settings-list">
-                        {moreKeys.map((k) => {
-                          const f = fields.get(k);
-                          return f ? renderRow(f) : null;
-                        })}
+                        {rows}
                       </div>
                     </section>
                   );
-                })()}
+                })}
               </div>
             )}
           </div>

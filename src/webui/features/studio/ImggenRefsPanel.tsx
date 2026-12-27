@@ -376,7 +376,7 @@ export function ImggenRefsTab({
                     aspectRatio: '4 / 3',
                     borderRadius: 'var(--cw-radius-sm)',
                     overflow: 'hidden',
-                    background: 'var(--cw-surface-2)',
+                    background: 'var(--cw-surface-muted)',
                     display: 'flex',
                     alignItems: 'center',
                     justifyContent: 'center',
@@ -406,7 +406,7 @@ export function ImggenRefsTab({
                   </span>
                   <span
                     className="cw-tag"
-                    style={{ position: 'absolute', bottom: 6, right: 6, fontSize: 10.5, display: 'inline-flex', alignItems: 'center', gap: 3, background: 'rgba(15, 23, 42, 0.62)', color: '#fff', border: 'none' }}
+                    style={{ position: 'absolute', bottom: 6, right: 6, fontSize: 10.5, display: 'inline-flex', alignItems: 'center', gap: 3, background: 'var(--cw-media-glass)', color: 'var(--cw-media-ink)', border: 'none' }}
                   >
                     <Eye size={11} /> 放大
                   </span>
@@ -474,7 +474,7 @@ export function ImggenRefsTab({
           style={{
             position: 'fixed',
             inset: 0,
-            background: 'rgba(15, 23, 42, 0.55)',
+            background: 'var(--cw-scrim)',
             display: 'flex',
             alignItems: 'center',
             justifyContent: 'center',
@@ -497,7 +497,7 @@ export function ImggenRefsTab({
                   height: 96,
                   borderRadius: 'var(--cw-radius-sm)',
                   border: '1px dashed var(--cw-border)',
-                  background: 'var(--cw-surface-2)',
+                  background: 'var(--cw-surface-muted)',
                   display: 'flex',
                   alignItems: 'center',
                   justifyContent: 'center',
@@ -677,7 +677,7 @@ export function ImggenRefsTab({
           style={{
             position: 'fixed',
             inset: 0,
-            background: 'rgba(15, 23, 42, 0.55)',
+            background: 'var(--cw-scrim)',
             display: 'flex',
             alignItems: 'center',
             justifyContent: 'center',
@@ -882,7 +882,7 @@ export function CustomRefPickerModal({
       style={{
         position: 'fixed',
         inset: 0,
-        background: 'rgba(15, 23, 42, 0.55)',
+        background: 'var(--cw-scrim)',
         display: 'flex',
         alignItems: 'center',
         justifyContent: 'center',
@@ -934,16 +934,16 @@ export function CustomRefPickerModal({
                 style={{
                   borderRadius: 'var(--cw-radius-sm)',
                   border: `2px solid ${checked ? 'var(--cw-accent)' : exists ? 'var(--cw-border)' : 'var(--cw-border)'}`,
-                  opacity: exists ? 0.55 : 1,
+                  opacity: exists ? 0.85 : 1,
                   padding: 6,
                   cursor: exists ? 'not-allowed' : 'pointer',
-                  background: checked ? 'rgba(99, 102, 241, 0.08)' : 'var(--cw-surface)',
+                  background: checked ? 'var(--cw-accent-soft)' : 'var(--cw-surface)',
                   display: 'flex',
                   flexDirection: 'column',
                   gap: 4,
                 }}
               >
-                <div style={{ position: 'relative', aspectRatio: '4 / 3', borderRadius: 6, overflow: 'hidden', background: 'var(--cw-surface-2)' }}>
+                <div style={{ position: 'relative', aspectRatio: '4 / 3', borderRadius: 6, overflow: 'hidden', background: 'var(--cw-surface-muted)' }}>
                   {thumb ? (
                     <img src={thumb} alt={it.title} style={{ width: '100%', height: '100%', objectFit: 'contain' }} />
                   ) : (
@@ -963,8 +963,8 @@ export function CustomRefPickerModal({
                         width: 18,
                         height: 18,
                         borderRadius: '50%',
-                        background: 'var(--cw-accent)',
-                        color: '#fff',
+                        background: 'var(--cw-accent-strong)',
+                        color: 'var(--cw-accent-ink)',
                         display: 'inline-flex',
                         alignItems: 'center',
                         justifyContent: 'center',
@@ -1052,7 +1052,7 @@ export function SaveGalleryAsRefModal({
       style={{
         position: 'fixed',
         inset: 0,
-        background: 'rgba(15, 23, 42, 0.55)',
+        background: 'var(--cw-scrim)',
         display: 'flex',
         alignItems: 'center',
         justifyContent: 'center',

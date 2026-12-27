@@ -1865,10 +1865,10 @@ export function WardrobeView({ ctx, dashboard, petDisplayName, refreshDashboard 
                                   alignItems: 'center',
                                   justifyContent: 'center',
                                   backgroundImage:
-                                    'linear-gradient(45deg, #eceef2 25%, transparent 25%), linear-gradient(-45deg, #eceef2 25%, transparent 25%), linear-gradient(45deg, transparent 75%, #eceef2 75%), linear-gradient(-45deg, transparent 75%, #eceef2 75%)',
+                                    'linear-gradient(45deg, var(--cw-border) 25%, transparent 25%), linear-gradient(-45deg, var(--cw-border) 25%, transparent 25%), linear-gradient(45deg, transparent 75%, var(--cw-border) 75%), linear-gradient(-45deg, transparent 75%, var(--cw-border) 75%)',
                                   backgroundSize: '12px 12px',
                                   backgroundPosition: '0 0, 0 6px, 6px -6px, -6px 0px',
-                                  backgroundColor: '#fff',
+                                  backgroundColor: 'var(--cw-surface)',
                                   overflow: 'hidden',
                                   cursor: thumb ? 'pointer' : 'default',
                                 }}

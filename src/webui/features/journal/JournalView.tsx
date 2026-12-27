@@ -21,9 +21,67 @@ import type {
 import { CollapsibleSection } from '../../components/CollapsibleSection';
 import { PaginationBar } from '../../components/PaginationBar';
 import type { ModuleRuntimeProps } from '../../shell/types';
+import { confirmAction, useEscapeClose } from '../../utils/hooks';
+import type { JournalComment } from '../../../life/letter-types';
+import { LettersTab } from './LettersTab';
+import './journal.css';
 
-export function JournalView({ ctx, dashboard, loadingDashboard, refreshDashboard, petDisplayName }: ModuleRuntimeProps) {
+type CommentView = JournalComment & { localTime: string };
+
+function Whispers({ ctx, ts, comments, petName, reload }: {
+  ctx: ModuleRuntimeProps['ctx']; ts: string; comments: CommentView[]; petName: string; reload: () => void;
+}) {
+  const [text, setText] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  async function save(id?: string) {
+    if (id && !await confirmAction(ctx, '删除这条悄悄话？', '只会移除这一条批注。')) return;
+    setBusy(true);
+    setError('');
+    try {
+      if (id) await ctx.invoke('journal_comment_delete', [{ journalTs: ts, id }]);
+      else {
+        await ctx.invoke('journal_comment_add', [{ journalTs: ts, text }]);
+        setText('');
+      }
+      reload();
+    } catch (err) {
+      setError(toErrorMessage(err));
+    } finally {
+      setBusy(false);
+    }
+  }
+  return <details className="cw-whispers">
+    <summary>💬 悄悄话批注（{comments.length}）</summary>
+    <div className="cw-stack-sm">
+      {comments.map(c => <div key={c.id} className={`cw-whisper is-${c.by}`}>
+        <div className="cw-chips">
+          <small>{c.by === 'owner' ? '我' : petName} · {c.localTime}</small>
+          {c.by === 'owner' && <button className="cw-btn is-sm is-ghost is-danger" disabled={busy}
+            onClick={() => void save(c.id)}>删除</button>}
+        </div>
+        <div>{c.text}</div>
+      </div>)}
+      <form className="cw-stack-sm" onSubmit={e => { e.preventDefault(); void save(); }}>
+        <textarea className="cw-input" rows={2} aria-label="悄悄话" placeholder={`写一句悄悄话给${petName}…`}
+          value={text} disabled={busy} onChange={e => setText(e.target.value)} />
+        <div className="cw-chips">
+          <small>{[...text].length} / 600</small>
+          <button className="cw-btn is-sm" disabled={busy || !text.trim() || [...text].length > 600}>留下批注</button>
+        </div>
+        {error && <div className="cw-banner is-error">{error}</div>}
+      </form>
+    </div>
+  </details>;
+}
+
+export function JournalView({ ctx, dashboard, loadingDashboard, refreshDashboard, petDisplayName, initialSubTab }: ModuleRuntimeProps) {
   const petName = petDisplayName || '她';
+  const [mailTab, setMailTab] = useState(initialSubTab === 'letters');
+  const enabled = dashboard?.builtins?.letters === true;
+  const showMail = enabled && mailTab;
+  const [notes, setNotes] = useState<Map<string, CommentView[]>>(new Map());
+  const [revision, setRevision] = useState(0);
   const [kindFilter, setKindFilter] = useState<string>('全部');
   const [query, setQuery] = useState<string>('');
   const [page, setPage] = useState<number>(1);
@@ -56,6 +114,23 @@ export function JournalView({ ctx, dashboard, loadingDashboard, refreshDashboard
   const [expandedPhotoDays, setExpandedPhotoDays] = useState<Record<string, boolean>>({});
   const loadingThumbIdsRef = useRef<Set<string>>(new Set());
   const [lightbox, setLightbox] = useState<{ url: string; record: StudioGalleryRecord } | null>(null);
+
+  useEscapeClose(!!lightbox, () => setLightbox(null));
+
+  useEffect(() => {
+    if (showMail || !dashboard?.journal.length) return;
+    let live = true;
+    void ctx.invoke<{ comments: CommentView[] }>('journal_comments_list').then(({ comments }) => {
+      if (!live) return;
+      const map = new Map<string, CommentView[]>();
+      for (const c of comments) {
+        if (!map.has(c.journalTs)) map.set(c.journalTs, []);
+        map.get(c.journalTs)!.push(c);
+      }
+      setNotes(map);
+    }).catch(err => { if (live) setError(toErrorMessage(err)); });
+    return () => { live = false; };
+  }, [ctx, dashboard, revision, showMail]);
 
   useEffect(() => {
     let alive = true;
@@ -248,114 +323,139 @@ export function JournalView({ ctx, dashboard, loadingDashboard, refreshDashboard
     return <div className="cw-empty">正在翻开生活手记…</div>;
   }
 
+  const tabs = enabled ? <div className="cw-chips">
+    <button className={`cw-chip${showMail ? '' : ' is-active'}`} aria-pressed={!showMail} onClick={() => setMailTab(false)}>生活手记</button>
+    <button className={`cw-chip${showMail ? ' is-active' : ''}`} aria-pressed={showMail} onClick={() => setMailTab(true)}>
+      慢邮局 &amp; 时光胶囊
+      {!!dashboard?.lettersUnreadCount && <span className="cw-pill tone-rose">{dashboard.lettersUnreadCount}</span>}
+    </button>
+  </div> : <small className="cw-time">可在「配置 · 内置能力」开启慢邮局与时光胶囊。</small>;
+
+  if (showMail) return <div className="cw-stack">
+    {tabs}
+    <LettersTab ctx={ctx} petName={petName} dashboard={dashboard} refreshDashboard={refreshDashboard} />
+  </div>;
+
   return (
     <div className="cw-stack">
+      {tabs}
       {error && <div className="cw-banner is-error">{error}</div>}
       {notice && <div className="cw-banner">{notice}</div>}
 
-      {/* 手记小助手：手动邀请 + 定时提醒 + 字数调节 */}
-      <div className="cw-grid-2">
-        <section className="cw-card cw-stack-sm">
-          <div className="cw-card-head" style={{ marginBottom: 2 }}>
-            <h3 className="cw-card-title">
-              <Send size={14} /> 邀请{petName}写手记
-            </h3>
-            <span className="cw-pill tone-accent">单篇上限 {maxChars} 字</span>
-          </div>
-          <form onSubmit={(e) => void handleInviteJournal(e)} className="cw-stack-sm">
-            <textarea
-              className="cw-textarea"
-              rows={2}
-              maxLength={200}
-              placeholder={`可选：给${petName}一点主题或方向提示（如「写写今天折腾日历的心情」），留空则由她自由发挥…`}
-              value={invitePrompt}
-              onChange={(e) => setInvitePrompt(e.target.value)}
-            />
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-              <span style={{ fontSize: 12, color: 'var(--cw-ink-3)' }}>
-                会自动带上今日实录、记忆、天气与节日素材
-              </span>
-              <button type="submit" className="cw-btn is-sm is-primary" disabled={inviting}>
-                <Send size={13} /> {inviting ? '发送中…' : '邀请写一篇'}
-              </button>
+      {/* 手记小助手：折叠收纳手动邀请 + 定时提醒 + 字数调节，首屏直接看手记正文 */}
+      <CollapsibleSection
+        title={`邀请${petName}写手记 · 定时提醒与字数设置`}
+        icon={<Send size={14} />}
+        defaultOpen={false}
+        actions={
+          <span className={`cw-pill ${reminderEnabled ? 'tone-ok' : ''}`}>
+            {reminderEnabled ? `每日 ${reminderTime}` : '定时已关'} · 上限 {maxChars} 字
+          </span>
+        }
+      >
+        <div className="cw-grid-2">
+          <section className="cw-card cw-stack-sm" style={{ background: 'var(--cw-surface-muted)' }}>
+            <div className="cw-card-head" style={{ marginBottom: 2 }}>
+              <h3 className="cw-card-title">
+                <Send size={14} /> 邀请{petName}写手记
+              </h3>
+              <span className="cw-pill tone-accent">单篇上限 {maxChars} 字</span>
             </div>
-          </form>
-        </section>
-
-        <section className="cw-card cw-stack-sm">
-          <div className="cw-card-head" style={{ marginBottom: 2 }}>
-            <h3 className="cw-card-title">
-              <Bell size={14} /> 定时提醒与字数设置
-            </h3>
-            <span className={`cw-pill ${reminderEnabled ? 'tone-ok' : ''}`}>
-              {reminderEnabled ? `每天 ${reminderTime}` : '定时已关'}
-            </span>
-          </div>
-          <form onSubmit={(e) => void handleSaveConfig(e)} className="cw-stack-sm">
-            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10, flexWrap: 'wrap' }}>
-              <label style={{ display: 'inline-flex', alignItems: 'center', gap: 7, fontSize: 13, cursor: 'pointer' }}>
-                <input
-                  type="checkbox"
-                  checked={reminderEnabled}
-                  onChange={(e) => setReminderEnabled(e.target.checked)}
-                />
-                <span>每日定时轻唤写手记（当天已写则自动跳过）</span>
-              </label>
-              <input
-                type="time"
-                className="cw-input"
-                style={{ width: 112 }}
-                value={reminderTime}
-                onChange={(e) => setReminderTime(e.target.value)}
+            <form onSubmit={(e) => void handleInviteJournal(e)} className="cw-stack-sm">
+              <textarea
+                className="cw-textarea"
+                rows={2}
+                maxLength={200}
+                placeholder={`可选：给${petName}一点主题或方向提示（如「写写今天折腾日历的心情」），留空则由她自由发挥…`}
+                value={invitePrompt}
+                onChange={(e) => setInvitePrompt(e.target.value)}
               />
-            </div>
-
-            <input
-              type="text"
-              className="cw-input"
-              maxLength={200}
-              placeholder="可选：定时提醒时的默认提示词（留空则让她自由发挥）…"
-              value={reminderPrompt}
-              onChange={(e) => setReminderPrompt(e.target.value)}
-            />
-
-            <div className="cw-grid-2" style={{ gap: 8 }}>
-              <label className="cw-field">
-                <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
-                  <Sliders size={11} /> 单篇字数上限（80–2000）
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                <span style={{ fontSize: 12, color: 'var(--cw-ink-3)' }}>
+                  会自动带上今日实录、记忆、天气与节日素材
                 </span>
-                <input
-                  type="number"
-                  className="cw-input"
-                  min={80}
-                  max={2000}
-                  step={20}
-                  value={maxChars}
-                  onChange={(e) => setMaxChars(Number(e.target.value) || 600)}
-                />
-              </label>
-              <label className="cw-field">
-                <span>上下文预览字数（40–800）</span>
-                <input
-                  type="number"
-                  className="cw-input"
-                  min={40}
-                  max={800}
-                  step={20}
-                  value={contextChars}
-                  onChange={(e) => setContextChars(Number(e.target.value) || 160)}
-                />
-              </label>
-            </div>
+                <button type="submit" className="cw-btn is-sm is-primary" disabled={inviting}>
+                  <Send size={13} /> {inviting ? '发送中…' : '邀请写一篇'}
+                </button>
+              </div>
+            </form>
+          </section>
 
-            <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
-              <button type="submit" className="cw-btn is-sm is-primary" disabled={savingConfig}>
-                <Save size={13} /> {savingConfig ? '保存中…' : '保存设置'}
-              </button>
+          <section className="cw-card cw-stack-sm" style={{ background: 'var(--cw-surface-muted)' }}>
+            <div className="cw-card-head" style={{ marginBottom: 2 }}>
+              <h3 className="cw-card-title">
+                <Bell size={14} /> 定时提醒与字数设置
+              </h3>
+              <span className={`cw-pill ${reminderEnabled ? 'tone-ok' : ''}`}>
+                {reminderEnabled ? `每天 ${reminderTime}` : '定时已关'}
+              </span>
             </div>
-          </form>
-        </section>
-      </div>
+            <form onSubmit={(e) => void handleSaveConfig(e)} className="cw-stack-sm">
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10, flexWrap: 'wrap' }}>
+                <label style={{ display: 'inline-flex', alignItems: 'center', gap: 7, fontSize: 13, cursor: 'pointer' }}>
+                  <input
+                    type="checkbox"
+                    checked={reminderEnabled}
+                    onChange={(e) => setReminderEnabled(e.target.checked)}
+                  />
+                  <span>每日定时轻唤写手记（当天已写则自动跳过）</span>
+                </label>
+                <input
+                  type="time"
+                  className="cw-input"
+                  style={{ width: 112 }}
+                  value={reminderTime}
+                  onChange={(e) => setReminderTime(e.target.value)}
+                />
+              </div>
+
+              <input
+                type="text"
+                className="cw-input"
+                maxLength={200}
+                placeholder="可选：定时提醒时的默认提示词（留空则让她自由发挥）…"
+                value={reminderPrompt}
+                onChange={(e) => setReminderPrompt(e.target.value)}
+              />
+
+              <div className="cw-grid-2" style={{ gap: 8 }}>
+                <label className="cw-field">
+                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+                    <Sliders size={11} /> 单篇字数上限（80–2000）
+                  </span>
+                  <input
+                    type="number"
+                    className="cw-input"
+                    min={80}
+                    max={2000}
+                    step={20}
+                    value={maxChars}
+                    onChange={(e) => setMaxChars(Number(e.target.value) || 600)}
+                  />
+                </label>
+                <label className="cw-field">
+                  <span>上下文预览字数（40–800）</span>
+                  <input
+                    type="number"
+                    className="cw-input"
+                    min={40}
+                    max={800}
+                    step={20}
+                    value={contextChars}
+                    onChange={(e) => setContextChars(Number(e.target.value) || 160)}
+                  />
+                </label>
+              </div>
+
+              <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
+                <button type="submit" className="cw-btn is-sm is-primary" disabled={savingConfig}>
+                  <Save size={13} /> {savingConfig ? '保存中…' : '保存设置'}
+                </button>
+              </div>
+            </form>
+          </section>
+        </div>
+      </CollapsibleSection>
 
       {/* 统计栏 */}
       <div className="cw-stat-strip" style={{ justifyContent: 'space-between', alignItems: 'center' }}>
@@ -535,6 +635,8 @@ export function JournalView({ ctx, dashboard, loadingDashboard, refreshDashboard
                         <span className="cw-time" style={{ marginLeft: 'auto' }}>{entry.text.length} 字</span>
                       </div>
                       <p className="cw-prose">{entry.text}</p>
+                      <Whispers ctx={ctx} ts={entry.ts} petName={petName} comments={notes.get(entry.ts) ?? []}
+                        reload={() => setRevision(v => v + 1)} />
                     </article>
                   ))}
                 </div>

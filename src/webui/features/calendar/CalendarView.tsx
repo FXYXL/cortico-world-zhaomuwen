@@ -29,6 +29,7 @@ import {
   Send,
   Sparkles,
   Sun,
+  Timer,
   UtensilsCrossed,
   Wand2,
 } from 'lucide-react';
@@ -50,13 +51,15 @@ import type { ModuleRuntimeProps } from '../../shell/types';
 import { MealReaderDialog } from '../dining/MealsTab';
 import { GiftTags, localMinute, TripMeta } from '../outing/Shared';
 import { TripReaderDialog } from '../outing/Trips';
+import { bindBookImages } from '../../utils/bookImages';
 import { useEscapeClose } from '../../utils/hooks';
 import { fetchFullGalleryImage, getFullImageCache, getThumbCache, setThumbCache } from '../../utils/viewCache';
 import { MilestoneWall } from './MilestoneWall';
 import { collectMilestoneNotes, MilestoneDetailModal } from './MilestoneDetailModal';
+import { YearBookPanel } from '../bond/YearBookPanel';
 
-type CalendarSubTab = 'month' | 'wall';
-type DetailSectionKey = 'weather' | 'outings' | 'dining' | 'gallery' | 'milestones' | 'todos' | 'actual' | 'plan' | 'journal' | 'memories';
+type CalendarSubTab = 'month' | 'wall' | 'yearbook';
+type DetailSectionKey = 'weather' | 'focus' | 'outings' | 'dining' | 'gallery' | 'milestones' | 'todos' | 'actual' | 'plan' | 'journal' | 'memories';
 
 const WEEKDAYS_MON = ['一', '二', '三', '四', '五', '六', '日'];
 const SHOW_GRID_MEMO = 'cw.cal.showGrid';
@@ -134,13 +137,16 @@ export function CalendarView({
   dashboard,
   navigate,
   initialSubTab,
+  navigationId,
   initialDate,
   refreshDashboard,
   petDisplayName,
 }: ModuleRuntimeProps) {
   const petName = petDisplayName || '她';
   const initialToday = dashboard?.now.date || new Date().toISOString().slice(0, 10);
-  const [subTab, setSubTab] = useState<CalendarSubTab>(() => (initialSubTab === 'wall' ? 'wall' : 'month'));
+  const [subTab, setSubTab] = useState<CalendarSubTab>(() => (
+    initialSubTab === 'wall' ? 'wall' : initialSubTab === 'yearbook' ? 'yearbook' : 'month'
+  ));
   const [month, setMonth] = useState<string>(() => (initialDate || initialToday).slice(0, 7));
   const [selectedDate, setSelectedDate] = useState<string>(() => initialDate || initialToday);
   const [monthData, setMonthData] = useState<CalendarMonthPayload | null>(null);
@@ -201,43 +207,6 @@ export function CalendarView({
   const [exportProgress, setExportProgress] = useState<string>('');
   const [exporting, setExporting] = useState<boolean>(false);
 
-  /** 浏览器端硬件加速轻压图片（长边封顶 1600px 高清 JPEG，单张 ~180KB，保证百张回忆册秒开不卡）。 */
-  const compressDataUrlForBook = (dataUrl: string, maxEdge = 1600, quality = 0.86): Promise<string> =>
-    new Promise((resolve) => {
-      const img = new Image();
-      img.onload = () => {
-        try {
-          const w = img.naturalWidth || img.width;
-          const h = img.naturalHeight || img.height;
-          if (!w || !h) {
-            resolve(dataUrl);
-            return;
-          }
-          const scale = Math.max(w, h) > maxEdge ? maxEdge / Math.max(w, h) : 1;
-          const tw = Math.max(1, Math.round(w * scale));
-          const th = Math.max(1, Math.round(h * scale));
-          const canvas = document.createElement('canvas');
-          canvas.width = tw;
-          canvas.height = th;
-          const ctx2d = canvas.getContext('2d');
-          if (!ctx2d) {
-            resolve(dataUrl);
-            return;
-          }
-          ctx2d.fillStyle = '#FFFFFF';
-          ctx2d.fillRect(0, 0, tw, th);
-          ctx2d.drawImage(img, 0, 0, tw, th);
-          const jpeg = canvas.toDataURL('image/jpeg', quality);
-          // 只有确实更小时才用压缩版
-          resolve(jpeg.length > 0 && jpeg.length < dataUrl.length ? jpeg : dataUrl);
-        } catch {
-          resolve(dataUrl);
-        }
-      };
-      img.onerror = () => resolve(dataUrl);
-      img.src = dataUrl;
-    });
-
   const handleExportMonthBook = async () => {
     setExporting(true);
     setExportProgress('正在整理当月手记与纪念墙…');
@@ -254,34 +223,7 @@ export function CalendarView({
           deferImages,
         },
       ]);
-      let finalContent = res.content;
-      const pending = deferImages ? (res.pendingImageIds ?? []) : [];
-      if (pending.length > 0) {
-        const resolvedMap = new Map<string, string>();
-        let doneCount = 0;
-        const concurrency = 6;
-        let cursor = 0;
-        const worker = async () => {
-          while (cursor < pending.length) {
-            const id = pending[cursor++];
-            try {
-              const imgRes = await ctx.invoke<{ ok: boolean; dataUrl?: string }>('studio_gallery_image', [id]);
-              if (imgRes?.ok && imgRes.dataUrl) {
-                const finalUrl = exportImageQuality === 'hd'
-                  ? await compressDataUrlForBook(imgRes.dataUrl, 1600, 0.86)
-                  : imgRes.dataUrl;
-                resolvedMap.set(id, finalUrl);
-              }
-            } catch {
-              // 单张读取失败时忽略，不阻断整本导出
-            }
-            doneCount += 1;
-            setExportProgress(`正在装订照片 ${doneCount} / ${pending.length}…`);
-          }
-        };
-        await Promise.all(Array.from({ length: Math.min(concurrency, pending.length) }, () => worker()));
-        finalContent = finalContent.replace(/__CW_BOOK_IMG_([^"'\s]+)__/g, (_m, id: string) => resolvedMap.get(id) || '');
-      }
+      const finalContent = await bindBookImages(ctx, res, exportImageQuality, setExportProgress);
 
       const blob = new Blob([finalContent], { type: res.mime });
       const url = URL.createObjectURL(blob);
@@ -305,17 +247,17 @@ export function CalendarView({
   };
 
   useEffect(() => {
-    if (initialSubTab === 'wall' || initialSubTab === 'month') {
+    if (initialSubTab === 'wall' || initialSubTab === 'month' || initialSubTab === 'yearbook') {
       setSubTab(initialSubTab);
     }
-  }, [initialSubTab]);
+  }, [initialSubTab, navigationId]);
 
   useEffect(() => {
     if (initialDate && /^\d{4}-\d{2}-\d{2}$/.test(initialDate)) {
       setSelectedDate(initialDate);
       setMonth(initialDate.slice(0, 7));
     }
-  }, [initialDate]);
+  }, [initialDate, navigationId]);
 
   const toggleShowGrid = () => {
     setShowGrid((prev) => {
@@ -433,6 +375,8 @@ export function CalendarView({
     switch (key) {
       case 'weather':
         return Boolean(dayDetail.weather);
+      case 'focus':
+        return Boolean(dayDetail.focus);
       case 'gallery':
         return (dayDetail.gallery?.length ?? 0) > 0;
       case 'milestones':
@@ -460,6 +404,7 @@ export function CalendarView({
   const setAllSections = (open: boolean) => {
     setSectionOpenMap({
       weather: open,
+      focus: open,
       outings: open,
       dining: open,
       gallery: open,
@@ -614,6 +559,15 @@ export function CalendarView({
               </span>
             )}
           </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={subTab === 'yearbook'}
+            className={`cw-subtab${subTab === 'yearbook' ? ' is-active' : ''}`}
+            onClick={() => setSubTab('yearbook')}
+          >
+            <BookOpen size={14} /> 时光年鉴
+          </button>
         </div>
 
         {subTab === 'month' && (
@@ -649,8 +603,10 @@ export function CalendarView({
       {error && <div className="cw-banner is-error">{error}</div>}
       {notice && <div className="cw-banner">{notice}</div>}
 
-      {/* 子页签 2：纪念墙 */}
-      {subTab === 'wall' ? (
+      {/* 子页签 2：纪念墙 / 子页签 3：时光年鉴 */}
+      {subTab === 'yearbook' ? (
+        <YearBookPanel ctx={ctx} petName={petName} />
+      ) : subTab === 'wall' ? (
         <MilestoneWall
           ctx={ctx}
           petName={petName}
@@ -739,6 +695,15 @@ export function CalendarView({
                   <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
                     <span className="cw-cal-dot" style={{ background: 'var(--cw-accent)' }} /> 相册
                   </span>
+                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+                    <Compass size={12} style={{ color: 'var(--cw-sage)' }} /> 漫游
+                  </span>
+                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+                    <UtensilsCrossed size={12} style={{ color: 'var(--cw-amber)' }} /> 食记
+                  </span>
+                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+                    <Timer size={12} style={{ color: 'var(--cw-accent)' }} /> 专注
+                  </span>
                 </div>
               </div>
 
@@ -765,7 +730,7 @@ export function CalendarView({
                       cell.milestoneLabel || cell.specialLabel
                         ? 'var(--cw-rose)'
                         : cell.holidayName
-                          ? 'var(--cw-accent)'
+                          ? 'var(--cw-accent-strong)'
                           : cell.solarTerm
                             ? 'var(--cw-sage)'
                             : 'var(--cw-ink-3)';
@@ -830,6 +795,8 @@ export function CalendarView({
                             </span>
                           )}
                           <DiningMark cell={cell} />
+                          {cell.focusMinutes !== undefined && <span title={`专注 ${cell.focusMinutes} 分钟`}
+                            aria-label={`专注 ${cell.focusMinutes} 分钟`} style={{ color: 'var(--cw-accent)' }}>⏱</span>}
                           {cell.actualCount > 0 && (
                             <span
                               className="cw-cal-dot"
@@ -995,6 +962,46 @@ export function CalendarView({
                       </div>
                     )}
                   </CollapsibleSection>
+
+                  {dayDetail.focus && (
+                    <CollapsibleSection
+                      compact
+                      title="一起专注"
+                      icon={<Timer size={13} />}
+                      actions={
+                        <span className="cw-pill tone-accent">
+                          {dayDetail.focus.totalMinutes} 分钟 · 完成 {dayDetail.focus.sessions.filter(s => s.completed).length} 轮
+                        </span>
+                      }
+                      open={isSectionOpen('focus')}
+                      onToggle={(next) => setSectionOpenMap((prev) => ({ ...prev, focus: next }))}
+                    >
+                      <div className="cw-stack-sm" style={{ gap: 6 }}>
+                        {dayDetail.focus.sessions.map((s) => (
+                          <div
+                            key={s.id}
+                            style={{
+                              display: 'flex',
+                              alignItems: 'center',
+                              justifyContent: 'space-between',
+                              gap: 8,
+                              padding: '8px 10px',
+                              borderRadius: 'var(--cw-radius-sm)',
+                              background: 'var(--cw-surface-muted)',
+                              border: '1px solid var(--cw-border)',
+                              fontSize: 13,
+                            }}
+                          >
+                            <span style={{ fontWeight: 500, minWidth: 0, overflowWrap: 'anywhere' }}>{s.taskTitle}</span>
+                            <div style={{ display: 'inline-flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
+                              <span className="cw-pill">{s.actualMinutes} 分钟</span>
+                              {!s.completed && <span className="cw-pill tone-warn">未完成</span>}
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    </CollapsibleSection>
+                  )}
 
                   {!!dayDetail.outings?.length && (
                     <CollapsibleSection compact title="当日漫游" icon={<Compass size={13} />}

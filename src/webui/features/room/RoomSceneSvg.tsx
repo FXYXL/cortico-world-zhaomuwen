@@ -2,7 +2,16 @@
  * 2.5D 手账温馨小房间矢量场景组件（纯 SVG 分层，零外部大图依赖、零后台 GPU 空转）。
  * 同时支持完整「小房间」页签与「此刻」迷你橱窗复用，实时响应主题、昼夜天色、雨雪天气、暖灯与墙上挂画。
  */
-import type { RoomLayoutPreset, RoomTheme, RoomTimePhase, RoomWeatherKind } from '../../api/types';
+import { useState, type ReactNode } from 'react';
+import { anchorPercent, cameraFrame, dioramaHomeView, homeView, isDiorama, radians, roomComposition } from '../../../room/diorama.ts';
+import { RoomDioramaSvg } from './dioramaSvg/RoomDioramaSvg';
+import type { AimMode, RoomHit } from './diorama/placement';
+import type { RoomBurst } from './diorama/effects';
+import type { CaptureRef } from './diorama/photo';
+import type { RoomLiveSync, RoomObject } from '../../../room/types.ts';
+import { Room3dDiorama, type RoomViewAngle } from './Room3dDiorama';
+import { RoomIsoSceneSvg, RoomPrecipitation } from './RoomIsoSceneSvg';
+import type { RoomIsoConfig, RoomLayoutPreset, RoomTheme, RoomTimePhase, RoomWeatherKind } from '../../api/types';
 
 interface ThemePalette {
   wallMain: string;
@@ -99,22 +108,122 @@ function skyColors(phase: RoomTimePhase): [string, string] {
 }
 
 export interface RoomSceneSvgProps {
+  roomDate?: string;
+  live?: RoomLiveSync;
+  burst?: RoomBurst;
+  captureRef?: CaptureRef;
+  onCapture?: (capture: CaptureRef) => void;
+  capturing?: boolean;
+  objects3d?: RoomObject[];
+  objectImages?: Record<string, string>;
+  builtinTexture?: (ref: string) => string | undefined;
+  aiming?: AimMode;
+  interactions?: { hasFrame: boolean; wardrobe: boolean; dining: boolean; current?: string; spots: string[] };
+  onPick3d?: (hit: RoomHit) => void;
+  onCancelAim?: () => void;
+  onFallback3d?: () => void;
+  onContext3d?: (lost: boolean) => void;
+  onSwitch3d?: (enabled: boolean) => void;
+  switching3d?: boolean;
   theme: RoomTheme;
   layoutPreset?: RoomLayoutPreset;
+  isoConfig?: RoomIsoConfig;
   phase: RoomTimePhase;
   weatherKind: RoomWeatherKind;
   lampOn: boolean;
+  ceilingLightOn?: boolean;
+  spotRay?: { current: ((x: number, y: number) => RoomHit | undefined) | null };
   frameDataUrl?: string;
   customBgDataUrl?: string;
   compact?: boolean;
+  enable3d?: boolean;
+  disableOrbit?: boolean;
+  paused?: boolean;
+  children?: (project: RoomProjector, live3d?: boolean) => ReactNode;
 }
 
-export function RoomSceneSvg({
+type Point = { pos3d?: [number, number, number]; x: number; y: number; scale: number };
+export type RoomProjector = (point: Point, key?: string) => Point;
+const identity: RoomProjector = point => point;
+
+// 已手调的点位保留用户坐标。旋转时按该点与默认位置的偏移跟随对应物体。
+export function projector(props: RoomSceneSvgProps, view: RoomViewAngle, svg: boolean): RoomProjector {
+  const lounge = props.layoutPreset === 'diorama_lounge';
+  const terrace = props.layoutPreset === 'diorama_terrace';
+  const tatami = props.layoutPreset === 'diorama_tatami';
+  const living = tatami || terrace || lounge || props.layoutPreset === 'diorama_living';
+  const { size, plan: { anchors } } = roomComposition(props.layoutPreset, props.isoConfig);
+  const angle = svg ? dioramaHomeView(props.isoConfig) : view;
+  const frame = cameraFrame(angle, size, svg ? 4 / 3 : view.aspect);
+  const zoom = angle.zoom;
+  const home = cameraFrame(homeView, size, 4 / 3);
+  const pitch = homeView.pitch * radians;
+  const yaw = homeView.yaw * radians;
+  return (point, key) => {
+    if (point.pos3d) {
+      const [x, y] = frame.project(point.pos3d);
+      return { x, y, scale: point.scale * zoom };
+    }
+    if (key && Object.hasOwn(anchors, key)) {
+      const [ox, oy] = anchorPercent(living, key, lounge, terrace, tatami);
+      const [px, py] = frame.project(anchors[key]);
+      return { x: px + (point.x - ox) * zoom, y: py + (point.y - oy) * zoom, scale: point.scale * zoom };
+    }
+    // 自定义贴纸没有空间坐标，按默认镜头下的地面交点反投影。
+    const side = (point.x - 50) * home.width / 100;
+    const depth = ((point.y - 50) * home.height / 100 - home.center * Math.cos(pitch)) / Math.sin(pitch);
+    const [x, y] = frame.project([depth * Math.sin(yaw) + side * Math.cos(yaw), 0,
+      depth * Math.cos(yaw) - side * Math.sin(yaw)]);
+    return { x, y, scale: point.scale * zoom };
+  };
+}
+
+function DioramaScene(props: RoomSceneSvgProps) {
+  const [failed, setFailed] = useState(false);
+  const [lost, setLost] = useState(false);
+  const [retry, setRetry] = useState(0);
+  const [view, setView] = useState<RoomViewAngle>(() => dioramaHomeView(props.isoConfig));
+  const svg = failed || lost || props.enable3d === false;
+  return <>
+    {!failed && props.enable3d !== false && (
+      <Room3dDiorama key={retry} {...props} interactiveDisabled={props.disableOrbit || lost} onFallback={() => { setFailed(true); props.onFallback3d?.(); }}
+        onContextChange={value => { setLost(value); props.onContext3d?.(value); }} onViewChange={setView} />
+    )}
+    {svg && <RoomDioramaSvg {...props} />}
+    {svg && !props.compact && !props.disableOrbit && <div className="cw-room-3d-tools is-light">
+      <span>{failed || lost ? '设备自动轻画模式' : '2.5D 同款轻画'}</span>
+      {props.onSwitch3d && <button type="button" disabled={props.switching3d}
+        onClick={() => {
+          if (failed || lost) {
+            setFailed(false);
+            setLost(false);
+            props.onContext3d?.(false);
+            setView(dioramaHomeView(props.isoConfig));
+            setRetry(n => n + 1);
+          } else props.onSwitch3d?.(true);
+        }}>{failed || lost ? '重试真 3D' : '切回真 3D'}</button>}
+    </div>}
+    {props.children?.(projector(props, view, svg), !svg)}
+  </>;
+}
+
+export function RoomSceneSvg(props: RoomSceneSvgProps) {
+  if (isDiorama(props.layoutPreset) && !props.customBgDataUrl)
+    return <DioramaScene key={props.layoutPreset + String(props.enable3d !== false)} {...props} />;
+  return <><FlatScene {...props} />
+    {props.ceilingLightOn && <div aria-hidden="true" className="cw-room-ceiling-glow" />}
+    {props.children?.(identity)}</>;
+}
+
+function FlatScene({
   theme,
   layoutPreset = 'bedroom',
+  isoConfig,
   phase,
   weatherKind,
   lampOn,
+  ceilingLightOn,
+  roomDate,
   frameDataUrl,
   customBgDataUrl,
   compact = false,
@@ -147,10 +256,16 @@ export function RoomSceneSvg({
             borderRadius: 0,
             boxShadow: 'none',
             display: 'block',
-            filter: isNight ? 'brightness(0.76) saturate(0.95)' : isDusk ? 'sepia(0.12) saturate(1.06)' : undefined,
+            filter: ceilingLightOn ? 'brightness(1.12) saturate(1.08)' : isNight ? 'brightness(0.76) saturate(0.95)' : isDusk ? 'sepia(0.12) saturate(1.06)' : undefined,
             transition: 'filter 0.6s ease',
           }}
         />
+        {isoConfig?.ambientMotion !== false && (weatherKind === 'rain' || weatherKind === 'snow') && (
+          <svg viewBox="0 0 960 540" aria-hidden="true" preserveAspectRatio="none"
+            style={{ position: 'absolute', inset: 0, width: '100%', height: '100%', pointerEvents: 'none', opacity: 0.52 }}>
+            <RoomPrecipitation weather={weatherKind} motion width={960} height={540} compact={compact} />
+          </svg>
+        )}
         {lampOn && (
           <div
             style={{
@@ -163,6 +278,10 @@ export function RoomSceneSvg({
         )}
       </div>
     );
+  }
+
+  if (layoutPreset === 'iso_bedroom' || layoutPreset === 'iso_living') {
+    return <RoomIsoSceneSvg {...{ theme, layoutPreset, isoConfig, phase, weatherKind, lampOn, ceilingLightOn, roomDate, frameDataUrl, compact }} />;
   }
 
   return (
@@ -410,10 +529,10 @@ export function RoomSceneSvg({
 
       {/* 10. 昼夜环境柔光罩与暖灯氛围 */}
       {isNight && (
-        <rect x="0" y="0" width="960" height="540" fill="#182040" opacity="0.24" />
+        <rect x="0" y="0" width="960" height="540" fill="#182040" opacity={ceilingLightOn ? .035 : .24} />
       )}
       {isDusk && (
-        <rect x="0" y="0" width="960" height="540" fill="#F0986C" opacity="0.10" />
+        <rect x="0" y="0" width="960" height="540" fill="#F0986C" opacity={ceilingLightOn ? .035 : .1} />
       )}
       {lampOn && (
         <rect x="0" y="0" width="960" height="540" fill={`url(#lamp-glow-${uid})`} />

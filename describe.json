@@ -1002,7 +1002,7 @@
     },
     {
       "name": "companion_draw",
-      "description": "生图工坊（云端/本地 ComfyUI）：draw（默认）画图；redraw 图生图重绘；refs_list/refs_get/refs_add/refs_remove 管理自定义参考图库（支持 log:... 聊天图）；queue/cancel/loras/keywords/list/resend/profiles/use_profile。",
+      "description": "生图工坊：draw 默认画图，redraw 重绘，refs_* 管理参考图（支持 log: 聊天图），list 相册，note_photo 按 galleryId 留第一人称感想。",
       "parameters": {
         "type": "object",
         "additionalProperties": false,
@@ -1012,6 +1012,7 @@
             "enum": [
               "draw",
               "redraw",
+              "note_photo",
               "refs_list",
               "refs_get",
               "refs_add",
@@ -1025,6 +1026,17 @@
               "profiles",
               "use_profile"
             ]
+          },
+          "galleryId": {
+            "type": "string"
+          },
+          "companionNote": {
+            "type": "string",
+            "maxLength": 600
+          },
+          "companionMood": {
+            "type": "string",
+            "maxLength": 24
           },
           "prompt": {
             "type": "string",
@@ -1223,7 +1235,7 @@
         "read",
         "write"
       ],
-      "summary": "使用内置生图工坊画图、存相册、管理参考图或发往 QQ。"
+      "summary": "使用生图工坊画图、管理参考图、写照片感想或发往 QQ。"
     },
     {
       "name": "companion_outing",
@@ -1616,6 +1628,86 @@
       "summary": "朝暮小灶选菜、采购、下厨、共餐与留饭。"
     },
     {
+      "name": "companion_letter",
+      "description": "慢邮局。list 看信封，read 按 id 读信。write 用第一人称给主人写温暖的长信，填 title 和 body，回信附 replyToId。seal_capsule 封存标题、正文和可选线索 unlockHint，unlockDate 须为未来 YYYY-MM-DD HH:mm（或 YYYY-MM-DD）。到期用 open_capsule 按 id 拆封。comment_journal 用 text 在 journalTs 对应手记下回应，默认最新一篇。",
+      "parameters": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "action": {
+            "type": "string",
+            "enum": [
+              "list",
+              "read",
+              "write",
+              "seal_capsule",
+              "open_capsule",
+              "comment_journal"
+            ]
+          },
+          "id": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          },
+          "body": {
+            "type": "string"
+          },
+          "paper": {
+            "type": "string",
+            "enum": [
+              "cream",
+              "sakura",
+              "starry",
+              "kraft"
+            ]
+          },
+          "seal": {
+            "type": "string",
+            "enum": [
+              "wax_red",
+              "star",
+              "heart",
+              "cat",
+              "whale"
+            ]
+          },
+          "photoGalleryIds": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 4
+          },
+          "replyToId": {
+            "type": "string"
+          },
+          "unlockDate": {
+            "type": "string"
+          },
+          "unlockHint": {
+            "type": "string"
+          },
+          "journalTs": {
+            "type": "string"
+          },
+          "text": {
+            "type": "string",
+            "maxLength": 600
+          }
+        },
+        "required": [
+          "action"
+        ]
+      },
+      "tags": [
+        "read",
+        "write"
+      ],
+      "summary": "收发长信、封存或拆开时光胶囊、回应手记批注。"
+    },
+    {
       "name": "companion_room",
       "description": "2D 小房间（多房间）：look 看房间/角落/姿态/挂画/纸条；move 换角落与姿态；note 留纸条；lamp 调暖灯；frame 换挂画。",
       "parameters": {
@@ -1739,6 +1831,54 @@
       "trigger": "flush"
     },
     {
+      "type": "companion.journal.comment",
+      "description": {
+        "zh": "主人在生活手记下留了悄悄话。",
+        "en": "The owner commented on a journal entry."
+      },
+      "trigger": "flush"
+    },
+    {
+      "type": "companion.focus.start",
+      "description": {
+        "zh": "主人开始专注，轻声加油后安静陪伴。",
+        "en": "The owner started a focus session."
+      },
+      "trigger": "flush"
+    },
+    {
+      "type": "companion.focus.done",
+      "description": {
+        "zh": "主人完成专注，夸夸主人并提醒休息。",
+        "en": "The owner finished a focus session."
+      },
+      "trigger": "flush"
+    },
+    {
+      "type": "companion.letter.received",
+      "description": {
+        "zh": "主人投递了长信或封存了时光胶囊。",
+        "en": "The owner sent a letter or sealed a capsule."
+      },
+      "trigger": "flush"
+    },
+    {
+      "type": "companion.letter.capsule_due",
+      "description": {
+        "zh": "时光胶囊到期，邀请双方一起拆封。",
+        "en": "A time capsule is ready to open together."
+      },
+      "trigger": "flush"
+    },
+    {
+      "type": "companion.letter.capsule_opened",
+      "description": {
+        "zh": "主人拆开了时光胶囊，邀请一起读信。",
+        "en": "The owner opened a time capsule to read together."
+      },
+      "trigger": "flush"
+    },
+    {
       "type": "companion.life.journal",
       "description": {
         "zh": "生活手记邀请或每日定时提醒：汇总当天实录、记忆、天气与可选主题提示，请角色自由写一篇生活手记。",
@@ -1751,6 +1891,22 @@
       "description": {
         "zh": "纪念卡片共写邀请：打包目标日期的记忆、实录、手记与主人寄语，请角色写下或补充纪念卡片寄语。",
         "en": "Invitation asking the character to create or append a note to a shared milestone card."
+      },
+      "trigger": "flush"
+    },
+    {
+      "type": "companion.life.yearbook",
+      "description": {
+        "zh": "时光年鉴共写邀请，附周期统计和主人寄语，请角色向你写下回信并更新年鉴纪念卡。",
+        "en": "Invitation to write a personal yearbook letter on the shared milestone card."
+      },
+      "trigger": "flush"
+    },
+    {
+      "type": "companion.room.interact",
+      "description": {
+        "zh": "主人在小房间里摸头、递茶、招呼伴侣落位、邀请换姿势或拍照，或说一句悄悄话。",
+        "en": "The owner petted the companion, offered tea, called them over, requested a pose or photo, or whispered a message."
       },
       "trigger": "flush"
     },
@@ -1841,6 +1997,14 @@
         "en": "An automatic or manual cue to explore, leave or return home."
       },
       "trigger": "debounce"
+    },
+    {
+      "type": "companion.studio.invite_note",
+      "description": {
+        "zh": "主人从时光相册发来一张轻量缩略图，邀请伴侣写下照片感想。",
+        "en": "The owner shared a thumbnail and invited a personal photo note."
+      },
+      "trigger": "flush"
     },
     {
       "type": "companion.studio.draw_done",

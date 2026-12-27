@@ -16,6 +16,9 @@ export interface PendingTrigger {
   salience: number;
   at: string;
   threadId?: string;
+  group?: string;
+  customRuleId?: string;
+  bypassRecentChat?: boolean;
 }
 
 /** 最近一次主动决策，面板用它画「为什么开口/没开口」的瀑布。 */

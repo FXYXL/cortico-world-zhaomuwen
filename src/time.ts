@@ -18,7 +18,11 @@ const EN_WEEKDAY: Record<string, string> = {
   Sun: '周日', Mon: '周一', Tue: '周二', Wed: '周三', Thu: '周四', Fri: '周五', Sat: '周六',
 };
 
-export function localParts(now: Date, timeZone: string): LocalParts {
+let lastFormatter: { zone: string; fmt: Intl.DateTimeFormat } | undefined;
+
+// 跨年统计会连续换算大量同一部署时区的时间戳。
+function formatter(timeZone: string) {
+  if (lastFormatter && lastFormatter.zone === timeZone) return lastFormatter.fmt;
   let fmt: Intl.DateTimeFormat;
   try {
     fmt = new Intl.DateTimeFormat('en-CA', {
@@ -37,6 +41,12 @@ export function localParts(now: Date, timeZone: string): LocalParts {
       hour: '2-digit', minute: '2-digit', hourCycle: 'h23', weekday: 'short',
     });
   }
+  lastFormatter = { zone: timeZone, fmt };
+  return fmt;
+}
+
+export function localParts(now: Date, timeZone: string): LocalParts {
+  const fmt = formatter(timeZone);
   const parts: Record<string, string> = {};
   for (const p of fmt.formatToParts(now)) parts[p.type] = p.value;
   const hour = Number(parts.hour ?? '0') % 24;

@@ -101,6 +101,7 @@ export function placeKeepsakeInRoom(dataDir: string, keepsakeId: string, opts: {
   const object: RoomObject = {
     id: old?.id ?? randomUUID(), label: opts.label?.trim() || old?.label || item.name,
     visible: true, x: opts.x ?? pos.x, y: opts.y ?? pos.y,
+    ...(prev?.roomId === roomId && old?.placement3d ? { placement3d: old.placement3d } : {}),
     scale: old?.scale ?? 0.85, zIndex: old?.zIndex ?? 20, badge: old?.badge,
     image: opts.image ?? (item.stickerAsset
       ? { kind: 'room_asset', ref: item.stickerAsset }

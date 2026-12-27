@@ -3,10 +3,14 @@
  * - 实时融合本地时间、天气、24h 日程/roomPose、衣柜穿搭、手记、相册与待办，输出 RoomSnapshot 与 RoomNowPreview；
  * - 提供角色主动工具 companion_room（查看房间、切换角落、留纸条、开关灯、换墙上挂画）与环境简报。
  */
+export { setMainRoomSpace } from './store.ts';
 import { createHash } from 'node:crypto';
 import type { LifePlanItem } from '../life/types.ts';
+import { roomLetterSummary } from '../life/letters.ts';
+import { focusNow, readFocusState } from '../life/focus.ts';
 import { readMilestones } from '../life/milestones.ts';
-import { readActiveDiningSession } from '../dining/store.ts';
+import { availableLeftovers } from '../dining/market.ts';
+import { readActiveDiningSession, readPantry } from '../dining/store.ts';
 import { readOutingKeepsakes, readOutingState } from '../outing/store.ts';
 import type { JournalEntry } from '../store.ts';
 import {
@@ -43,9 +47,11 @@ import {
   readRoomAssetDataUrl,
   readRoomState,
   updateRoomState,
+  writeRoomState,
 } from './store.ts';
 import type {
   RoomFrameMode,
+  RoomLiveSync,
   RoomNowPreview,
   RoomSnapshot,
   RoomSpace,
@@ -73,6 +79,7 @@ function resolveSpotsList(state: RoomState): RoomSpotConfig[] {
 function findSpotConfig(spots: RoomSpotConfig[], id: string): RoomSpotConfig {
   return spots.find((s) => s.id === id)
     ?? spots.find((s) => s.id === 'sofa')
+    ?? spots.find(s => !s.isAway)
     ?? spots[0]
     ?? defaultRoomSpots()[0];
 }
@@ -198,6 +205,10 @@ function resolveFrameRecordForSpace(
 }
 
 /** 将日程项 / roomPose / 活动名称跨全部房间映射为目标房间与角落（含自定义房间、自定义点位与自定义姿态）。 */
+function sleepHint(hint: string) {
+  return /sleeping|\bsleep\b|睡眠|就寝|睡觉|午睡|小睡|入睡|补觉|午休|打盹|赖床|入梦|睡大觉|睡一会儿|回笼觉|熟睡|安睡/i.test(hint);
+}
+
 export function inferRoomPresence(input: {
   state: RoomState;
   sleeping: boolean;
@@ -230,6 +241,7 @@ export function inferRoomPresence(input: {
     spot: spotCfg.id,
     spotLabel: spotCfg.label,
     isAway: Boolean(spotCfg.isAway),
+    ...(spotCfg.pos3d && { pos3d: spotCfg.pos3d }),
     x: spotCfg.x,
     y: spotCfg.y,
     scale: spotCfg.scale,
@@ -240,6 +252,18 @@ export function inferRoomPresence(input: {
     ...(awayNote ? { awayNote } : {}),
     source,
   });
+
+  // 专注只临时覆盖落位，保留原来选择的房间和姿势。
+  if (ch.focus && !ch.outing && !ch.dining) {
+    const study = /书桌|书房|学习|办公|工作/;
+    const choices = spaces.flatMap(space => space.spots.filter(spot => !spot.isAway).map(spot => ({
+      space, spot,
+      score: (study.test([spot.label, ...spot.keywords].join(' ')) ? 4 : 0)
+        + (study.test([space.name, ...space.keywords].join(' ')) ? 2 : 0) + (spot.id === 'desk' ? 1 : 0),
+    })));
+    const best = choices.sort((a, b) => b.score - a.score)[0];
+    if (best) return makePresence(best.space, best.spot, best.spot.defaultPose, ch.focus.status, 'state');
+  }
 
   // 1. 若存在主人或角色主动切换的房间位置，优先展示（支持跨房间手动停留）
   if (
@@ -274,13 +298,13 @@ export function inferRoomPresence(input: {
   if (
     input.sleeping
     || seg?.category === 'sleep'
-    || /sleeping|\bsleep\b|睡觉|午睡|小睡|入睡|补觉|午休|打盹|赖床|入梦|睡大觉|睡一会儿|回笼觉/.test(sleepCheckHint)
-    || matchKeywords(sleepCheckHint, bed.keywords)
+    || sleepHint(sleepCheckHint)
+    || (bed.id === 'bed' && matchKeywords(sleepCheckHint, bed.keywords))
   ) {
     return makePresence(
       mainSpace,
       bed,
-      matchedCustomPose || bed.defaultPose || 'sleep',
+      matchedCustomPose || (bed.id === 'bed' && bed.defaultPose) || 'sleep',
       activity ? `正在${activity}` : `在${bed.label}安稳休息`,
       src,
     );
@@ -323,7 +347,7 @@ export function inferRoomPresence(input: {
     }
   }
   for (const s of mainSpots) {
-    if (s.builtin || s.isAway) continue;
+    if (s.isAway || (s.builtin && !['diorama_terrace', 'diorama_tatami'].includes(mainSpace.layoutPreset) && !['kitchen', 'dining', 'tea'].includes(s.id))) continue;
     if (matchKeywords(poseHint, s.keywords) || poseHint.includes(s.label.toLowerCase())) {
       return makePresence(
         mainSpace,
@@ -396,6 +420,7 @@ export interface RoomContextInput {
   dataDir: string;
   outingEnabled?: boolean;
   diningEnabled?: boolean;
+  lettersEnabled?: boolean;
   tz: string;
   now?: Date;
   sleeping: boolean;
@@ -555,6 +580,15 @@ export function summarizeRooms(spaces: RoomSpace[], occupiedRoomId: string) {
 function roomViewState(dataDir: string, outingEnabled?: boolean, diningEnabled?: boolean) {
   const state = readRoomState(dataDir);
   const ch = state.character;
+  if (ch.focus) {
+    const { active } = readFocusState(dataDir);
+    if (active?.id !== ch.focus.sessionId || active.status === 'break') {
+      delete ch.focus;
+      writeRoomState(dataDir, state, false);
+    } else if (active.status === 'paused') {
+      delete ch.focus;
+    }
+  }
   if (ch.dining && (diningEnabled === false || readActiveDiningSession(dataDir)?.id !== ch.dining.sessionId)) {
     delete ch.manualRoomId;
     delete ch.manualSpot;
@@ -571,6 +605,34 @@ function roomViewState(dataDir: string, outingEnabled?: boolean, diningEnabled?:
     delete ch.outing;
   }
   return state;
+}
+
+/** 只读取联动所需的摘要，不触发已读、拆封或专注结算。 */
+export function buildRoomLive(input: Pick<RoomContextInput, 'dataDir' | 'diningEnabled' | 'lettersEnabled' | 'outingEnabled'>,
+  now: number, keepsakes = input.outingEnabled ? readOutingKeepsakes(input.dataDir) : []): RoomLiveSync {
+  const { dataDir } = input;
+  const meal = input.diningEnabled && readActiveDiningSession(dataDir);
+  const leftovers = input.diningEnabled ? availableLeftovers(readPantry(dataDir), now) : [];
+  const latest = leftovers.reduce<typeof leftovers[number] | undefined>(
+    (prev, item) => !prev || item.createdAt > prev.createdAt ? item : prev, undefined);
+  const trip = input.outingEnabled && readOutingState(dataDir).session;
+  const focus = focusNow(readFocusState(dataDir).active, now);
+  return {
+    dining: {
+      active: !!meal, leftoverCount: leftovers.length,
+      ...(meal && { stage: meal.stage === 'cooking' ? 'cooking' : 'eating', dishNames: meal.dishes.map(d => d.name) }),
+      ...(latest && { latestLeftoverDish: latest.dishName }),
+    },
+    letters: input.lettersEnabled ? roomLetterSummary(dataDir, now) : { unreadCount: 0, dueCapsuleCount: 0 },
+    focus: focus && focus.status !== 'paused' && focus.remainingMs > 0 ? {
+      active: true, label: focus.taskTitle, mode: focus.status === 'break' ? 'break' : 'work',
+      remainingSec: Math.ceil(focus.remainingMs / 1000),
+    } : { active: false },
+    outing: {
+      active: !!trip, ...(trip && { placeName: trip.placeName }),
+      unplacedKeepsakeCount: keepsakes.filter(k => !k.roomPlacement).length,
+    },
+  };
 }
 
 /** 构造完整的小房间实时快照（供前端「小房间」页签直接渲染）。 */
@@ -606,6 +668,11 @@ export function buildRoomSnapshot(input: RoomContextInput): RoomSnapshot {
     ? (spaces.find((s) => s.id === input.viewingRoomId) ?? getRoomSpace(state, occupiedRoomId))
     : getRoomSpace(state, occupiedRoomId);
 
+  const segment = input.currentSegment;
+  const sleeping = input.sleeping || presence.pose === 'sleep' || segment?.category === 'sleep'
+    || sleepHint([segment?.roomPose, presence.activity, presence.location].join(' '));
+  const ceilingLightOn = viewingRoom.ceilingLightMode === 'on'
+    || (viewingRoom.ceilingLightMode !== 'off' && !sleeping && (phase === 'dusk' || phase === 'night'));
   const lampOn = viewingRoom.lampMode === 'on'
     ? true
     : viewingRoom.lampMode === 'off'
@@ -665,13 +732,15 @@ export function buildRoomSnapshot(input: RoomContextInput): RoomSnapshot {
 
   const souvenirIds = new Set(viewingRoom.objects.flatMap((obj) =>
     obj.visible && obj.action.type === 'souvenir' ? [obj.action.keepsakeId] : []));
+  const keepsakes = input.outingEnabled ? readOutingKeepsakes(input.dataDir) : [];
   const souvenirIcons = input.outingEnabled && souvenirIds.size
-    ? Object.fromEntries(readOutingKeepsakes(input.dataDir).filter((k) => souvenirIds.has(k.id)).map((k) => [k.id, k.icon]))
+    ? Object.fromEntries(keepsakes.filter((k) => souvenirIds.has(k.id)).map((k) => [k.id, k.icon]))
     : undefined;
   const latestJournal = input.journal[input.journal.length - 1] ?? null;
   const roomsSummary = summarizeRooms(spaces, occupiedRoomId);
 
   return {
+    live: buildRoomLive(input, now.getTime(), keepsakes),
     state,
     character: {
       spritePose: sprite.pose,
@@ -691,6 +760,7 @@ export function buildRoomSnapshot(input: RoomContextInput): RoomSnapshot {
       temp: w.temp,
       city: w.city,
       lampOn,
+      ceilingLightOn,
     },
     presence,
     sprite,
@@ -726,7 +796,24 @@ export function buildRoomNowPreview(input: RoomContextInput): RoomNowPreview {
   const latestNote = snap.state.notes[0];
   const props: NonNullable<RoomNowPreview['props']> = [];
   for (const obj of snap.viewingRoom.objects) {
-    if (!obj.visible || !obj.image) continue;
+    if (!obj.visible || obj.placement3d?.storedInCabinet) continue;
+    const spatial = {
+      ...(obj.model3d ? { model3d: obj.model3d } : {}),
+      ...(obj.placement3d ? { placement3d: obj.placement3d } : {}),
+    };
+    if (obj.model3d && !obj.image) {
+      props.push({
+        id: obj.id,
+        label: obj.label,
+        x: obj.x,
+        y: obj.y,
+        scale: obj.scale,
+        zIndex: obj.zIndex,
+        ...spatial,
+      });
+      continue;
+    }
+    if (!obj.image) continue;
     if (obj.image.kind === 'builtin') {
       props.push({
         id: obj.id,
@@ -736,6 +823,7 @@ export function buildRoomNowPreview(input: RoomContextInput): RoomNowPreview {
         scale: obj.scale,
         zIndex: obj.zIndex,
         builtinRef: obj.image.ref,
+        ...spatial,
       });
     } else if (obj.image.kind === 'room_asset') {
       const url = snap.links.customAssetDataUrls[obj.image.ref];
@@ -748,6 +836,7 @@ export function buildRoomNowPreview(input: RoomContextInput): RoomNowPreview {
           scale: obj.scale,
           zIndex: obj.zIndex,
           imageDataUrl: url,
+          ...spatial,
         });
       }
     } else if (obj.image.kind === 'gallery') {
@@ -761,19 +850,25 @@ export function buildRoomNowPreview(input: RoomContextInput): RoomNowPreview {
           scale: obj.scale,
           zIndex: obj.zIndex,
           imageDataUrl: url,
+          ...spatial,
         });
       }
     }
   }
   return {
+    live: snap.live,
     roomId: snap.viewingRoom.id,
     roomName: snap.viewingRoom.name,
     layoutPreset: snap.viewingRoom.layoutPreset,
+    ...(snap.viewingRoom.isoConfig && { isoConfig: snap.viewingRoom.isoConfig }),
     theme: snap.viewingRoom.theme,
     phase: snap.env.phase,
     weatherKind: snap.env.weatherKind,
     weatherText: snap.env.weatherText,
     lampOn: snap.env.lampOn,
+    ceilingLightOn: snap.env.ceilingLightOn,
+    pos3d: snap.presence.pos3d,
+    roomDate: snap.env.date,
     spot: snap.presence.spot,
     spotLabel: snap.presence.spotLabel,
     isAway: snap.presence.isAway,

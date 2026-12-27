@@ -12,6 +12,7 @@ import type { JournalEntry, Profile } from '../store.ts';
 import type { StudioGalleryRecord } from '../studio/imggen-types.ts';
 import { localDate } from '../time.ts';
 import type { WeatherSnapshot } from '../weather.ts';
+import { summarizeFocusByDate, summarizeFocusRange, type FocusRecord } from './focus.ts';
 import { getChineseCalendarDay } from './chinese-calendar.ts';
 import { listUpcomingMilestones, matchMilestonesForDate, readMilestones } from './milestones.ts';
 import { isValidDateKey } from './schedule.ts';
@@ -190,6 +191,10 @@ export function buildCalendarMonth(month: string, src: CalendarSourceInput): Cal
   const planFiles = listMonthDateFiles('plans');
   const actualFiles = listMonthDateFiles('actual');
 
+  const focusByDay = new Map<string, number>();
+  for (const r of summarizeFocusRange(src.dataDir, targetMonth + '-01', targetMonth + '-31').sessions) {
+    focusByDay.set(r.date, (focusByDay.get(r.date) ?? 0) + r.actualMinutes);
+  }
   const days: CalendarDaySummary[] = [];
   for (let i = 1; i <= count; i += 1) {
     const date = `${targetMonth}-${String(i).padStart(2, '0')}`;
@@ -219,6 +224,7 @@ export function buildCalendarMonth(month: string, src: CalendarSourceInput): Cal
       planSource: plan?.source ?? 'none',
       planCount: plan?.items.length ?? 0,
       actualCount: actual.done.length,
+      ...(focusByDay.has(date) && { focusMinutes: focusByDay.get(date) }),
       memoryCount: dayRecords.length,
       journalCount: journalByDay.get(date) || 0,
       dominantEmotion: pickDominantEmotion(dayRecords),
@@ -264,6 +270,7 @@ export function buildCalendarMonth(month: string, src: CalendarSourceInput): Cal
 }
 
 export interface CalendarDayDetailPayload {
+  focus?: { totalMinutes: number; sessions: FocusRecord[] };
   date: string;
   plan: DayPlan | null;
   actual: DayActual;
@@ -298,6 +305,7 @@ export function buildCalendarDayDetail(date: string, src: CalendarSourceInput): 
   const year = Number(safeDate.slice(0, 4));
   const plan = readDayPlan(src.dataDir, safeDate);
   const actual = readDayActual(src.dataDir, safeDate);
+  const { totalMinutes, sessions } = summarizeFocusByDate(src.dataDir, safeDate);
   const cn = getChineseCalendarDay(safeDate);
   const statutoryDays = src.statutoryDays ?? getStatutoryYearDays(src.dataDir, year);
   const stat = statutoryDays[safeDate];
@@ -362,6 +370,7 @@ export function buildCalendarDayDetail(date: string, src: CalendarSourceInput): 
     date: safeDate,
     plan,
     actual,
+    ...(sessions.length && { focus: { totalMinutes, sessions } }),
     memories,
     journal,
     todos,

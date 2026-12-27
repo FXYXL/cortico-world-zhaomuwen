@@ -34,6 +34,16 @@ import type {
 } from '../../api/types';
 import { COMFY_VENDOR_TEMPLATES, ComfyProfileEditor } from './ComfyProfileEditor';
 
+/** 将字节数格式化为易读的 KB / MB 文案，便于直观判断会话图片上下文压力。 */
+function formatBlobBytes(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) return '0 KB';
+  if (bytes < 1024) return `${Math.round(bytes)} B`;
+  const kb = bytes / 1024;
+  if (kb < 1024) return `${kb >= 100 ? Math.round(kb) : kb.toFixed(1)} KB`;
+  const mb = kb / 1024;
+  return `${mb >= 100 ? Math.round(mb) : mb.toFixed(2)} MB`;
+}
+
 interface VendorTemplate {
   key: string;
   label: string;
@@ -916,7 +926,7 @@ export function ImggenDeliveryTab({
               )}
             </div>
             <div style={{ display: 'flex', alignItems: 'flex-start', gap: 6, fontSize: 11.5, color: 'var(--cw-ink-3)' }}>
-              <AlertTriangle size={13} style={{ color: '#b45309', flexShrink: 0, marginTop: 1 }} />
+              <AlertTriangle size={13} style={{ color: 'var(--cw-amber)', flexShrink: 0, marginTop: 1 }} />
               <span>
                 本地无损 PNG 单张常达 1~2 MB，长会话累积 20~30 张原图会导致每轮对话请求体暴涨卡死。
                 开启双通道压缩后，进模型上下文审看的仅约 60~100 KB 轻巧图，而桌宠聊天发给主人看、历史相册与发 QQ 均完整保留无损原图。
@@ -932,8 +942,8 @@ export function ImggenDeliveryTab({
             style={{
               padding: '9px 11px',
               borderRadius: 'var(--cw-radius-sm)',
-              background: blobStatus?.warning ? 'rgba(217, 119, 6, 0.09)' : 'var(--cw-surface-muted)',
-              border: blobStatus?.warning ? '1px solid rgba(217, 119, 6, 0.38)' : '1px solid var(--cw-border)',
+              background: blobStatus?.warning ? 'var(--cw-amber-soft)' : 'var(--cw-surface-muted)',
+              border: blobStatus?.warning ? '1px solid color-mix(in srgb, var(--cw-amber) 55%, var(--cw-border))' : '1px solid var(--cw-border)',
               gap: 6,
             }}
           >
@@ -948,13 +958,26 @@ export function ImggenDeliveryTab({
                   <>
                     <span>
                       上下文共挂着 <b>{blobStatus.totalBlobs}</b> 张图片引用
+                      {blobStatus.totalBlobs > 0 && (blobStatus.sizedBlobs ?? 0) > 0 && (
+                        <>
+                          ，总计约 <b>{formatBlobBytes(blobStatus.totalBytes ?? 0)}</b>
+                          {(blobStatus.sizedBlobs ?? 0) < blobStatus.totalBlobs && (
+                            <span className="cw-time">（已统计 {blobStatus.sizedBlobs}/{blobStatus.totalBlobs} 张）</span>
+                          )}
+                        </>
+                      )}
                       {blobStatus.totalBlobs > 0 && (
-                        <span className="cw-time">（工坊生图 {blobStatus.studioBlobs} · 其他来源 {blobStatus.otherBlobs}）</span>
+                        <span className="cw-time">
+                          （工坊生图 {blobStatus.studioBlobs}
+                          {(blobStatus.studioBytes ?? 0) > 0 ? ` · ${formatBlobBytes(blobStatus.studioBytes ?? 0)}` : ''}
+                          {' · '}其他来源 {blobStatus.otherBlobs}
+                          {(blobStatus.otherBytes ?? 0) > 0 ? ` · ${formatBlobBytes(blobStatus.otherBytes ?? 0)}` : ''}）
+                        </span>
                       )}
                     </span>
                     {blobStatus.warning && (
                       <span className="cw-pill tone-accent" style={{ fontSize: 11 }}>
-                        偏多，建议清理防卡死
+                        {(blobStatus.totalBytes ?? 0) >= 8 * 1024 * 1024 ? '体积偏大，建议清理防卡死' : '偏多，建议清理防卡死'}
                       </span>
                     )}
                   </>

@@ -1,40 +1,34 @@
 /**
  * 朝暮温-夕拾温 · 工作台外壳。
- * 统一承载微模块导航、顶部实时状态、浅/深色切换与局部错误边界。
+ * 统一承载微模块导航、顶部实时状态、外观切换与局部错误边界。
  */
-import { useCallback, useEffect, useMemo, useState, type KeyboardEvent } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
 import { getViewCache, setViewCache } from '../utils/viewCache';
 import {
-  Monitor,
-  Moon,
   PanelLeftClose,
   PanelLeftOpen,
   RefreshCw,
   Sparkles,
-  Sun,
 } from 'lucide-react';
 import { normalizeDisplayName, toErrorMessage } from '../api/client';
-import type { DashboardData, ThemeMode, WebUiPanelContext } from '../api/types';
+import type { DashboardData, WebUiPanelContext } from '../api/types';
 import { ErrorBoundary } from '../components/ErrorBoundary';
-import { useTheme } from '../theme/useTheme';
+import { ThemePicker } from '../theme/ThemePicker';
+import { SkinContext, useTheme } from '../theme/useTheme';
 import { WORKSPACE_MODULES } from './registry';
+import { CelebrationBanner } from './CelebrationBanner';
+import { localParts } from '../../time.ts';
 import { MODULE_GROUPS, type WorkspaceNavigateOptions } from './types';
 
 const ACTIVE_MODULE_KEY = 'cw.activeModule';
 const COLLAPSED_KEY = 'cw.sidebarCollapsed';
-
-const THEME_LABELS: Record<ThemeMode, string> = {
-  system: '跟随系统',
-  light: '浅色手账',
-  dark: '深色夜读',
-};
 
 interface WorkspaceShellProps {
   ctx: WebUiPanelContext;
 }
 
 export function WorkspaceShell({ ctx }: WorkspaceShellProps) {
-  const { mode, resolved, cycleMode } = useTheme(ctx.memo);
+  const theme = useTheme(ctx.memo);
 
   const cachedDash = getViewCache<DashboardData>('dashboard');
   const [dashboard, setDashboard] = useState<DashboardData | null>(cachedDash);
@@ -46,6 +40,44 @@ export function WorkspaceShell({ ctx }: WorkspaceShellProps) {
   const [avatarRetried, setAvatarRetried] = useState<boolean>(false);
   const [nameDraft, setNameDraft] = useState<string>('猫猫');
   const [editingName, setEditingName] = useState<boolean>(false);
+  const sidebarRef = useRef<HTMLElement | null>(null);
+
+  // 动态测量侧边栏在当前可视窗口内的精确可见高度，让底部主题栏始终贴紧窗口最底端且永不遮挡菜单项
+  useEffect(() => {
+    if (typeof window === 'undefined') return undefined;
+    const aside = sidebarRef.current;
+    if (!aside) return undefined;
+    let rafId = 0;
+    const sync = () => {
+      rafId = 0;
+      if (window.innerWidth <= 780) {
+        aside.style.removeProperty('--cw-sidebar-h');
+        return;
+      }
+      const rect = aside.getBoundingClientRect();
+      const visibleTop = Math.max(0, rect.top);
+      const visibleBottom = Math.min(window.innerHeight, rect.bottom);
+      const visibleH = Math.max(360, Math.floor(visibleBottom - visibleTop));
+      aside.style.setProperty('--cw-sidebar-h', `${visibleH}px`);
+    };
+    const scheduleSync = () => {
+      if (!rafId) rafId = window.requestAnimationFrame(sync);
+    };
+    sync();
+    window.addEventListener('scroll', scheduleSync, { passive: true, capture: true });
+    window.addEventListener('resize', scheduleSync, { passive: true });
+    let ro: ResizeObserver | undefined;
+    if (typeof ResizeObserver !== 'undefined') {
+      ro = new ResizeObserver(scheduleSync);
+      ro.observe(aside);
+    }
+    return () => {
+      if (rafId) window.cancelAnimationFrame(rafId);
+      window.removeEventListener('scroll', scheduleSync, true);
+      window.removeEventListener('resize', scheduleSync);
+      ro?.disconnect();
+    };
+  }, []);
 
   const [collapsed, setCollapsed] = useState<boolean>(() => {
     try {
@@ -66,6 +98,7 @@ export function WorkspaceShell({ ctx }: WorkspaceShellProps) {
   });
 
   const [subTabHint, setSubTabHint] = useState<string | undefined>(undefined);
+  const [navigationId, setNavigationId] = useState(0);
   const [dateHint, setDateHint] = useState<string | undefined>(undefined);
   const [targetId, setTargetId] = useState<string>();
 
@@ -139,6 +172,22 @@ export function WorkspaceShell({ ctx }: WorkspaceShellProps) {
     void loadDashboard();
   }, [loadDashboard]);
 
+  // 仅在部署时区跨日时重读看板，后台休眠后在重新可见时补查。
+  const date = dashboard?.now.date;
+  const timeZone = dashboard?.now.timeZone;
+  useEffect(() => {
+    if (!date || !timeZone) return;
+    const checkDate = () => {
+      if (!document.hidden && localParts(new Date(), timeZone).date !== date) void loadDashboard();
+    };
+    const timer = window.setInterval(checkDate, 60_000);
+    document.addEventListener('visibilitychange', checkDate);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener('visibilitychange', checkDate);
+    };
+  }, [date, timeZone, loadDashboard]);
+
   const visibleModules = useMemo(
     () => WORKSPACE_MODULES.filter((m) => (m.enabled ? m.enabled(dashboard) : true)),
     [dashboard],
@@ -160,6 +209,7 @@ export function WorkspaceShell({ ctx }: WorkspaceShellProps) {
     (moduleId: string, options?: WorkspaceNavigateOptions) => {
       if (!visibleModules.some((m) => m.id === moduleId)) return;
       setActiveId(moduleId);
+      setNavigationId(id => id + 1);
       setSubTabHint(options?.subTab);
       setDateHint(options?.date);
       setTargetId(options?.targetId);
@@ -217,15 +267,15 @@ export function WorkspaceShell({ ctx }: WorkspaceShellProps) {
     }
   };
 
-  const ThemeIcon = mode === 'system' ? Monitor : mode === 'dark' ? Moon : Sun;
   const ActiveComponent = activeModule?.Component;
   const layoutClass = `layout-${activeModule?.layout ?? 'wide'}`;
 
   return (
-    <div className="cw-root" data-theme={resolved}>
+    <div className="cw-root" data-theme={theme.resolved} data-skin={theme.skin}>
       <div className={`cw-shell${collapsed ? ' is-collapsed' : ''}`}>
         {/* 左侧可折叠微模块导航栏 */}
-        <aside className="cw-sidebar" aria-label="工作台导航">
+        <aside ref={sidebarRef} className="cw-sidebar" aria-label="工作台导航">
+          <div className="cw-sidebar-inner">
           <div className="cw-brand-card">
             <div className="cw-brand-mark" title={effectiveName}>
               {!avatarFailed ? (
@@ -270,7 +320,8 @@ export function WorkspaceShell({ ctx }: WorkspaceShellProps) {
                     const badge = mod.badge ? mod.badge(dashboard) : null;
                     const isActive = activeModule?.id === mod.id;
                     const showCollapsedDot = collapsed && badge !== null && badge !== undefined
-                      && (mod.id === 'outing' || mod.id === 'dining' || mod.id === 'room');
+                      && (mod.id === 'outing' || mod.id === 'dining' || mod.id === 'room'
+                        || (mod.id === 'journal' && !!dashboard?.lettersUnreadCount));
                     return (
                       <button
                         key={mod.id}
@@ -299,9 +350,7 @@ export function WorkspaceShell({ ctx }: WorkspaceShellProps) {
           </nav>
 
           <div className="cw-sidebar-foot">
-            <span className="cw-sidebar-foot-label" style={{ fontSize: 11.5, color: 'var(--cw-ink-3)' }}>
-              朝暮温工作台
-            </span>
+            <ThemePicker theme={theme} />
             <button
               type="button"
               className="cw-icon-btn"
@@ -310,6 +359,7 @@ export function WorkspaceShell({ ctx }: WorkspaceShellProps) {
             >
               {collapsed ? <PanelLeftOpen size={15} /> : <PanelLeftClose size={15} />}
             </button>
+          </div>
           </div>
         </aside>
 
@@ -336,16 +386,6 @@ export function WorkspaceShell({ ctx }: WorkspaceShellProps) {
               <button
                 type="button"
                 className="cw-icon-btn"
-                title={`主题：${THEME_LABELS[mode]}（点击切换）`}
-                onClick={cycleMode}
-              >
-                <ThemeIcon size={14} />
-                <span>{THEME_LABELS[mode]}</span>
-              </button>
-
-              <button
-                type="button"
-                className="cw-icon-btn"
                 title="刷新状态数据"
                 disabled={loadingDashboard}
                 onClick={() => {
@@ -362,21 +402,25 @@ export function WorkspaceShell({ ctx }: WorkspaceShellProps) {
 
           <main className={`cw-content${activeModule?.layout === 'canvas' ? ' is-canvas' : ''}`}>
             <div className={`cw-content-inner ${layoutClass}`}>
+              <CelebrationBanner dashboard={dashboard} navigate={navigate} memo={ctx.memo} />
               {ActiveComponent && activeModule && (
                 <ErrorBoundary moduleName={activeModule.title}>
-                  <ActiveComponent
-                    ctx={ctx}
-                    dashboard={dashboard}
-                    loadingDashboard={loadingDashboard}
-                    dashboardError={dashboardError}
-                    refreshDashboard={loadDashboard}
-                    navigate={navigate}
-                    initialSubTab={subTabHint}
-                    initialDate={dateHint}
-                    targetId={targetId}
-                    petDisplayName={effectiveName}
-                    resolvedTheme={resolved}
-                  />
+                  <SkinContext.Provider value={theme.skin}>
+                    <ActiveComponent
+                      ctx={ctx}
+                      dashboard={dashboard}
+                      loadingDashboard={loadingDashboard}
+                      dashboardError={dashboardError}
+                      refreshDashboard={loadDashboard}
+                      navigate={navigate}
+                      initialSubTab={subTabHint}
+                      navigationId={navigationId}
+                      initialDate={dateHint}
+                      targetId={targetId}
+                      petDisplayName={effectiveName}
+                      resolvedTheme={theme.resolved}
+                    />
+                  </SkinContext.Provider>
                 </ErrorBoundary>
               )}
             </div>

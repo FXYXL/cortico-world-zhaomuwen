@@ -113,6 +113,7 @@ export function placeDiningDishInRoom(dir: string, key: string, opts: {
   const obj: RoomObject = {
     id: objectId, visible: true, label: opts.label?.trim() || old?.label || dish.name,
     x: opts.x ?? old?.x ?? (14 + dest.objects.length % 7 * 12), y: opts.y ?? old?.y ?? 66,
+    ...(prev?.id === dest.id && old?.placement3d ? { placement3d: old.placement3d } : {}),
     scale: old?.scale ?? 0.85, zIndex: old?.zIndex ?? 20,
     image: asset ? { kind: 'room_asset', ref: asset } : { kind: 'builtin', ref: 'tea_cake' },
     action: { type: 'send_cue', text: '看到「' + dish.name + '」的小摆件，又想和你一起吃啦。' },

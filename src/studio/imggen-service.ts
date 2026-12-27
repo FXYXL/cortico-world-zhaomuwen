@@ -43,6 +43,7 @@ import {
   resolveGalleryImagePath,
   resolveProfileApiKey,
   saveGalleryImage,
+  updateGalleryNote,
   updateGalleryQqNote,
   writeImggenSettings,
 } from './imggen-store.ts';
@@ -1622,6 +1623,18 @@ export async function handleImggenTool(
   hooks?: StudioDrawRuntimeHooks,
 ): Promise<string | ToolOutcome> {
   const action = cleanStr(args.action, 24) || 'draw';
+
+  if (action === 'note_photo') {
+    const id = typeof args.galleryId === 'string' ? args.galleryId.trim() : '';
+    if (!id || typeof args.companionNote !== 'string' || !args.companionNote.trim()) {
+      return '请提供照片 galleryId 和第一人称感想 companionNote。';
+    }
+    const saved = updateGalleryNote(dataDir, id, {
+      companionNote: args.companionNote,
+      companionMood: typeof args.companionMood === 'string' ? args.companionMood : undefined,
+    });
+    return saved ? '已把你的感想写进这张照片。' : '找不到这张相册照片。';
+  }
 
   if (action === 'keywords') {
     const base = formatPresetsSummary(readStudioPresets(dataDir));

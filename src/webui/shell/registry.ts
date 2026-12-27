@@ -46,7 +46,7 @@ export const WORKSPACE_MODULES: readonly WorkspaceModule[] = [
   {
     id: 'room',
     title: '小房间',
-    subtitle: '2.5D 实时昼夜天气小屋、Q 版贴纸落位与自定义互动',
+    subtitle: '3D 微缩盲盒与 2.5D 实时昼夜天气小屋、Q 版贴纸落位与自定义互动',
     group: 'daily',
     icon: Home,
     layout: 'canvas',
@@ -98,11 +98,11 @@ export const WORKSPACE_MODULES: readonly WorkspaceModule[] = [
   {
     id: 'todo',
     title: '待办',
-    subtitle: '共同约定（记忆联动）、跨天小事与个人待办',
+    subtitle: '三轨待办、共同约定与一起专注屋',
     group: 'daily',
     icon: CheckSquare,
     layout: 'reading',
-    badge: (d) => (d?.relationship?.promises ? d.relationship.promises : null),
+    badge: (d) => (d?.focusNow ? '专注' : d?.relationship?.promises ? d.relationship.promises : null),
     Component: TodoView,
   },
   {
@@ -112,7 +112,7 @@ export const WORKSPACE_MODULES: readonly WorkspaceModule[] = [
     group: 'daily',
     icon: BookOpen,
     layout: 'reading',
-    badge: (d) => (d?.journal?.length ? d.journal.length : null),
+    badge: (d) => d?.lettersUnreadCount ? `✉ ${d.lettersUnreadCount}` : d?.journal?.length || null,
     Component: JournalView,
   },
   {
@@ -128,10 +128,10 @@ export const WORKSPACE_MODULES: readonly WorkspaceModule[] = [
   {
     id: 'mind',
     title: '心理轨迹',
-    subtitle: '主动决策、念头筛选与记忆写入记录',
+    subtitle: '主动开口全能控制台、决策拆解、自定义规则与心理日志',
     group: 'memory',
     icon: Brain,
-    layout: 'reading',
+    layout: 'wide',
     Component: MindView,
   },
   {

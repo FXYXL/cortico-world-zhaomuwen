@@ -159,7 +159,8 @@ export function upsertMilestone(dataDir: string, input: UpsertMilestoneInput): M
       ...(userUpdatedAt ? { userUpdatedAt } : {}),
       companionNote,
       companionMood: input.companionMood !== undefined ? cleanStr(input.companionMood, 24) || undefined : prev.companionMood,
-      companionUpdatedAt: input.companionUpdatedAt ?? prev.companionUpdatedAt,
+      companionUpdatedAt: input.companionUpdatedAt
+        ?? (companionNote && companionNote !== prev.companionNote ? nowIso : prev.companionUpdatedAt),
       ...(prev.entries?.length ? { entries: prev.entries } : {}),
       memoryId: input.memoryId ?? prev.memoryId,
       coverGalleryId: input.coverGalleryId !== undefined ? cleanStr(input.coverGalleryId, 80) || undefined : prev.coverGalleryId,

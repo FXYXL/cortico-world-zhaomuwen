@@ -3,6 +3,7 @@
  * 单独放一个文件，是为了让 describe（扩展自描述）和运行时工具表共用同一份定义，不会漂。
  */
 import type { ToolSpec } from 'cortico/core/types.ts';
+import { LETTER_PAPERS, LETTER_SEALS } from './life/letter-types.ts';
 import { TASTE_AXES } from './dining/types.ts';
 
 const obj = (properties: Record<string, unknown>, required: string[]): Record<string, unknown> => ({
@@ -13,6 +14,21 @@ const obj = (properties: Record<string, unknown>, required: string[]): Record<st
 });
 
 const REF_PURPOSE_ENUM = ['pose', 'outfit', 'composition', 'style', 'scene', 'general'];
+
+export function letterToolSpec(): ToolSpec {
+  const str = { type: 'string' };
+  return {
+    name: 'companion_letter',
+    description: '慢邮局。list 看信封，read 按 id 读信。write 用第一人称给主人写温暖的长信，填 title 和 body，回信附 replyToId。seal_capsule 封存标题、正文和可选线索 unlockHint，unlockDate 须为未来 YYYY-MM-DD HH:mm（或 YYYY-MM-DD）。到期用 open_capsule 按 id 拆封。comment_journal 用 text 在 journalTs 对应手记下回应，默认最新一篇。',
+    parameters: obj({
+      action: { ...str, enum: ['list', 'read', 'write', 'seal_capsule', 'open_capsule', 'comment_journal'] },
+      id: str, title: str, body: str, paper: { ...str, enum: LETTER_PAPERS }, seal: { ...str, enum: LETTER_SEALS },
+      photoGalleryIds: { type: 'array', items: str, maxItems: 4 }, replyToId: str,
+      unlockDate: str, unlockHint: str, journalTs: str, text: { ...str, maxLength: 600 },
+    }, ['action']),
+    tags: ['read', 'write'],
+  };
+}
 
 export function diningToolSpec(): ToolSpec {
   const str = { type: 'string' };
@@ -427,13 +443,16 @@ export const TOOL_SPECS: ToolSpec[] = [
   },
   {
     name: 'companion_draw',
-    description: '生图工坊（云端/本地 ComfyUI）：draw（默认）画图；redraw 图生图重绘；refs_list/refs_get/refs_add/refs_remove 管理自定义参考图库（支持 log:... 聊天图）；queue/cancel/loras/keywords/list/resend/profiles/use_profile。',
+    description: '生图工坊：draw 默认画图，redraw 重绘，refs_* 管理参考图（支持 log: 聊天图），list 相册，note_photo 按 galleryId 留第一人称感想。',
     parameters: obj(
       {
         action: {
           type: 'string',
-          enum: ['draw', 'redraw', 'refs_list', 'refs_get', 'refs_add', 'refs_remove', 'queue', 'cancel', 'loras', 'keywords', 'list', 'resend', 'profiles', 'use_profile'],
+          enum: ['draw', 'redraw', 'note_photo', 'refs_list', 'refs_get', 'refs_add', 'refs_remove', 'queue', 'cancel', 'loras', 'keywords', 'list', 'resend', 'profiles', 'use_profile'],
         },
+        galleryId: { type: 'string' },
+        companionNote: { type: 'string', maxLength: 600 },
+        companionMood: { type: 'string', maxLength: 24 },
         prompt: { type: 'string', description: '画面描述（遵循当前档案写词要求；人物/服饰 LoRA 自动拼接）' },
         characters: { type: 'array', items: { type: 'string' } },
         outfits: { type: 'array', items: { type: 'string' }, description: '省略沿用衣柜穿着；自由写临时服装请传 []' },
@@ -495,6 +514,7 @@ export const TOOL_SPECS: ToolSpec[] = [
   },
   outingToolSpec(true),
   diningToolSpec(),
+  letterToolSpec(),
   {
     name: 'companion_room',
     description: '2D 小房间（多房间）：look 看房间/角落/姿态/挂画/纸条；move 换角落与姿态；note 留纸条；lamp 调暖灯；frame 换挂画。',
@@ -531,8 +551,9 @@ export const TOOL_SUMMARIES: Record<string, string> = {
   companion_todo: '管理共同约定、跨天小事与个人待办。',
   companion_milestone: '查看、创建或续写共同的纪念日与纪念卡片。',
   companion_wardrobe: '查看内置衣柜与素材库、换装或收录新服饰与人设图。',
-  companion_draw: '使用内置生图工坊画图、存相册、管理参考图或发往 QQ。',
+  companion_draw: '使用生图工坊画图、管理参考图、写照片感想或发往 QQ。',
   companion_room: '查看或同步 2D 温馨小房间位置、暖灯、墙上挂画与桌上小纸条。',
   companion_outing: '探索城中风物，记录漫游手账、旅拍、拾物与想去清单。',
+  companion_letter: '收发长信、封存或拆开时光胶囊、回应手记批注。',
   companion_dining: '朝暮小灶选菜、采购、下厨、共餐与留饭。',
 };

@@ -79,6 +79,36 @@ const EVENTS: EventDescribe[] = [
     trigger: 'flush',
   },
   {
+    type: 'companion.journal.comment',
+    description: { zh: '主人在生活手记下留了悄悄话。', en: 'The owner commented on a journal entry.' },
+    trigger: 'flush',
+  },
+  {
+    type: 'companion.focus.start',
+    description: { zh: '主人开始专注，轻声加油后安静陪伴。', en: 'The owner started a focus session.' },
+    trigger: 'flush',
+  },
+  {
+    type: 'companion.focus.done',
+    description: { zh: '主人完成专注，夸夸主人并提醒休息。', en: 'The owner finished a focus session.' },
+    trigger: 'flush',
+  },
+  {
+    type: 'companion.letter.received',
+    description: { zh: '主人投递了长信或封存了时光胶囊。', en: 'The owner sent a letter or sealed a capsule.' },
+    trigger: 'flush',
+  },
+  {
+    type: 'companion.letter.capsule_due',
+    description: { zh: '时光胶囊到期，邀请双方一起拆封。', en: 'A time capsule is ready to open together.' },
+    trigger: 'flush',
+  },
+  {
+    type: 'companion.letter.capsule_opened',
+    description: { zh: '主人拆开了时光胶囊，邀请一起读信。', en: 'The owner opened a time capsule to read together.' },
+    trigger: 'flush',
+  },
+  {
     type: 'companion.life.journal',
     description: {
       zh: '生活手记邀请或每日定时提醒：汇总当天实录、记忆、天气与可选主题提示，请角色自由写一篇生活手记。',
@@ -91,6 +121,22 @@ const EVENTS: EventDescribe[] = [
     description: {
       zh: '纪念卡片共写邀请：打包目标日期的记忆、实录、手记与主人寄语，请角色写下或补充纪念卡片寄语。',
       en: 'Invitation asking the character to create or append a note to a shared milestone card.',
+    },
+    trigger: 'flush',
+  },
+  {
+    type: 'companion.life.yearbook',
+    description: {
+      zh: '时光年鉴共写邀请，附周期统计和主人寄语，请角色向你写下回信并更新年鉴纪念卡。',
+      en: 'Invitation to write a personal yearbook letter on the shared milestone card.',
+    },
+    trigger: 'flush',
+  },
+  {
+    type: 'companion.room.interact',
+    description: {
+      zh: '主人在小房间里摸头、递茶、招呼伴侣落位、邀请换姿势或拍照，或说一句悄悄话。',
+      en: 'The owner petted the companion, offered tea, called them over, requested a pose or photo, or whispered a message.',
     },
     trigger: 'flush',
   },
@@ -148,6 +194,14 @@ const EVENTS: EventDescribe[] = [
     type: 'companion.outing.pulse',
     description: { zh: '漫游途中自动或手动轻唤，或提醒离场、返程。', en: 'An automatic or manual cue to explore, leave or return home.' },
     trigger: 'debounce',
+  },
+  {
+    type: 'companion.studio.invite_note',
+    description: {
+      zh: '主人从时光相册发来一张轻量缩略图，邀请伴侣写下照片感想。',
+      en: 'The owner shared a thumbnail and invited a personal photo note.',
+    },
+    trigger: 'flush',
   },
   {
     type: 'companion.studio.draw_done',

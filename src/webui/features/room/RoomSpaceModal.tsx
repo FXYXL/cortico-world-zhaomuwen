@@ -4,16 +4,24 @@
  *   并支持建完立即一键 AI 现画空房底图；
  * - 管理模式：对现有全部房间改名、切换户型壳、改房间关键词、调整门牌顺序、删除自建房（主卧受保护不可删）。
  */
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { ArrowDown, ArrowUp, Home, Plus, Sparkles, Trash2, X } from 'lucide-react';
 import type { RoomLayoutPreset, RoomSpaceSummary, RoomTheme } from '../../api/types';
 import { useEscapeClose } from '../../utils/hooks';
 
 export const LAYOUT_PRESET_LABELS: Record<RoomLayoutPreset, { title: string; desc: string }> = {
+  diorama_bedroom: { title: '✨ 3D 温馨卧室', desc: '软床与暖灯，拖动旋转视角，也可导入自定义蓝图' },
+  diorama_living: { title: '✨ 3D 海风书房', desc: '围坐沙发与阅读角，滚轮缩放，双击归位' },
+  diorama_lounge: { title: '✨ 3D 餐厨影音大客厅', desc: '开放厨房、双人餐桌与家庭影院，一起下厨、追番、打游戏' },
+  diorama_tatami: { title: '✨ 3D 和风庭院茶室', desc: '榻榻米和室 + 日式暖被炉 + 枯山水庭院，含动态惊鹿竹筒流水与红枫石灯笼' },
+  diorama_terrace: { title: '✨ 3D 星空玻璃花房露台', desc: '半室内玻璃花房 + 露天观星木栈道，含藤编吊椅、花架串灯与望远镜' },
+  iso_bedroom: { title: '等轴测卧室小方盒', desc: '叠被双枕、原木书桌和飘窗，房间材质与家具可单独调整' },
+  iso_living: { title: '等轴测客厅书房盒', desc: '窗边沙发和书架，留出宽敞地面自由装修' },
   bedroom: { title: '温馨卧室壳', desc: '落地窗、书桌、懒人沙发、软床与小衣架' },
   living: { title: '客厅 / 书房通用壳', desc: '大窗、挂画、落地灯与原木书柜，中间大留白自由装修' },
   blank: { title: '纯净留白画布', desc: '仅柔光墙面、木地板与挂画，适合从零 DIY 或配 AI 底图' },
 };
+const layouts = Object.keys(LAYOUT_PRESET_LABELS) as RoomLayoutPreset[];
 
 const THEME_LABELS: Record<RoomTheme, string> = {
   cream: '奶油原木',
@@ -27,6 +35,13 @@ const ROOM_TEMPLATES: ReadonlyArray<{
   theme: RoomTheme;
   keywords: string[];
 }> = [
+  { name: '3D 奶油盲盒卧室', layoutPreset: 'diorama_bedroom', theme: 'cream', keywords: ['卧室', '晚安', '午睡'] },
+  { name: '3D 和风庭院茶室', layoutPreset: 'diorama_tatami', theme: 'cream', keywords: ['和室', '茶室', '榻榻米', '被炉', '喝茶', '品茶', '庭院'] },
+  { name: '3D 星空玻璃花房露台', layoutPreset: 'diorama_terrace', theme: 'starlight', keywords: ['露台', '阳台', '花房', '观星', '看星星', '下午茶', '种花', '赏花', '晒太阳'] },
+  { name: '3D 餐厨影音大客厅', layoutPreset: 'diorama_lounge', theme: 'cream', keywords: ['厨房', '餐厅', '吃饭', '看剧', '游戏'] },
+  { name: '3D 海风书房', layoutPreset: 'diorama_living', theme: 'sea', keywords: ['客厅', '书房', '阅读', '喝茶'] },
+  { name: '云朵卧室', layoutPreset: 'iso_bedroom', theme: 'cream', keywords: ['卧室', '午休', '赖床'] },
+  { name: '海风书房', layoutPreset: 'iso_living', theme: 'sea', keywords: ['书房', '喝茶', '夜读'] },
   { name: '温馨书房', layoutPreset: 'living', theme: 'cream', keywords: ['书房', '画画', '手账', '看书', '学习', '办公', '写字'] },
   { name: '懒人客厅', layoutPreset: 'living', theme: 'cream', keywords: ['客厅', '看剧', '追番', '打游戏', '沙发', '吃零食', '喝茶'] },
   { name: '阳光露台', layoutPreset: 'blank', theme: 'sea', keywords: ['露台', '阳台', '晒太阳', '吹风', '看雨', '浇花', '下午茶'] },
@@ -52,7 +67,8 @@ interface RoomSpaceModalProps {
     roomId: string,
     patch: { name?: string; layoutPreset?: RoomLayoutPreset; keywords?: string[]; theme?: RoomTheme },
   ) => Promise<void>;
-  onDelete: (roomId: string) => Promise<void>;
+  onSetMain: (roomId: string) => Promise<void>;
+  onDelete: (roomId: string) => Promise<RoomSpaceSummary[] | undefined>;
   onReorder: (orderedIds: string[]) => Promise<void>;
 }
 
@@ -65,6 +81,7 @@ export function RoomSpaceModal({
   onCancel,
   onCreate,
   onUpdate,
+  onSetMain,
   onDelete,
   onReorder,
 }: RoomSpaceModalProps) {
@@ -88,6 +105,10 @@ export function RoomSpaceModal({
     setEditKeywords((r.keywords ?? []).join(', '));
     setConfirmDeleteId('');
   };
+
+  useEffect(() => {
+    if (rooms.length && !rooms.some(r => r.id === editingRoomId)) selectManageRoom(rooms[0]);
+  }, [rooms, editingRoomId]);
 
   const parseKw = (raw: string) =>
     raw
@@ -212,9 +233,10 @@ export function RoomSpaceModal({
               </div>
 
               <div className="cw-stack-sm" style={{ gap: 6 }}>
-                <span style={{ fontSize: 12, fontWeight: 600 }}>初始 2.5D 矢量户型壳（建完随时可换自定义底图或 AI 现画）</span>
+                <span style={{ fontSize: 12, fontWeight: 600 }}>初始户型（自定义底图或 AI 现画会覆盖内置场景）</span>
+                <small>5 套盲盒户型均支持 3D 盲盒 / 2.5D 同款轻画双向自动切换。</small>
                 <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(175px, 1fr))', gap: 8 }}>
-                  {(['living', 'blank', 'bedroom'] as RoomLayoutPreset[]).map((preset) => (
+                  {layouts.map((preset) => (
                     <button
                       key={preset}
                       type="button"
@@ -301,6 +323,8 @@ export function RoomSpaceModal({
                       <div style={{ fontSize: 10.5, color: 'var(--cw-ink-3)' }}>
                         {r.builtin ? '主房' : `第 ${idx + 1} 间`} · {r.spotCount} 点位
                       </div>
+                      {!r.builtin && <button className="cw-chip" type="button" disabled={saving}
+                        onClick={e => { e.stopPropagation(); void onSetMain(r.id); }}>★ 设为主房</button>}
                     </div>
                     {!r.builtin && (
                       <div style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
@@ -339,7 +363,7 @@ export function RoomSpaceModal({
 
             {/* 右侧房间属性编辑 */}
             {(() => {
-              const target = rooms.find((r) => r.id === editingRoomId) ?? rooms[0];
+              const target = rooms.find((r) => r.id === editingRoomId);
               if (!target) return null;
               return (
                 <div className="cw-stack-sm" style={{ gap: 10 }}>
@@ -354,13 +378,13 @@ export function RoomSpaceModal({
                   </label>
                   <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
                     <label className="cw-stack-sm" style={{ gap: 3 }}>
-                      <span style={{ fontSize: 12, fontWeight: 600 }}>SVG 户型壳</span>
+                      <span style={{ fontSize: 12, fontWeight: 600 }}>房间户型</span>
                       <select
                         className="cw-input"
                         value={editLayout}
                         onChange={(e) => setEditLayout(e.target.value as RoomLayoutPreset)}
                       >
-                        {(['bedroom', 'living', 'blank'] as RoomLayoutPreset[]).map((p) => (
+                        {layouts.map((p) => (
                           <option key={p} value={p}>{LAYOUT_PRESET_LABELS[p].title}</option>
                         ))}
                       </select>
@@ -399,8 +423,8 @@ export function RoomSpaceModal({
                             className="cw-btn is-sm is-danger"
                             disabled={saving}
                             onClick={async () => {
-                              await onDelete(target.id);
-                              setConfirmDeleteId('');
+                              const remaining = await onDelete(target.id);
+                              if (remaining?.length) selectManageRoom(remaining[0]);
                             }}
                           >
                             确认删除
@@ -434,7 +458,7 @@ export function RoomSpaceModal({
                         keywords: parseKw(editKeywords),
                       })}
                     >
-                      {saving ? '保存中…' : '保存房间设置'}
+                      {saving ? '保存中…' : `保存对「${target.name}」的修改`}
                     </button>
                   </div>
                 </div>

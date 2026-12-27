@@ -207,6 +207,7 @@ export function buildProactiveText(input: {
   tz: string;
   quiet: string;
   sinceTalk: string;
+  extraGuidance?: string;
 }): string {
   const p = localParts(input.now, input.tz);
   const lines = [
@@ -217,5 +218,8 @@ export function buildProactiveText(input: {
     `想开口的由头：${input.reason}`,
     '这是你自己的念头，不是对方的请求。想说什么、要不要说，都由你决定；不想说就保持安静。',
   ];
+  if (input.extraGuidance?.trim()) {
+    lines.push(input.extraGuidance.trim());
+  }
   return lines.join('\n');
 }

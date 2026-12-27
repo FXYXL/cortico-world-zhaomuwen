@@ -9,6 +9,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { Scissors, Sparkles, Upload, X } from 'lucide-react';
 import { toErrorMessage } from '../api/client';
 import type { StudioGalleryCategory, StudioImggenOverviewPayload, WebUiPanelContext } from '../api/types';
+import { useEscapeClose } from '../utils/hooks';
 import { GalleryPickerModal } from './GalleryPickerModal';
 
 export interface AiStickerModalProps {
@@ -17,6 +18,7 @@ export interface AiStickerModalProps {
   /** sticker=贴纸模式（默认要求纯绿/纯白背景并开启自动去底）；background=整图底图模式（不去底）。 */
   mode: 'sticker' | 'background';
   defaultPrompt: string;
+  isoPrompt?: string;
   defaultSize?: string;
   defaultCharacterName?: string;
   defaultOutfitName?: string;
@@ -245,6 +247,7 @@ export function AiStickerModal({
   title,
   mode,
   defaultPrompt,
+  isoPrompt,
   defaultSize,
   defaultCharacterName,
   defaultOutfitName,
@@ -274,6 +277,7 @@ export function AiStickerModal({
   const [error, setError] = useState<string>('');
   const [rawDataUrl, setRawDataUrl] = useState<string>('');
   const [previewDataUrl, setPreviewDataUrl] = useState<string>('');
+  useEscapeClose(!galleryPickerOpen && !drawing && !saving, onCancel);
 
   useEffect(() => {
     let alive = true;
@@ -618,6 +622,10 @@ export function AiStickerModal({
           )}
         </div>
 
+        {mode === 'background' && isoPrompt && <div className="cw-chips">
+          <button type="button" className="cw-chip" onClick={() => setPrompt(defaultPrompt)}>平视房间</button>
+          <button type="button" className="cw-chip" onClick={() => setPrompt(isoPrompt)}>2.5D 等轴测微缩小方盒</button>
+        </div>}
         <label className="cw-field">
           <span>
             提示词（{mode === 'sticker' ? '建议保留纯绿或纯白背景描述，出图后可一键自动去底' : '描述房间风格、色调与窗景'}）
@@ -700,10 +708,10 @@ export function AiStickerModal({
                 borderRadius: 10,
                 border: '1px solid var(--cw-border)',
                 backgroundImage:
-                  'linear-gradient(45deg, #e5e7eb 25%, transparent 25%), linear-gradient(-45deg, #e5e7eb 25%, transparent 25%), linear-gradient(45deg, transparent 75%, #e5e7eb 75%), linear-gradient(-45deg, transparent 75%, #e5e7eb 75%)',
+                  'linear-gradient(45deg, var(--cw-border) 25%, transparent 25%), linear-gradient(-45deg, var(--cw-border) 25%, transparent 25%), linear-gradient(45deg, transparent 75%, var(--cw-border) 75%), linear-gradient(-45deg, transparent 75%, var(--cw-border) 75%)',
                 backgroundSize: '16px 16px',
                 backgroundPosition: '0 0, 0 8px, 8px -8px, -8px 0px',
-                backgroundColor: '#ffffff',
+                backgroundColor: 'var(--cw-surface)',
               }}
             >
               <img

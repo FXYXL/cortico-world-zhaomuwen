@@ -2,7 +2,7 @@
  * 当前主会话（session-main.jsonl）图片附件引用体检与安全剥离工具。
  * 仅移除会话上下文中的 context.blobs 引用，完整保留对话正文、记忆库、工坊相册与 data/media 原图。
  */
-import { copyFileSync, existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs';
 import { basename, dirname, join, resolve } from 'node:path';
 
 export interface SessionBlobsStatus {
@@ -13,6 +13,10 @@ export interface SessionBlobsStatus {
   totalBlobs: number;
   studioBlobs: number;
   otherBlobs: number;
+  totalBytes: number;
+  studioBytes: number;
+  otherBytes: number;
+  sizedBlobs: number;
   warning: boolean;
 }
 
@@ -26,6 +30,7 @@ export interface SessionBlobsStripResult {
 }
 
 const WARNING_THRESHOLD = 12;
+const WARNING_BYTES = 8 * 1024 * 1024;
 
 /** 根据插件数据目录定位宿主主会话文件（通常位于上一级目录的 session-main.jsonl）。 */
 export function resolveSessionMainPath(dataDir: string): string {
@@ -40,6 +45,35 @@ function isStudioBlobEntry(blob: unknown): boolean {
   return /^img-\d{6}-/i.test(name) || fallback.includes('工坊生图');
 }
 
+/** 估算或读取单条会话图片引用的真实体积（字节），优先从宿主 media 目录读取磁盘文件大小。 */
+function resolveBlobByteSize(blob: unknown, mediaDir: string): number | null {
+  if (!blob || typeof blob !== 'object') return null;
+  const o = blob as Record<string, unknown>;
+  if (typeof o.size === 'number' && Number.isFinite(o.size) && o.size >= 0) return Math.round(o.size);
+  if (typeof o.byteLength === 'number' && Number.isFinite(o.byteLength) && o.byteLength >= 0) return Math.round(o.byteLength);
+  if (typeof o.handle === 'string') {
+    const match = /^log:([^/\\]+)$/.exec(o.handle.trim());
+    if (match) {
+      const candidate = join(mediaDir, match[1]);
+      try {
+        if (existsSync(candidate)) return statSync(candidate).size;
+      } catch {
+        // 忽略单个已失效或无权访问的媒体文件
+      }
+    }
+  }
+  const inline = typeof o.bytes === 'string' ? o.bytes : typeof o.data === 'string' ? o.data : '';
+  if (inline) {
+    const payload = inline.includes(',') ? inline.slice(inline.indexOf(',') + 1) : inline;
+    const clean = payload.replace(/\s+/g, '');
+    if (clean.length > 0) {
+      const padding = clean.endsWith('==') ? 2 : clean.endsWith('=') ? 1 : 0;
+      return Math.max(0, Math.floor((clean.length * 3) / 4) - padding);
+    }
+  }
+  return null;
+}
+
 function formatDateStamp(now: Date): string {
   const y = now.getFullYear();
   const m = String(now.getMonth() + 1).padStart(2, '0');
@@ -47,7 +81,7 @@ function formatDateStamp(now: Date): string {
   return `${y}${m}${d}`;
 }
 
-/** 只读统计当前主会话上下文中残留的图片/附件引用数量。 */
+/** 只读统计当前主会话上下文中残留的图片/附件引用数量与总体积。 */
 export function inspectSessionBlobs(dataDir: string): SessionBlobsStatus {
   const filePath = resolveSessionMainPath(dataDir);
   if (!existsSync(filePath)) {
@@ -59,15 +93,24 @@ export function inspectSessionBlobs(dataDir: string): SessionBlobsStatus {
       totalBlobs: 0,
       studioBlobs: 0,
       otherBlobs: 0,
+      totalBytes: 0,
+      studioBytes: 0,
+      otherBytes: 0,
+      sizedBlobs: 0,
       warning: false,
     };
   }
+  const mediaDir = join(dirname(filePath), 'media');
   const raw = readFileSync(filePath, 'utf8');
   const lines = raw.split(/\r?\n/).filter((l) => l.trim().length > 0);
   let blobLines = 0;
   let totalBlobs = 0;
   let studioBlobs = 0;
   let otherBlobs = 0;
+  let totalBytes = 0;
+  let studioBytes = 0;
+  let otherBytes = 0;
+  let sizedBlobs = 0;
 
   for (const line of lines) {
     try {
@@ -77,8 +120,16 @@ export function inspectSessionBlobs(dataDir: string): SessionBlobsStatus {
       blobLines += 1;
       for (const b of blobs) {
         totalBlobs += 1;
-        if (isStudioBlobEntry(b)) studioBlobs += 1;
+        const studio = isStudioBlobEntry(b);
+        if (studio) studioBlobs += 1;
         else otherBlobs += 1;
+        const size = resolveBlobByteSize(b, mediaDir);
+        if (size !== null) {
+          sizedBlobs += 1;
+          totalBytes += size;
+          if (studio) studioBytes += size;
+          else otherBytes += size;
+        }
       }
     } catch {
       // 跳过单行损坏记录，不中断统计
@@ -93,7 +144,11 @@ export function inspectSessionBlobs(dataDir: string): SessionBlobsStatus {
     totalBlobs,
     studioBlobs,
     otherBlobs,
-    warning: totalBlobs >= WARNING_THRESHOLD,
+    totalBytes,
+    studioBytes,
+    otherBytes,
+    sizedBlobs,
+    warning: totalBlobs >= WARNING_THRESHOLD || totalBytes >= WARNING_BYTES,
   };
 }
 

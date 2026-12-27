@@ -3,7 +3,7 @@
  * 融合实时昼夜天色/天气、24h 日程自动落位（含外出纸条）、衣柜人设卡透明 Q 版贴纸或内置猫猫/小鲸鱼预设、
  * 6 个实时联动内置热点、自定义新增摆件与点击动作、以及复用生图工坊的「AI 现画去底」闭环。
  */
-import { useCallback, useEffect, useRef, useState, type FormEvent, type PointerEvent as ReactPointerEvent, type WheelEvent as ReactWheelEvent } from 'react';
+import { useMemo, useCallback, useEffect, useRef, useState, type FormEvent, type PointerEvent as ReactPointerEvent, type WheelEvent as ReactWheelEvent } from 'react';
 import {
   fetchFullGalleryImage,
   getFullImageCache,
@@ -48,11 +48,13 @@ import {
 import { toErrorMessage } from '../../api/client';
 import type {
   RoomAction,
+  RoomCharacterInteraction,
+  RoomInteractionResult,
+  RoomSpacePatch,
   RoomFrameMode,
   RoomLayoutPreset,
   RoomObject,
   RoomSnapshot,
-  RoomSpace,
   RoomSpot,
   RoomSpotConfig,
   RoomState,
@@ -64,11 +66,25 @@ import type {
 import { AiStickerModal } from '../../components/AiStickerModal';
 import { GalleryPickerModal } from '../../components/GalleryPickerModal';
 import type { ModuleRuntimeProps } from '../../shell/types';
-import { confirmAction } from '../../utils/hooks';
+import { FocusWidget } from '../focus/FocusWidget';
+import { confirmAction, useEscapeClose } from '../../utils/hooks';
 import { DiningPropMemory } from '../dining/DiningPropMemory';
 import { KeepsakeMemory, SouvenirBadge } from '../outing/KeepsakeMemory';
 import { BUILTIN_ROOM_PROPS, RoomPropSvg, type BuiltinRoomPropMeta } from './RoomPropCatalog';
-import { RoomSceneSvg } from './RoomSceneSvg';
+import { RoomInteractionMenu, RoomStyleControls } from './RoomControls';
+import { RoomSceneSvg, type RoomProjector } from './RoomSceneSvg';
+import { PaginationBar } from '../../components/PaginationBar';
+import { defaultSize } from '../../../room/blueprint.ts';
+import { cameraFrame, dioramaHomeView, isDiorama, isIso } from '../../../room/diorama.ts';
+import { newProp, props3d } from './Room3dPropCatalog';
+import { objectImage, PlacementControls, RoomCabinet } from './RoomCabinet';
+import { WalkingStand } from './WalkingStand';
+import { liveBadges, needsTable } from './diorama/live';
+import { furnitureActions } from './diorama/interaction';
+import { propBurst, type RoomBurst } from './diorama/effects';
+import type { CaptureRef } from './diorama/photo';
+import { placeObject, type AimMode, type LiveAction, type RoomHit } from './diorama/placement';
+import './room.css';
 import { LAYOUT_PRESET_LABELS, RoomSpaceModal } from './RoomSpaceModal';
 
 const FRAME_MODE_LABELS: Record<RoomFrameMode, { label: string; tip: string }> = {
@@ -115,6 +131,7 @@ export function RoomView({
   navigate,
   refreshDashboard,
   petDisplayName,
+  targetId,
 }: ModuleRuntimeProps) {
   const petName = petDisplayName || '她';
   const cachedSnap = getViewCache<RoomSnapshot>('room_snapshot');
@@ -129,11 +146,14 @@ export function RoomView({
   const [drawerTab, setDrawerTab] = useState<'none' | 'style' | 'objects' | 'frame' | 'props' | 'spots'>('none');
   const [noteInput, setNoteInput] = useState<string>('');
   const [addingNote, setAddingNote] = useState<boolean>(false);
+  const notesDrawer = useRef<HTMLDialogElement>(null);
   const markingNotesRead = useRef(false);
   const [newNotesCount, setNewNotesCount] = useState(0);
   const [lightbox, setLightbox] = useState<{ galleryId?: string; url: string; title: string; subtitle?: string } | null>(null);
 
   /** 可视化「装修布局」拖拽模式与实时拖拽临时坐标 */
+  const [propPage, setPropPage] = useState(1);
+  const spotRay = useRef<((x: number, y: number) => RoomHit | undefined) | null>(null);
   const canvasRef = useRef<HTMLElement | null>(null);
   const [decorateMode, setDecorateMode] = useState<boolean>(false);
   const [selectedDecorId, setSelectedDecorId] = useState<string>('');
@@ -142,6 +162,9 @@ export function RoomView({
     id: string;
     x: number;
     y: number;
+    pos3d?: RoomHit['pos'];
+    startX: number;
+    startY: number;
     startClientX: number;
     startClientY: number;
     moved: boolean;
@@ -158,15 +181,44 @@ export function RoomView({
 
   /** 自定义物件编辑器状态 */
   const [editingObj, setEditingObj] = useState<RoomObject | null>(null);
+  const captureRef = useRef<CaptureRef['current']>(null);
+  const immersiveCaptureRef = useRef<CaptureRef['current']>(null);
+  const [capturing, setCapturing] = useState(false);
+  const [burst, setBurst] = useState<RoomBurst>();
+  const burstId = useRef(0);
+  const [cabinetOpen, setCabinetOpen] = useState(false);
+  const [webglFailed, setWebglFailed] = useState(false);
+  const [switching3d, setSwitching3d] = useState(false);
+  const [aiming, setAiming] = useState<{ obj: RoomObject; mode: AimMode; roomId: string; fromCabinet: boolean }>();
   const [pickCoordMode, setPickCoordMode] = useState<boolean>(false);
 
-  /** 多房间切换、新建/管理弹窗与全屏沉浸放大状态 */
-  const viewingRoomIdRef = useRef<string | undefined>(undefined);
+  /** 全屏沉浸放大与默认房间画框展示高度（按视口高度百分比持久化） */
+  const viewingRoomIdRef = useRef<string | undefined>(targetId);
   const [spaceModal, setSpaceModal] = useState<'create' | 'manage' | null>(null);
+  const [interactionAnchor, setInteractionAnchor] = useState<DOMRect | null>(null);
   const [immersiveOpen, setImmersiveOpen] = useState<boolean>(false);
+  const [stageVh, setStageVh] = useState<number>(() => {
+    try {
+      const raw = Number(window.localStorage.getItem('cw_room_stage_vh'));
+      if (Number.isFinite(raw) && raw >= 44 && raw <= 94) return Math.round(raw);
+    } catch {
+      // 无本地存储环境回退默认尺寸
+    }
+    return 66;
+  });
+  const updateStageVh = (next: number) => {
+    const clamped = Math.max(44, Math.min(94, Math.round(next)));
+    setStageVh(clamped);
+    try {
+      window.localStorage.setItem('cw_room_stage_vh', String(clamped));
+    } catch {
+      // 忽略只读存储限制
+    }
+  };
   const [souvenirId, setSouvenirId] = useState('');
   const [diningProp, setDiningProp] = useState<{ dishId: string; label: string; cueText?: string } | null>(null);
   const [stageZoom, setStageZoom] = useState<number>(1);
+  const navigationTimer = useRef<number | undefined>(undefined);
   const toastTimerRef = useRef<number | null>(null);
   const [stagePan, setStagePan] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
   const [panDrag, setPanDrag] = useState<{ startX: number; startY: number; origX: number; origY: number } | null>(null);
@@ -237,9 +289,9 @@ export function RoomView({
   }, [load]);
 
   useEffect(() => {
-    if (!immersiveOpen || souvenirId || diningProp) return;
+    if (!immersiveOpen || cabinetOpen || souvenirId || diningProp || interactionAnchor) return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
+      if (e.key === 'Escape' && !notesDrawer.current?.open) {
         setImmersiveOpen(false);
         setStageZoom(1);
         setStagePan({ x: 0, y: 0 });
@@ -247,7 +299,66 @@ export function RoomView({
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [immersiveOpen, souvenirId, diningProp]);
+  }, [immersiveOpen, cabinetOpen, souvenirId, diningProp, interactionAnchor]);
+
+  const dashboardLive = dashboard?.roomPreview?.live ?? dashboard?.roomLive;
+  useEffect(() => {
+    if (dashboardLive) setSnap(current => current && { ...current, live: dashboardLive });
+  }, [dashboardLive]);
+
+  // 面板常驻时只请求轻量摘要，不重读贴纸、相框或触发留言已读。
+  const autoSync = !!snap && snap.viewingRoom.isoConfig?.ambientMotion !== false;
+  useEffect(() => {
+    let timer: number | undefined;
+    let sequence = 0;
+    const schedule = () => {
+      if (autoSync && !document.hidden) timer = window.setTimeout(sync, 12000);
+    };
+    async function sync() {
+      const ticket = ++sequence;
+      window.clearTimeout(timer);
+      if (document.hidden || ctx.signal.aborted) return;
+      try {
+        const live = await ctx.invoke<RoomSnapshot['live']>('room_live');
+        if (ticket === sequence && live && !ctx.signal.aborted) {
+          setSnap(current => current && JSON.stringify(current.live) !== JSON.stringify(live) ? { ...current, live } : current);
+        }
+      } catch {
+        // 服务暂不可用时保留上次快照。
+      } finally {
+        if (ticket === sequence && !ctx.signal.aborted) schedule();
+      }
+    }
+    schedule();
+    document.addEventListener('visibilitychange', sync);
+    return () => {
+      sequence++;
+      window.clearTimeout(timer);
+      document.removeEventListener('visibilitychange', sync);
+    };
+  }, [ctx, autoSync]);
+
+  const captureRoom = async (ref: CaptureRef) => {
+    if (!snap || capturing) return;
+    setCapturing(true);
+    try {
+      if (!ref.current) throw new Error('房间正在布置中');
+      const dataUrl = ref.current();
+      const { env } = snap;
+      const res = await ctx.invoke<{ ok: boolean; record: StudioGalleryRecord }>('room_capture_gallery', [{
+        dataUrl, roomName: snap.viewingRoom.name, caption: [env.date, env.time, env.weatherText].join(' · '),
+      }]);
+      if (!res.ok) throw new Error('相册暂时无法保存');
+      const overview = getViewCache<StudioImggenOverviewPayload>('imggen_overview');
+      if (overview) setViewCache('imggen_overview', { ...overview, gallery: [res.record, ...overview.gallery] });
+      setGalleryList(prev => [res.record, ...prev]);
+      showToast('已把这帧 3D 盲盒拍进时光相册啦');
+    } catch (err) {
+      showToast('拍照未保存 · ' + toErrorMessage(err));
+    } finally {
+      setCapturing(false);
+    }
+  };
 
   const loadGalleryChoices = useCallback(async () => {
     try {
@@ -299,6 +410,7 @@ export function RoomView({
       if (!ctx.signal.aborted) {
         viewingRoomIdRef.current = updated.viewingRoomId;
         setSnap(updated);
+        setViewCache('room_snapshot', updated);
       }
       if (toast) showToast(toast);
       void refreshDashboard();
@@ -311,10 +423,10 @@ export function RoomView({
 
   /** 保存当前正在查看的房间独立配置（主题、户型壳、暖灯、底图、相框、物件、点位）。 */
   const saveActiveSpace = async (
-    patch: Partial<Omit<RoomSpace, 'id' | 'builtin'>>,
+    patch: RoomSpacePatch,
     toast?: string,
   ) => {
-    if (!snap) return;
+    if (!snap) return false;
     setSaving(true);
     setError('');
     try {
@@ -322,8 +434,33 @@ export function RoomView({
       if (!ctx.signal.aborted) {
         viewingRoomIdRef.current = updated.viewingRoomId;
         setSnap(updated);
+        setViewCache('room_snapshot', updated);
       }
       if (toast) showToast(toast);
+      void refreshDashboard();
+      return true;
+    } catch (err) {
+      setError(toErrorMessage(err));
+      return false;
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const interact = async (input: RoomCharacterInteraction) => {
+    if (!snap || saving) return;
+    setSaving(true);
+    setError('');
+    try {
+      const result = await ctx.invoke<RoomInteractionResult>('room_character_interact', [{ ...input, roomId: snap.viewingRoomId }]);
+      if (ctx.signal.aborted || (viewingRoomIdRef.current && viewingRoomIdRef.current !== snap.viewingRoomId)) return;
+      setSnap(result.snapshot);
+      setViewCache('room_snapshot', result.snapshot);
+      setInteractionAnchor(null);
+      if (input.action === 'pet' || input.action === 'tea' || input.action === 'custom') {
+        setBurst({ id: ++burstId.current, kind: input.action === 'pet' ? 'heart' : input.action === 'tea' ? 'steam' : 'star' });
+      }
+      showToast(result.delivered ? result.message : '互动通知未送达');
       void refreshDashboard();
     } catch (err) {
       setError(toErrorMessage(err));
@@ -392,6 +529,33 @@ export function RoomView({
     }
   };
 
+  const handleSetMain = async (roomId: string) => {
+    const target = snap?.roomsSummary.find(r => r.id === roomId && !r.builtin);
+    if (!target || saving || !await confirmAction(ctx, '设为主房',
+      `确定将「${target.name}」设为主房吗？原主房将移到它的门牌下，两间房的摆件和装修都会保留。`)) return;
+    setSaving(true);
+    try {
+      const updated = await ctx.invoke<RoomSnapshot>('room_set_main_space', [roomId]);
+      if (ctx.signal.aborted) return;
+      viewingRoomIdRef.current = updated.viewingRoomId;
+      setSnap(updated);
+      setViewCache('room_snapshot', updated);
+      setSpaceModal(null);
+      setEditingObj(null);
+      setEditingSpot(null);
+      setSelectedDecorId('');
+      setPickCoordMode(false);
+      setError('');
+      showToast(`「${updated.viewingRoom.name}」已成为主房`);
+      void refreshDashboard();
+    } catch (err) {
+      setSpaceModal(null);
+      setError(toErrorMessage(err));
+    } finally {
+      setSaving(false);
+    }
+  };
+
   const handleDeleteSpace = async (roomId: string) => {
     setSaving(true);
     setError('');
@@ -403,6 +567,7 @@ export function RoomView({
       }
       showToast('已删除该房间');
       void refreshDashboard();
+      return updated.roomsSummary;
     } catch (err) {
       setError(toErrorMessage(err));
     } finally {
@@ -515,6 +680,11 @@ export function RoomView({
       badge: prop.defaultBadge,
       action: prop.defaultAction,
     };
+    if (use3d) {
+      setEditingObj(newObj);
+      startAim(newObj, 'surface');
+      return;
+    }
     await saveActiveSpace(
       { objects: [...snap.viewingRoom.objects, newObj] },
       `已把「${prop.label}」摆进「${snap.viewingRoom.name}」，可直接拖动调整位置～`,
@@ -550,12 +720,12 @@ export function RoomView({
 
   const handleDeleteSpot = async (spotId: string) => {
     if (!snap) return;
-    const nextSpots = snap.viewingRoom.spots.filter((s) => s.id !== spotId || s.builtin);
-    if (nextSpots.length === 0) {
+    const nextSpots = snap.viewingRoom.spots.filter((s) => s.id !== spotId || s.isAway);
+    if (!nextSpots.some(s => !s.isAway)) {
       setError('每个房间至少需保留 1 个可用位置');
       return;
     }
-    await saveActiveSpace({ spots: nextSpots }, '已移除自定义房间位置');
+    await saveActiveSpace({ spots: nextSpots }, '已移除房间位置');
     if (editingSpot?.id === spotId) setEditingSpot(null);
   };
 
@@ -583,10 +753,23 @@ export function RoomView({
       id,
       x: origX,
       y: origY,
+      startX: origX,
+      startY: origY,
       startClientX: e.clientX,
       startClientY: e.clientY,
       moved: false,
     });
+  };
+
+  const standPosition = (e: ReactPointerEvent<HTMLElement>) => {
+    const hit = spotRay.current?.(e.clientX, e.clientY);
+    if (!hit || hit.normal[1] < .9) return;
+    const size = snap?.viewingRoom.isoConfig?.customBlueprint?.roomSize ?? defaultSize;
+    const [px, py, pz] = hit.pos;
+    if (Math.abs(px) > size.width / 2 || Math.abs(pz) > size.depth / 2 || py >= size.height) return;
+    const pos3d: RoomHit['pos'] = [px, Math.max(.04, py), pz];
+    const [x, y] = cameraFrame(undefined, size).project(pos3d);
+    return { x, y, pos3d };
   };
 
   const handleMoveDrag = (e: ReactPointerEvent<HTMLElement>) => {
@@ -594,17 +777,27 @@ export function RoomView({
     const rect = canvasRef.current.getBoundingClientRect();
     if (rect.width <= 0 || rect.height <= 0) return;
     const dist = Math.hypot(e.clientX - dragState.startClientX, e.clientY - dragState.startClientY);
-    const x = Math.round(Math.max(4, Math.min(96, ((e.clientX - rect.left) / rect.width) * 100)) * 10) / 10;
-    const y = Math.round(Math.max(8, Math.min(94, ((e.clientY - rect.top) / rect.height) * 100)) * 10) / 10;
+    if (dragState.kind === 'spot' && spotRay.current) {
+      const position = standPosition(e);
+      if (position) setDragState({ ...dragState, ...position, moved: dragState.moved || dist > 3 });
+      return;
+    }
+    const x = Math.round(Math.max(4, Math.min(96, dragState.startX + (e.clientX - dragState.startClientX) / rect.width * 100 / editZoom)) * 10) / 10;
+    const y = Math.round(Math.max(8, Math.min(94, dragState.startY + (e.clientY - dragState.startClientY) / rect.height * 100 / editZoom)) * 10) / 10;
     setDragState((prev) => (prev ? { ...prev, x, y, moved: prev.moved || dist > 3 } : null));
   };
 
   const handleEndDrag = async (e: ReactPointerEvent<HTMLElement>) => {
     if (!dragState) return;
-    const cur = dragState;
+    const cur = { ...dragState };
     setDragState(null);
     if (e.currentTarget.hasPointerCapture(e.pointerId)) {
       e.currentTarget.releasePointerCapture(e.pointerId);
+    }
+    if (cur.kind === 'spot' && spotRay.current && (cur.moved || Math.hypot(e.clientX - cur.startClientX, e.clientY - cur.startClientY) > 3)) {
+      const position = standPosition(e);
+      if (!position) return showToast('请将站位拖到地板、沙发或床铺等平坦表面');
+      Object.assign(cur, position, { moved: true });
     }
     if (!cur.moved) {
       if (cur.kind === 'spot' && snap) {
@@ -624,24 +817,15 @@ export function RoomView({
         setEditingObj((prev) => (prev ? { ...prev, x: cur.x, y: cur.y } : null));
       }
     } else if (snap) {
-      // 未保存的新增位置草稿直接更新本地编辑坐标，已保存的位置立刻落盘
-      const isSavedSpot = Boolean(snap.viewingRoom.spots.some((s) => s.id === cur.id));
-      if (!isSavedSpot) {
-        if (editingSpot?.id === cur.id) {
-          setEditingSpot((prev) => (prev ? { ...prev, x: cur.x, y: cur.y } : null));
-        }
-        showToast(`已调整新位置坐标到 (${Math.round(cur.x)}%, ${Math.round(cur.y)}%)，点击「保存位置」生效`);
+      const position = { x: cur.x, y: cur.y, pos3d: cur.pos3d };
+      if (editingSpot?.id === cur.id) setEditingSpot({ ...editingSpot, ...position });
+      if (!snap.viewingRoom.spots.some(s => s.id === cur.id)) {
+        showToast('已调整新位置，点击「保存位置」生效');
         return;
       }
-      await saveActiveSpace(
-        {
-          spots: snap.viewingRoom.spots.map((s) => (s.id === cur.id ? { ...s, x: cur.x, y: cur.y } : s)),
-        },
-        '已微调角色落位点坐标',
-      );
-      if (editingSpot?.id === cur.id) {
-        setEditingSpot((prev) => (prev ? { ...prev, x: cur.x, y: cur.y } : null));
-      }
+      await saveActiveSpace({
+        spots: snap.viewingRoom.spots.map(s => s.id === cur.id ? { ...s, ...position } : s),
+      }, '已微调角色落位点坐标');
     }
   };
 
@@ -678,7 +862,7 @@ export function RoomView({
     }
   };
 
-  const runObjectAction = async (obj: RoomObject) => {
+  const runObjectAction = async (obj: Pick<RoomObject, 'id' | 'label' | 'action'>) => {
     if (!snap) return;
     if (obj.id.startsWith('dining:') && dashboard?.builtins?.dining) {
       setDiningProp({
@@ -711,7 +895,9 @@ export function RoomView({
       case 'open_lightbox': {
         const gid = act.galleryId || snap.frame.galleryId;
         if (!gid) {
+          setImmersiveOpen(false);
           setDrawerTab('frame');
+          requestAnimationFrame(() => document.getElementById('cw-room-frame-picker')?.scrollIntoView({ block: 'center' }));
           showToast('相框里还没有挂照片，先挑一张挂上吧');
           return;
         }
@@ -779,10 +965,10 @@ export function RoomView({
     }
   };
 
-  const handleSaveEditingObj = async () => {
-    if (!snap || !editingObj) return;
+  const saveObject = async (editingObj: RoomObject) => {
+    if (!snap || saving) return false;
     const exists = snap.viewingRoom.objects.some((o) => o.id === editingObj.id);
-    await saveActiveSpace(
+    return saveActiveSpace(
       {
         objects: exists
           ? snap.viewingRoom.objects.map((o) => (o.id === editingObj.id ? editingObj : o))
@@ -790,18 +976,152 @@ export function RoomView({
       },
       exists ? `已更新「${editingObj.label}」` : `已将「${editingObj.label}」放进「${snap.viewingRoom.name}」`,
     );
-    setEditingObj(null);
-    setPickCoordMode(false);
+  };
+
+  const handleSaveEditingObj = async () => {
+    if (editingObj && await saveObject(editingObj)) {
+      setEditingObj(null);
+      setPickCoordMode(false);
+    }
   };
 
   const handleDeleteObj = async (id: string) => {
     if (!snap) return;
     await saveActiveSpace(
       { objects: snap.viewingRoom.objects.filter((o) => o.id !== id) },
-      '已移出该自定义摆件',
+      '已移出该摆件',
     );
     if (editingObj?.id === id) setEditingObj(null);
   };
+
+  const handleMoveObj = async (obj: RoomObject, targetRoomId: string) => {
+    if (!snap || saving || targetRoomId === snap.viewingRoomId) return;
+    setSaving(true);
+    setError('');
+    try {
+      const res = await ctx.invoke<{ ok: boolean; targetRoomName: string; snapshot: RoomSnapshot }>(
+        'room_object_move',
+        [snap.viewingRoomId, targetRoomId, obj.id],
+      );
+      if (!ctx.signal.aborted) {
+        viewingRoomIdRef.current = res.snapshot.viewingRoomId;
+        setSnap(res.snapshot);
+        setViewCache('room_snapshot', res.snapshot);
+        if (editingObj?.id === obj.id) setEditingObj(null);
+      }
+      showToast(`已把「${obj.label}」搬到「${res.targetRoomName}」`);
+      void refreshDashboard();
+    } catch (err) {
+      setError(toErrorMessage(err));
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const startAim = (obj: RoomObject, mode: AimMode) => {
+    if (!snap || saving) return;
+    if (dashboard?.builtins?.room3d === false) return showToast('请先在房间左上角切回真 3D，再选择贴放位置');
+    if (webglFailed) return showToast('此设备当前无法使用 3D 贴放');
+    setAiming({ obj, mode, roomId: snap.viewingRoomId, fromCabinet: cabinetOpen });
+    setCabinetOpen(false);
+    setPickCoordMode(false);
+    setDecorateMode(false);
+    setDrawerTab('none');
+    setImmersiveOpen(false);
+    requestAnimationFrame(() => canvasRef.current?.scrollIntoView({ block: 'center' }));
+  };
+  const cancelAim = () => {
+    setAiming(undefined);
+    if (aiming?.fromCabinet) setCabinetOpen(true);
+    else if (editingObj) setDrawerTab('objects');
+  };
+  useEscapeClose(!!aiming, cancelAim);
+  const storeObject = async (obj: RoomObject, shelfIndex?: number) => {
+    const next: RoomObject = { ...obj, visible: true, placement3d: {
+      ...obj.placement3d, mode: 'cabinet', pos: obj.placement3d?.pos ?? [0, 0, 0],
+      shelfIndex, storedInCabinet: shelfIndex === undefined,
+    } };
+    if (await saveObject(next) && editingObj?.id === obj.id) setEditingObj(next);
+  };
+  const followLive = (action: LiveAction) => {
+    switch (action) {
+      case 'leftover':
+      case 'dining': return navigate('dining');
+      case 'letters': return navigate('journal', { subTab: 'letters' });
+      case 'focus': return navigate('todos');
+      case 'outing': return navigate('outing');
+      case 'cabinet_new': return navigate('outing', { subTab: 'keepsakes' });
+    }
+  };
+  useEffect(() => () => window.clearTimeout(navigationTimer.current), [snap?.viewingRoomId, decorateMode, aiming]);
+  const pickObject = async (hit: RoomHit) => {
+    if (!snap || saving) return;
+    window.clearTimeout(navigationTimer.current);
+    // 切换页面会卸载画布，先让点击处的星光展开。
+    const beforeLeaving = (go: () => void) => {
+      if (snap.viewingRoom.isoConfig?.ambientMotion === false) return go();
+      navigationTimer.current = window.setTimeout(go, 230);
+    };
+    if (aiming) {
+      if (aiming.roomId !== snap.viewingRoomId) return;
+      const { obj, mode } = aiming;
+      if (mode === 'standee' && hit.normal[1] <= .94) return showToast('请点击桌面、层板或地板等平坦朝上的位置');
+      const next = { ...obj, visible: true, placement3d: placeObject(obj, mode, hit) };
+      if (await saveObject(next)) {
+        setAiming(undefined);
+        setEditingObj(next);
+      }
+      return;
+    }
+    if (hit.objectId) {
+      const obj = snap.viewingRoom.objects.find(o => o.id === hit.objectId);
+      if (obj) {
+        setBurst({ id: ++burstId.current, pos: hit.pos, kind: propBurst(obj.model3d) });
+        if (obj.action.type === 'navigate') beforeLeaving(() => void runObjectAction(obj));
+        else void runObjectAction(obj);
+      }
+      return;
+    }
+    if (hit.liveAction && hit.liveAction !== 'cabinet_new') return followLive(hit.liveAction);
+    if (hit.cabinet || hit.liveAction === 'cabinet_new') return setCabinetOpen(true);
+    const key = hit.furnitureKey;
+    if (!key || !furnitureActions[key]) return;
+    const { kind, spots, message, name } = furnitureActions[key];
+    setBurst({ id: ++burstId.current, pos: hit.pos, kind });
+    if (key === 'frame') return runObjectAction({ id: key, label: name, action: { type: 'open_lightbox' } });
+    if (key === 'wardrobe_rack' && dashboard?.builtins?.wardrobe) return beforeLeaving(() => navigate('wardrobe'));
+    if (key === 'wardrobe_rack') return runObjectAction({ id: key, label: name, action: { type: 'wear_outfit' } });
+    if (key === 'note_board') return notesDrawer.current?.showModal();
+    if (key === 'lamp') return handleToggleLamp();
+    const kitchen = key === 'kitchen' || key === 'dining';
+    if (kitchen && dashboard?.builtins?.dining) return beforeLeaving(() => navigate('dining'));
+    const spot = spots?.find(id => snap.viewingRoom.spots.some(s => s.id === id && !s.isAway));
+    if (spot && (snap.occupiedRoomId !== snap.viewingRoomId || snap.presence.spot !== spot)) {
+      return handleMoveSpot(spot, snap.viewingRoomId);
+    }
+    if (spot && key === 'desk') return beforeLeaving(() => navigate('journal'));
+    if (kitchen) return showToast('在「配置 → 内置能力」开启朝暮小灶，就能一起做饭啦。');
+    showToast(message && (!spots || spot) ? message : '可以在「角色站位」里对齐或补回这个位置。');
+  };
+  const otherRooms = useMemo(
+    () => (snap?.roomsSummary ?? []).filter((r) => r.id !== snap?.viewingRoomId),
+    [snap?.roomsSummary, snap?.viewingRoomId],
+  );
+  const controls = { saving, aim: startAim, store: storeObject, move: handleMoveObj, otherRooms };
+  const spatial = useMemo(() => {
+    const objects3d = snap?.viewingRoom.objects.filter(o => o.placement3d) ?? [];
+    const objectImages: Record<string, string> = {};
+    if (snap) for (const obj of objects3d) {
+      const src = objectImage(obj, snap.links);
+      if (src) objectImages[obj.id] = src;
+    }
+    return { objects3d, objectImages, roomDate: dashboard?.now?.date || snap?.env.date };
+  }, [snap?.viewingRoom.objects, snap?.links, snap?.env.date, dashboard?.now?.date]);
+  useEffect(() => {
+    setAiming(undefined);
+    setCabinetOpen(false);
+    setWebglFailed(false);
+  }, [snap?.viewingRoomId, snap?.viewingRoom.layoutPreset, !!snap?.backgroundDataUrl, dashboard?.builtins?.room3d]);
 
   const handleUploadRoomAsset = async (dataUrl: string, prefix: string): Promise<string> => {
     const res = await ctx.invoke<{ filename: string }>('room_upload_asset', [{ dataUrl, prefix }]);
@@ -827,6 +1147,11 @@ export function RoomView({
 
   const activeRoom = snap.viewingRoom;
   const isPetInThisRoom = snap.viewingRoomId === snap.occupiedRoomId;
+  const interactions = {
+    hasFrame: !!snap.frame.galleryId, wardrobe: !!dashboard?.builtins?.wardrobe, dining: !!dashboard?.builtins?.dining,
+    current: isPetInThisRoom ? snap.presence.spot : undefined,
+    spots: activeRoom.spots.filter(s => !s.isAway).map(s => s.id),
+  };
   const activeSpotDrag = isPetInThisRoom && dragState?.kind === 'spot' && dragState.id === snap.presence.spot
     ? dragState
     : null;
@@ -835,8 +1160,116 @@ export function RoomView({
         x: activeSpotDrag ? activeSpotDrag.x : snap.presence.x,
         y: activeSpotDrag ? activeSpotDrag.y : snap.presence.y,
         scale: snap.presence.scale,
+        pos3d: activeSpotDrag ? activeSpotDrag.pos3d : snap.presence.pos3d,
       }
     : null;
+  const isoScene = !snap.backgroundDataUrl && isIso(activeRoom.layoutPreset);
+  const diorama = isoScene && isDiorama(activeRoom.layoutPreset);
+  // 装修时相机归位，按首页倍率把指针位移还原到存档坐标。
+  const editZoom = diorama ? dioramaHomeView(activeRoom.isoConfig).zoom : 1;
+  const threeScene = diorama && dashboard?.builtins?.room3d !== false;
+  const switch3d = async (enabled: boolean) => {
+    if (switching3d || !diorama) return;
+    setSwitching3d(true);
+    try {
+      await ctx.invoke('room_set_3d_enabled', [enabled]);
+      if (!ctx.signal.aborted) await refreshDashboard();
+    } catch (err) {
+      if (!ctx.signal.aborted) showToast('房间显示模式切换失败，' + toErrorMessage(err));
+    } finally {
+      setSwitching3d(false);
+    }
+  };
+  const use3d = threeScene && !webglFailed;
+  const newSticker = () => {
+    setPickCoordMode(false);
+    setDrawerTab('objects');
+    setEditingObj({
+      id: `custom-${Date.now().toString(36)}`,
+      label: '我的小摆件',
+      visible: true,
+      x: 56,
+      y: 64,
+      scale: 1,
+      zIndex: 24,
+      badge: 'none',
+      action: { type: 'send_cue', text: '我刚摸了摸房间里的小摆件，来看看它在干嘛～' },
+    });
+  };
+  const add3d = async (prop: typeof props3d[number]) => {
+    const obj = newProp(activeRoom, prop);
+    if (!await saveObject(obj)) return;
+    setDecorateMode(false);
+    setPickCoordMode(false);
+    setEditingObj(obj);
+    setDrawerTab('objects');
+  };
+  const tilt = !aiming && activeRoom.isoConfig?.parallax === true && !decorateMode && !pickCoordMode;
+  const tiltStage = tilt && stageZoom === 1 && !panDrag;
+  const tiltHandlers = {
+    onPointerMove(e: ReactPointerEvent<HTMLElement>) {
+      if (e.pointerType !== 'mouse') return;
+      const rect = e.currentTarget.getBoundingClientRect();
+      const degrees = (ratio: number) => Math.max(-2.5, Math.min(2.5, (ratio - 0.5) * 5)) + 'deg';
+      e.currentTarget.style.setProperty('--cw-room-y', degrees((e.clientX - rect.left) / rect.width));
+      e.currentTarget.style.setProperty('--cw-room-x', degrees(1 - (e.clientY - rect.top) / rect.height));
+    },
+    onPointerLeave(e: ReactPointerEvent<HTMLElement>) {
+      e.currentTarget.style.removeProperty('--cw-room-x');
+      e.currentTarget.style.removeProperty('--cw-room-y');
+    },
+  };
+  const stand = (project: RoomProjector, paused = false) => {
+    if (!charCoords) return null;
+    const motion = activeRoom.isoConfig?.ambientMotion !== false && !paused;
+    return (
+      <WalkingStand key={snap.viewingRoomId} point={charCoords} spot={snap.presence.spot} project={project}
+        iso={isoScene} three={diorama} decorating={decorateMode}
+        walk={diorama && motion && !decorateMode && !dragState && !aiming && !pickCoordMode}>
+        <div className="cw-room-status">
+          {snap.presence.pose === 'sleep' ? 'Zzz… ' : ''}{snap.state.character.focus && !snap.state.character.dining && !snap.state.character.outing
+            ? snap.presence.statusText : snap.presence.activity || snap.presence.statusText}
+        </div>
+        <button type="button" className="cw-room-character" aria-label={`和${petName}互动`} aria-haspopup="dialog"
+          disabled={decorateMode || pickCoordMode || saving}
+          onClick={e => {
+            e.stopPropagation();
+            setInteractionAnchor(e.currentTarget.getBoundingClientRect());
+          }}>
+          {snap.sprite.dataUrl ? <img src={snap.sprite.dataUrl} alt={petName} draggable={false}
+            className={motion ? 'cw-room-breathe' : undefined} /> :
+            <span className="cw-chip">{petName}</span>}
+        </button>
+      </WalkingStand>
+    );
+  };
+  const offsetLivePin = (obj: RoomObject, pos: { x: number; y: number; scale: number }) => {
+    if (activeRoom.layoutPreset !== 'diorama_tatami' && obj.builtinKey === 'desk_journal' && needsTable(snap.live)) pos.y -= 7 * pos.scale;
+    if (obj.builtinKey === 'note_board' && snap.live?.dining?.leftoverCount) pos.y -= 6 * pos.scale;
+  };
+  const badges = liveBadges(snap.live);
+  const pinClass = (obj: RoomObject) => {
+    if (!isoScene || decorateMode || !obj.builtinKey || obj.image) return;
+    const defaults: Record<string, string> = { frame: 'open_lightbox', lamp: 'toggle_lamp', note_board: 'room_note', wardrobe_rack: 'wear_outfit' };
+    if (obj.action.type === 'open_lightbox' && obj.action.galleryId) return 'cw-room-pin';
+    return diorama && defaults[obj.builtinKey] === obj.action.type ? 'cw-room-pin is-mesh' : 'cw-room-pin';
+  };
+  const badgeButton = ({ action, label, hint }: typeof badges[number]) => (
+    <button key={action} type="button" className="cw-room-live" title={hint || label} onClick={() => followLive(action)}>
+      {label}
+    </button>
+  );
+  const visibleObjects = activeRoom.objects.filter(obj => {
+    if (!obj.visible || obj.placement3d?.storedInCabinet) return false;
+    if (!isoScene || decorateMode || obj.image) return true;
+    if (diorama && activeRoom.isoConfig?.customBlueprint?.basePreset === 'empty' && obj.builtinKey && obj.builtinKey !== 'window') return false;
+    const hidden = activeRoom.isoConfig?.hiddenFurniture;
+    if (obj.builtinKey === 'lamp' && hidden?.includes('lamp')) return false;
+    const dining = !activeRoom.isoConfig?.customBlueprint?.basePreset &&
+      (activeRoom.layoutPreset === 'diorama_lounge' || activeRoom.layoutPreset === 'diorama_terrace');
+    if (obj.builtinKey === 'desk_journal' && hidden?.includes(dining ? 'dining' : 'desk')) return false;
+    return true;
+  });
   const selectedDecorObj = decorateMode && selectedDecorId
     ? activeRoom.objects.find((o) => o.id === selectedDecorId) ?? null
     : null;
@@ -865,19 +1298,74 @@ export function RoomView({
     }
   };
 
+  const notesCard = (
+    <section className="cw-card cw-stack-sm" style={{ gap: 10 }}>
+      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+        <b style={{ fontSize: 13.5, display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+          <StickyNote size={14} /> 书桌小纸条板
+          {newNotesCount > 0 && <span className="cw-pill tone-warn">刚收到 {newNotesCount} 张新纸条</span>}
+        </b>
+        <span className="cw-time">共 {snap.state.notes.length} 张</span>
+      </div>
+
+      <form onSubmit={(e) => void handleAddNote(e)} style={{ display: 'flex', gap: 6 }}>
+        <input
+          type="text"
+          className="cw-input"
+          maxLength={200}
+          placeholder={`在书桌上留一张小纸条给${petName}看…`}
+          value={noteInput}
+          onChange={(e) => setNoteInput(e.target.value)}
+        />
+        <button type="submit" className="cw-btn is-sm is-primary" disabled={addingNote || !noteInput.trim()}>
+          <Send size={12} /> 贴上
+        </button>
+      </form>
+
+      {snap.state.notes.length === 0 ? (
+        <div className="cw-time">桌上还没有纸条；写一句留言贴上去，{petName}进房间时就能看到～</div>
+      ) : (
+        <div className="cw-stack-sm" style={{ gap: 6, maxHeight: 170, overflowY: 'auto' }}>
+          {snap.state.notes.slice(0, 8).map((n) => (
+            <div
+              key={n.id}
+              style={{
+                padding: '7px 10px',
+                borderRadius: 8,
+                background: n.by === 'companion' ? 'var(--cw-accent-soft, var(--cw-surface-muted))' : 'var(--cw-surface-muted)',
+                border: '1px solid var(--cw-border)',
+                display: 'flex',
+                justifyContent: 'space-between',
+                alignItems: 'flex-start',
+                gap: 8,
+                fontSize: 12.5,
+              }}
+            >
+              <div style={{ minWidth: 0 }}>
+                <span className="cw-time" style={{ marginRight: 6 }}>
+                  {n.by === 'companion' ? petName : '你'} · {formatShortTime(n.at)}
+                </span>
+                <span>{n.text}</span>
+              </div>
+              <button
+                type="button"
+                className="cw-link-btn"
+                title="撕下这张纸条"
+                onClick={() => void handleDeleteNote(n.id)}
+              >
+                <X size={12} />
+              </button>
+            </div>
+          ))}
+        </div>
+      )}
+    </section>
+  );
   return (
     <div className="cw-stack-sm">
       {/* 顶栏状态与快捷控制条 */}
       <section
-        className="cw-card"
-        style={{
-          padding: '10px 14px',
-          display: 'flex',
-          alignItems: 'center',
-          justifyContent: 'space-between',
-          gap: 10,
-          flexWrap: 'wrap',
-        }}
+        className="cw-card cw-room-toolbar"
       >
         <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', fontSize: 12.5 }}>
           <span className="cw-pill tone-accent" style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
@@ -887,6 +1375,15 @@ export function RoomView({
             <WeatherIcon size={12} /> {snap.env.time} · {snap.env.weatherText}
             {snap.env.temp !== undefined ? ` ${snap.env.temp}℃` : ''}
           </span>
+          {badges.length <= 3 ? badges.map(badgeButton) : <>
+            {badges.slice(0, 2).map(badgeButton)}
+            <details className="cw-room-live-more">
+              <summary className="cw-room-live">还有 {badges.length - 2} 项</summary>
+              <div>{badges.slice(2).map(badgeButton)}</div>
+            </details>
+          </>}
+          {dashboard?.focusNow && <FocusWidget ctx={ctx} dashboard={dashboard} refreshDashboard={refreshDashboard}
+            petDisplayName={petName} reloadRoom={load} />}
           {snap.links.currentOutfit && (
             <span className="cw-pill" style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
               <Shirt size={11} /> {snap.links.currentOutfit}
@@ -894,7 +1391,8 @@ export function RoomView({
           )}
         </div>
 
-        <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+        <div className="cw-room-shortcuts" inert={!!aiming}>
+          {diorama && <button type="button" className="cw-btn is-sm" onClick={() => setCabinetOpen(true)}>✦ 珍藏展示柜</button>}
           <button
             type="button"
             className={`cw-btn is-sm${decorateMode ? ' is-primary' : ''}`}
@@ -930,6 +1428,12 @@ export function RoomView({
             title="开关房间暖光台灯"
           >
             <LampDesk size={13} /> {snap.env.lampOn ? '暖灯开着' : '点亮暖灯'}
+          </button>
+          <button type="button" disabled={saving} className={'cw-btn is-sm' + (snap.env.ceilingLightOn ? ' is-primary' : '')}
+            title="自动模式下，黄昏与夜间亮起，入睡后熄灭。点击切换自动、常开、常关"
+            onClick={() => void saveActiveSpace({ ceilingLightMode: activeRoom.ceilingLightMode === 'on' ? 'off'
+              : activeRoom.ceilingLightMode === 'off' ? 'auto' : 'on' })}>
+            <Sun size={13} /> 顶灯（{activeRoom.ceilingLightMode === 'on' ? '开着' : activeRoom.ceilingLightMode === 'off' ? '已关' : '自动'}）
           </button>
           <button
             type="button"
@@ -1034,7 +1538,7 @@ export function RoomView({
       )}
 
       {error && <div className="cw-banner is-error">{error}</div>}
-      {notice && <div className="cw-banner">{notice}</div>}
+      {notice && !use3d && <div className="cw-banner">{notice}</div>}
 
       {/* 当未开启衣柜或生图工坊时给出暖心联动引导提示 */}
       {!hintDismissed && (!dashboard?.builtins?.wardrobe || !dashboard?.builtins?.imggen) && (
@@ -1072,10 +1576,10 @@ export function RoomView({
               <button type="button" className="cw-btn is-sm is-ghost" onClick={() => setDrawerTab('none')}>收起</button>
             </div>
           </div>
-          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: 10 }}>
-            <div className="cw-stack-sm" style={{ gap: 6 }}>
-              <span style={{ fontSize: 12, fontWeight: 600 }}>2.5D 手账配色 & 矢量户型壳</span>
-              <div className="cw-chips">
+          <div className="cw-room-settings">
+            <div className="cw-room-panel cw-room-palette">
+              <b>配色氛围</b>
+              <div className="cw-room-colors">
                 {(['cream', 'starlight', 'sea'] as RoomTheme[]).map((t) => (
                   <button
                     key={t}
@@ -1087,8 +1591,13 @@ export function RoomView({
                   </button>
                 ))}
               </div>
-              <div className="cw-chips">
-                {(['bedroom', 'living', 'blank'] as RoomLayoutPreset[]).map((preset) => (
+            </div>
+            <div className="cw-room-panel cw-room-layout">
+              <b>房间户型</b>
+              {[true, false].map(spatial => <div key={String(spatial)}>
+                <small>{spatial ? '✨ 5 套盲盒户型均支持 3D 盲盒 / 2.5D 同款轻画双向自动切换' : '轻量 2D / 2.5D 矢量'}</small>
+                <div className="cw-room-layouts">
+                {(Object.keys(LAYOUT_PRESET_LABELS) as RoomLayoutPreset[]).filter(key => isDiorama(key) === spatial).map((preset) => (
                   <button
                     key={preset}
                     type="button"
@@ -1096,10 +1605,14 @@ export function RoomView({
                     title={LAYOUT_PRESET_LABELS[preset].desc}
                     onClick={() => void saveActiveSpace({ layoutPreset: preset, background: { ...activeRoom.background, mode: 'svg' } }, `已切换为「${LAYOUT_PRESET_LABELS[preset].title}」`)}
                   >
-                    {LAYOUT_PRESET_LABELS[preset].title}
+                    {LAYOUT_PRESET_LABELS[preset].title.replace('✨ 3D 微缩盲盒', '')}
                   </button>
                 ))}
-              </div>
+                </div>
+              </div>)}
+            </div>
+            <details className="cw-room-panel cw-room-background" key={activeRoom.layoutPreset} open={!isDiorama(activeRoom.layoutPreset)}>
+              <summary>想改用自定义静态底图 / AI 现画底图？</summary>
               <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', marginTop: 4 }}>
                 <label className="cw-btn is-sm is-ghost" style={{ cursor: 'pointer' }}>
                   <Upload size={12} /> 上传白天/通用底图
@@ -1173,16 +1686,16 @@ export function RoomView({
                   <button
                     type="button"
                     className="cw-btn is-sm is-ghost"
-                    onClick={() => void saveActiveSpace({ background: { ...activeRoom.background, mode: 'svg' } }, '已切回 2.5D 手账矢量房间')}
+                    onClick={() => void saveActiveSpace({ background: { ...activeRoom.background, mode: 'svg' } }, '已切回内置房间')}
                   >
-                    还原矢量房间
+                    还原内置房间
                   </button>
                 )}
               </div>
-            </div>
-
-            <div className="cw-stack-sm" style={{ gap: 6 }}>
-              <span style={{ fontSize: 12, fontWeight: 600 }}>房间 Q 版角色贴纸（当前：{snap.sprite.label}）</span>
+            </details>
+            <div className="cw-room-panel cw-room-source">
+              <b>角色贴纸来源</b>
+              <small>当前使用「{snap.sprite.label}」</small>
               <div className="cw-chips">
                 <button
                   type="button"
@@ -1248,13 +1761,53 @@ export function RoomView({
                 )}
               </div>
             </div>
+            <div className="cw-room-panel cw-room-size-panel">
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                <b>默认画框展示大小（当前 {stageVh}% 视口高）</b>
+                {stageVh !== 66 && (
+                  <button type="button" className="cw-btn is-sm is-ghost" onClick={() => updateStageVh(66)}>
+                    恢复标准 (66%)
+                  </button>
+                )}
+              </div>
+              <div className="cw-chips">
+                {([
+                  [54, '紧凑'],
+                  [66, '标准一屏'],
+                  [78, '舒展'],
+                  [90, '大屏沉浸'],
+                ] as const).map(([val, label]) => (
+                  <button
+                    key={val}
+                    type="button"
+                    className={`cw-chip${Math.abs(stageVh - val) <= 2 ? ' is-active' : ''}`}
+                    onClick={() => updateStageVh(val)}
+                  >
+                    {label} ({val}%)
+                  </button>
+                ))}
+              </div>
+              <label className="cw-room-size-slider">
+                <span>细调画框高度</span>
+                <input
+                  type="range"
+                  min={44}
+                  max={94}
+                  step={2}
+                  value={stageVh}
+                  onChange={(e) => updateStageVh(e.target.valueAsNumber)}
+                />
+              </label>
+              <small>按屏幕高度等比缩放画框，不再截掉底部边角；画布右上角也可随时快捷微调。</small>
+            </div>
+            <RoomStyleControls room={activeRoom} saving={saving} save={saveActiveSpace} />
           </div>
         </section>
       )}
 
       {/* 可折叠抽屉：墙上相框挑照片 & 轮播模式 */}
       {drawerTab === 'frame' && (
-        <section className="cw-card cw-stack-sm" style={{ gap: 8 }}>
+        <section id="cw-room-frame-picker" className="cw-card cw-stack-sm" style={{ gap: 8 }}>
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
             <b style={{ fontSize: 13.5 }}>「{activeRoom.name}」墙上相框挂画与轮播模式</b>
             <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
@@ -1359,17 +1912,7 @@ export function RoomView({
               <button
                 type="button"
                 className="cw-btn is-sm is-primary"
-                onClick={() => setEditingObj({
-                  id: `custom-${Date.now().toString(36)}`,
-                  label: '我的小摆件',
-                  visible: true,
-                  x: 56,
-                  y: 64,
-                  scale: 1,
-                  zIndex: 24,
-                  badge: 'none',
-                  action: { type: 'send_cue', text: '我刚摸了摸房间里的小摆件，来看看它在干嘛～' },
-                })}
+                onClick={newSticker}
               >
                 <Plus size={12} /> 添个新摆件
               </button>
@@ -1545,8 +2088,9 @@ export function RoomView({
                 </div>
               )}
 
-              {/* 坐标、缩放与自定义贴纸图 */}
+              {use3d && !editingObj.builtinKey && <PlacementControls {...controls} obj={editingObj} change={setEditingObj} />}
               <div style={{ display: 'flex', gap: 12, flexWrap: 'wrap', alignItems: 'center', fontSize: 12 }}>
+                {(!use3d || editingObj.builtinKey) && <>
                 <button
                   type="button"
                   className={`cw-btn is-sm${pickCoordMode ? ' is-primary' : ''}`}
@@ -1565,6 +2109,7 @@ export function RoomView({
                     onChange={(e) => setEditingObj({ ...editingObj, scale: Number(e.target.value) })}
                   />
                 </label>
+                </>}
                 <label style={{ display: 'inline-flex', alignItems: 'center', gap: 5, cursor: 'pointer' }}>
                   <input
                     type="checkbox"
@@ -1575,7 +2120,7 @@ export function RoomView({
                 </label>
               </div>
 
-              {!editingObj.builtinKey && (
+              {!editingObj.builtinKey && !editingObj.model3d && (
                 <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
                   <label className="cw-btn is-sm is-ghost" style={{ cursor: 'pointer' }}>
                     <Upload size={12} /> 上传摆件透明图
@@ -1657,13 +2202,23 @@ export function RoomView({
         <section className="cw-card cw-stack-sm" style={{ gap: 10 }}>
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
             <div>
-              <b style={{ fontSize: 13.5 }}>手账小摆件贴纸库（点一下直接摆进房间，并可鼠标拖拽定位）</b>
-              <div className="cw-time">摆进去之后可在「物件与联动」里自由改写它的点击动作、上传自定义贴图或 AI 现画替换。</div>
+              <b style={{ fontSize: 13.5 }}>{use3d ? '✨ 3D 实体摆件库' : '手账小摆件贴纸库（点一下直接摆进房间，并可鼠标拖拽定位）'}</b>
+              <div className="cw-time">{use3d ? '点击摆进房间，再任选水平面落位，或送入珍藏展示柜。' : '可在「物件与联动」里改写点击动作、上传自定义贴图或 AI 现画替换。'}</div>
             </div>
             <button type="button" className="cw-btn is-sm is-ghost" onClick={() => setDrawerTab('none')}>
               收起
             </button>
           </div>
+          {use3d && <><div className="cw-room-library">
+            {props3d.slice((propPage - 1) * 10, propPage * 10).map(prop => <button key={prop.id} title={prop.hover} disabled={saving} type="button" onClick={() => void add3d(prop)}>
+              <span>{prop.icon}</span><b>{prop.label}</b><small>{prop.hint}</small>
+            </button>)}
+          </div>
+            <PaginationBar page={propPage} pageSize={10} totalItems={props3d.length} unitLabel="款" onPageChange={setPropPage} />
+          </>}
+          <details className="cw-room-stickers" key={String(use3d)} open={!use3d}>
+            {use3d && <summary>也想贴一张 2D 贴纸 / AI 现画贴纸？</summary>}
+            <button type="button" className="cw-btn is-sm" onClick={newSticker}>上传或 AI 现画贴纸</button>
           <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(112px, 1fr))', gap: 8 }}>
             {BUILTIN_ROOM_PROPS.map((prop) => (
               <button
@@ -1690,6 +2245,7 @@ export function RoomView({
               </button>
             ))}
           </div>
+          </details>
         </section>
       )}
 
@@ -1698,10 +2254,13 @@ export function RoomView({
         <section className="cw-card cw-stack-sm" style={{ gap: 10 }}>
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
             <div>
-              <b style={{ fontSize: 13.5 }}>房间角落位置管理（内置 5 个 + 可自定义任意扩展）</b>
-              <div className="cw-time">开启「装修布局」后，可直接用鼠标拖动蓝色位置锚点微调角色站位（换了自定义底图也能精准对齐）。</div>
+              <b style={{ fontSize: 13.5 }}>房间角落位置管理</b>
+              <div className="cw-time">装修时拖动蓝色锚点定位，3D 房间会吸附到脚下的地板或家具。仅外出点不可删除，至少保留一个室内位置。</div>
             </div>
             <div style={{ display: 'flex', gap: 6 }}>
+              <button type="button" className="cw-btn is-sm" disabled={saving} onClick={async () => {
+                if (await saveActiveSpace({ resetIsoSpots: true }, '已恢复默认站位，保留自定义角落')) setEditingSpot(null);
+              }}>一键恢复本户型默认点位</button>
               <button
                 type="button"
                 className="cw-btn is-sm is-primary"
@@ -1837,10 +2396,11 @@ export function RoomView({
                       <Move size={12} /> 开启拖拽微调坐标（当前 {Math.round(editingSpot.x)}%, {Math.round(editingSpot.y)}%）
                     </button>
                   )}
-                  {!editingSpot.builtin && activeRoom.spots.some((s) => s.id === editingSpot.id) && (
+                  {!editingSpot.isAway && activeRoom.spots.some((s) => s.id === editingSpot.id) && (
                     <button
                       type="button"
                       className="cw-btn is-sm is-danger"
+                      disabled={saving || activeRoom.spots.filter(s => !s.isAway).length <= 1}
                       onClick={() => void handleDeleteSpot(editingSpot.id)}
                     >
                       <Trash2 size={12} /> 删除此位置
@@ -1866,67 +2426,70 @@ export function RoomView({
         </section>
       )}
 
-      {/* 核心 16:9 2.5D 小房间沉浸画布 */}
+      {/* 小房间沉浸画布 */}
       <section
         ref={canvasRef}
-        className="cw-card"
+        className={aiming ? 'cw-card cw-room-aiming' : tilt ? 'cw-card cw-room-stage cw-room-tilt' : 'cw-card cw-room-stage'}
+        {...(tilt && tiltHandlers)}
         style={{
           padding: 0,
           overflow: 'hidden',
           position: 'relative',
-          aspectRatio: '16 / 9',
-          width: '100%',
-          maxHeight: '64vh',
+          aspectRatio: isoScene ? '4 / 3' : '16 / 9',
+          width: isoScene
+            ? `min(100%, calc(${stageVh}vh * 4 / 3), 1240px)`
+            : `min(100%, calc(${stageVh}vh * 16 / 9))`,
+          marginInline: 'auto',
+          maxHeight: `${stageVh}vh`,
           cursor: pickCoordMode ? 'crosshair' : decorateMode ? 'grab' : 'default',
           outline: decorateMode ? '2px dashed var(--cw-accent)' : 'none',
           outlineOffset: -2,
           userSelect: 'none',
           touchAction: decorateMode ? 'none' : 'auto',
         }}
-        onClick={(e) => {
-          if (decorateMode) {
-            setSelectedDecorId('');
-            return;
-          }
-          if (!pickCoordMode || !editingObj) return;
-          const rect = e.currentTarget.getBoundingClientRect();
-          const x = Math.max(5, Math.min(95, ((e.clientX - rect.left) / rect.width) * 100));
-          const y = Math.max(8, Math.min(92, ((e.clientY - rect.top) / rect.height) * 100));
-          setEditingObj({ ...editingObj, x: Math.round(x * 10) / 10, y: Math.round(y * 10) / 10 });
-          setPickCoordMode(false);
-        }}
+        onClick={() => { if (decorateMode) setSelectedDecorId(''); }}
       >
-        {/* 装修布局模式顶部浮条 + 选中物件微调条；非装修模式右上角悬浮快捷全屏按钮 */}
+        {/* 装修布局模式顶部浮条 + 选中物件微调条；非装修模式右上角悬浮画框缩放与快捷全屏 */}
         {!decorateMode && (
-          <button
-            type="button"
-            onClick={(e) => {
-              e.stopPropagation();
-              setImmersiveOpen(true);
-              setStageZoom(1);
-              setStagePan({ x: 0, y: 0 });
-            }}
-            title="全屏沉浸放大查看（支持滚轮缩放与平移）"
-            style={{
-              position: 'absolute',
-              top: 10,
-              right: 10,
-              zIndex: 42,
-              display: 'inline-flex',
-              alignItems: 'center',
-              gap: 4,
-              padding: '4px 9px',
-              borderRadius: 999,
-              border: '1px solid rgba(255, 255, 255, 0.35)',
-              background: 'rgba(28, 24, 22, 0.56)',
-              color: '#FFFDF8',
-              fontSize: 11.5,
-              cursor: 'pointer',
-              backdropFilter: 'blur(4px)',
-            }}
-          >
-            <Maximize2 size={12} /> 放大
-          </button>
+          <div className="cw-room-stage-tools" onClick={(e) => e.stopPropagation()}>
+            <div className="cw-room-size-pill" title="调节默认房间画框展示大小">
+              <button
+                type="button"
+                aria-label="缩小画框"
+                disabled={stageVh <= 44}
+                onClick={() => updateStageVh(stageVh - 6)}
+              >
+                −
+              </button>
+              <button
+                type="button"
+                title="点击恢复标准一屏大小 (66%)"
+                onClick={() => updateStageVh(66)}
+              >
+                {stageVh}%
+              </button>
+              <button
+                type="button"
+                aria-label="放大画框"
+                disabled={stageVh >= 94}
+                onClick={() => updateStageVh(stageVh + 6)}
+              >
+                +
+              </button>
+            </div>
+            <button
+              type="button"
+              className="cw-room-stage-pill"
+              onClick={() => {
+                setImmersiveOpen(true);
+                setStageZoom(1);
+                setStagePan({ x: 0, y: 0 });
+              }}
+              title="全屏沉浸放大查看（支持滚轮缩放与平移）"
+            >
+              <Maximize2 size={12} /> 放大
+            </button>
+          </div>
         )}
         {decorateMode && (
           <div
@@ -1944,8 +2507,8 @@ export function RoomView({
               flexWrap: 'wrap',
               padding: '6px 10px',
               borderRadius: 10,
-              background: 'rgba(24, 28, 40, 0.84)',
-              color: '#fff',
+              background: 'var(--cw-glass)',
+              color: 'var(--cw-ink)',
               backdropFilter: 'blur(6px)',
               fontSize: 12,
             }}
@@ -1965,7 +2528,7 @@ export function RoomView({
                 >
                   −
                 </button>
-                <span style={{ minWidth: 36, textAlign: 'center', color: '#ffffff' }}>{selectedDecorObj.scale.toFixed(1)}x</span>
+                <span style={{ minWidth: 36, textAlign: 'center', color: 'var(--cw-ink)' }}>{selectedDecorObj.scale.toFixed(1)}x</span>
                 <button
                   type="button"
                   className="cw-room-decor-btn"
@@ -2018,321 +2581,287 @@ export function RoomView({
           </div>
         )}
 
+        {notice && use3d && !immersiveOpen && <div className="cw-room-photo-toast" role="status">{notice}</div>}
         <RoomSceneSvg
+          key={activeRoom.id}
+          {...spatial}
+          interactions={interactions}
+          live={snap.live}
+          captureRef={captureRef}
+          onCapture={captureRoom}
+          capturing={capturing}
+          burst={burst}
+          spotRay={spotRay}
+          aiming={aiming?.mode}
+          onCancelAim={cancelAim}
+          onPick3d={pickObject}
+          onFallback3d={() => { setWebglFailed(true); setAiming(undefined); }}
+          onContext3d={lost => { setWebglFailed(lost); if (lost) setAiming(undefined); }}
+          onSwitch3d={switch3d}
+          switching3d={switching3d}
+          enable3d={dashboard?.builtins?.room3d !== false}
+          disableOrbit={pickCoordMode || decorateMode}
+          paused={immersiveOpen}
           theme={activeRoom.theme}
           layoutPreset={activeRoom.layoutPreset}
+          isoConfig={activeRoom.isoConfig}
           phase={snap.env.phase}
           weatherKind={snap.env.weatherKind}
           lampOn={snap.env.lampOn}
+          ceilingLightOn={snap.env.ceilingLightOn}
           frameDataUrl={snap.frame.dataUrl}
           customBgDataUrl={snap.backgroundDataUrl}
-        />
-
-        {/* 可交互物件与热点层（支持内置手账摆件、上传/AI去底贴纸与文字热点；装修模式下鼠标自由拖拽） */}
-        {activeRoom.objects
-          .filter((o) => o.visible)
-          .map((obj) => {
-            const draggingMe = dragState?.kind === 'object' && dragState.id === obj.id;
-            const posX = draggingMe ? dragState.x : obj.x;
-            const posY = draggingMe ? dragState.y : obj.y;
-            const customImg = obj.image?.kind === 'room_asset'
-              ? snap.links.customAssetDataUrls[obj.image.ref]
-              : obj.image?.kind === 'gallery'
-                ? snap.links.customAssetDataUrls[`gal:${obj.image.ref}`]
-                : undefined;
-            const builtinPropId = obj.image?.kind === 'builtin' ? obj.image.ref : undefined;
-            const badge = badgeTextFor(obj);
-            const isSelected = editingObj?.id === obj.id || (decorateMode && selectedDecorId === obj.id);
-            return (
-              <button
-                key={obj.id}
-                type="button"
-                disabled={pickCoordMode}
-                onPointerDown={(e) => handleStartDrag(e, 'object', obj.id, obj.x, obj.y)}
-                onPointerMove={handleMoveDrag}
-                onPointerUp={(e) => void handleEndDrag(e)}
-                onClick={(e) => {
+        >
+          {project => <>
+            {pickCoordMode && editingObj && (
+              <div style={{ position: 'absolute', inset: 0, zIndex: 61, cursor: 'crosshair' }}
+                onClick={e => {
                   e.stopPropagation();
-                  if (decorateMode) {
-                    setSelectedDecorId(obj.id);
-                    return;
-                  }
-                  void runObjectAction(obj);
-                }}
-                title={decorateMode ? `拖动调整「${obj.label}」位置，点击可微调大小与层级` : `${obj.label}${badge ? `（${badge}）` : ''}`}
-                style={{
-                  position: 'absolute',
-                  left: `${posX}%`,
-                  top: `${posY}%`,
-                  transform: `translate(-50%, -50%) scale(${obj.scale})`,
-                  zIndex: draggingMe ? 50 : obj.zIndex,
-                  border: isSelected ? '2px dashed var(--cw-accent)' : decorateMode ? '1px dashed rgba(120,95,72,0.45)' : 'none',
-                  borderRadius: 10,
-                  background: isSelected ? 'rgba(255, 255, 255, 0.22)' : 'transparent',
-                  padding: 4,
-                  cursor: pickCoordMode ? 'crosshair' : decorateMode ? (draggingMe ? 'grabbing' : 'grab') : 'pointer',
-                  display: 'flex',
-                  flexDirection: 'column',
-                  alignItems: 'center',
-                  gap: 3,
-                }}
-              >
-                {obj.action.type === 'souvenir' && !customImg ? (
-                  <SouvenirBadge label={obj.label} icon={snap.links.souvenirIcons?.[obj.action.keepsakeId]} />
-                ) : builtinPropId ? (
-                  <div style={{ filter: 'drop-shadow(0 5px 8px rgba(40, 30, 20, 0.24))' }}>
-                    <RoomPropSvg propId={builtinPropId} size={74} />
-                  </div>
-                ) : customImg ? (
-                  <img
-                    src={customImg}
-                    alt={obj.label}
-                    draggable={false}
-                    style={{
-                      width: 78,
-                      height: 78,
-                      objectFit: 'contain',
-                      filter: 'drop-shadow(0 5px 8px rgba(40, 30, 20, 0.25))',
+                  const rect = e.currentTarget.getBoundingClientRect();
+                  const pos = project(editingObj, editingObj.builtinKey === 'window' ? 'windowPane' : editingObj.builtinKey);
+                  const x = editingObj.x + ((e.clientX - rect.left) / rect.width * 100 - pos.x) / editZoom;
+                  const y = editingObj.y + ((e.clientY - rect.top) / rect.height * 100 - pos.y) / editZoom;
+                  setEditingObj({ ...editingObj, x: Math.max(5, Math.min(95, Math.round(x * 10) / 10)),
+                    y: Math.max(8, Math.min(92, Math.round(y * 10) / 10)) });
+                  setPickCoordMode(false);
+                }} />
+            )}
+            {/* 可交互物件与热点层（支持内置手账摆件、上传/AI去底贴纸与文字热点；装修模式下鼠标自由拖拽） */}
+            {visibleObjects.map((obj) => {
+                if (diorama && obj.placement3d) return null;
+                const draggingMe = dragState?.kind === 'object' && dragState.id === obj.id;
+                const pos = project(draggingMe ? { ...obj, x: dragState.x, y: dragState.y } : obj, obj.builtinKey === 'window' ? 'windowPane' : obj.builtinKey);
+                if (diorama && !decorateMode) offsetLivePin(obj, pos);
+                const { x: posX, y: posY } = pos;
+                const customImg = obj.image?.kind === 'room_asset'
+                  ? snap.links.customAssetDataUrls[obj.image.ref]
+                  : obj.image?.kind === 'gallery'
+                    ? snap.links.customAssetDataUrls[`gal:${obj.image.ref}`]
+                    : undefined;
+                const builtinPropId = obj.image?.kind === 'builtin' ? obj.image.ref : undefined;
+                const badge = badgeTextFor(obj);
+                const isSelected = editingObj?.id === obj.id || (decorateMode && selectedDecorId === obj.id);
+                return (
+                  <button
+                    key={obj.id}
+                    className={pinClass(obj)}
+                    aria-label={obj.label}
+                    type="button"
+                    disabled={pickCoordMode}
+                    onPointerDown={(e) => handleStartDrag(e, 'object', obj.id, obj.x, obj.y)}
+                    onPointerMove={handleMoveDrag}
+                    onPointerUp={(e) => void handleEndDrag(e)}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      if (decorateMode) {
+                        setSelectedDecorId(obj.id);
+                        return;
+                      }
+                      void runObjectAction(obj);
                     }}
-                  />
-                ) : (
-                  <span
+                    title={decorateMode ? `拖动调整「${obj.label}」位置，点击可微调大小与层级` : `${obj.label}${badge ? `（${badge}）` : ''}`}
                     style={{
+                      position: 'absolute',
+                      left: `${posX}%`,
+                      top: `${posY}%`,
+                      transform: `translate(-50%, -50%) scale(${pos.scale})`,
+                      zIndex: draggingMe ? 50 : obj.zIndex,
+                      border: isSelected ? '2px dashed var(--cw-accent)' : decorateMode ? '1px dashed var(--cw-border-strong)' : 'none',
+                      borderRadius: 10,
+                      background: isSelected ? 'color-mix(in srgb, var(--cw-accent) 22%, transparent)' : 'transparent',
+                      padding: 4,
+                      cursor: pickCoordMode ? 'crosshair' : decorateMode ? (draggingMe ? 'grabbing' : 'grab') : 'pointer',
+                      display: 'flex',
+                      flexDirection: 'column',
+                      alignItems: 'center',
+                      gap: 3,
+                    }}
+                  >
+                    {obj.action.type === 'souvenir' && !customImg ? (
+                      <SouvenirBadge label={obj.label} icon={snap.links.souvenirIcons?.[obj.action.keepsakeId]} />
+                    ) : builtinPropId ? (
+                      <div style={{ filter: 'drop-shadow(0 5px 8px rgba(40, 30, 20, 0.24))' }}>
+                        <RoomPropSvg propId={builtinPropId} size={74} />
+                      </div>
+                    ) : customImg ? (
+                      <img
+                        src={customImg}
+                        alt={obj.label}
+                        draggable={false}
+                        style={{
+                          width: 78,
+                          height: 78,
+                          objectFit: 'contain',
+                          filter: 'drop-shadow(0 5px 8px rgba(40, 30, 20, 0.25))',
+                        }}
+                      />
+                    ) : (
+                      <span
+                        style={{
+                          display: 'inline-flex',
+                          alignItems: 'center',
+                          gap: 4,
+                          padding: '3px 9px',
+                          borderRadius: 999,
+                          fontSize: 11,
+                          fontWeight: 600,
+                          color: 'var(--cw-ink)',
+                          background: 'var(--cw-glass)',
+                          border: '1px solid var(--cw-border-strong)',
+                          boxShadow: 'var(--cw-shadow-md)',
+                          backdropFilter: 'blur(4px)',
+                          whiteSpace: 'nowrap',
+                        }}
+                      >
+                        <span>{obj.label.split('·')[0].trim()}</span>
+                        {badge && (
+                          <span style={{ color: 'var(--cw-accent-strong)', fontWeight: 700 }}>{badge}</span>
+                        )}
+                        {obj.action.type === 'open_url' && <ExternalLink size={10} />}
+                      </span>
+                    )}
+                    {(builtinPropId || customImg) && badge && (
+                      <span
+                        style={{
+                          padding: '1px 7px',
+                          borderRadius: 999,
+                          fontSize: 10,
+                          fontWeight: 600,
+                          color: 'var(--cw-accent-strong)',
+                          background: 'var(--cw-glass)',
+                          border: '1px solid var(--cw-border-strong)',
+                          whiteSpace: 'nowrap',
+                        }}
+                      >
+                        {badge}
+                      </span>
+                    )}
+                  </button>
+                );
+              })}
+
+            {/* 装修模式下展示当前房间所有室内角色落位点锚点（含尚未保存的新增草稿位置，拖动即微调站位） */}
+            {decorateMode && [
+              ...activeRoom.spots.filter((s) => !s.isAway).map((s) => ({ spot: s, isDraft: false })),
+              ...(editingSpot && !editingSpot.isAway && !activeRoom.spots.some((s) => s.id === editingSpot.id)
+                ? [{ spot: editingSpot, isDraft: true }]
+                : []),
+            ].map(({ spot: spotCfg, isDraft }) => {
+                const draggingMe = dragState?.kind === 'spot' && dragState.id === spotCfg.id;
+                const { x: sx, y: sy } = project(draggingMe ? { ...spotCfg, pos3d: dragState.pos3d, x: dragState.x, y: dragState.y } : spotCfg, spotCfg.id);
+                const isCurrent = isPetInThisRoom && snap.presence.spot === spotCfg.id;
+                return (
+                  <button
+                    key={`anchor-${spotCfg.id}`}
+                    type="button"
+                    onPointerCancel={() => setDragState(null)}
+                    onPointerDown={(e) => handleStartDrag(e, 'spot', spotCfg.id, spotCfg.x, spotCfg.y)}
+                    onPointerMove={handleMoveDrag}
+                    onPointerUp={(e) => void handleEndDrag(e)}
+                    onClick={(e) => e.stopPropagation()}
+                    title={
+                      isDraft
+                        ? `拖动调整新位置「${spotCfg.label || '新角落'}」坐标，满意后点上方「保存位置」`
+                        : `拖动调整角色在「${spotCfg.label}」的站位坐标；轻点可编辑关键词与默认姿态`
+                    }
+                    style={{
+                      position: 'absolute',
+                      left: `${sx}%`,
+                      top: `${sy}%`,
+                      transform: 'translate(-50%, -50%)',
+                      zIndex: draggingMe ? 54 : isDraft ? 50 : 45,
                       display: 'inline-flex',
                       alignItems: 'center',
                       gap: 4,
-                      padding: '3px 9px',
+                      padding: '4px 9px',
                       borderRadius: 999,
                       fontSize: 11,
-                      fontWeight: 600,
-                      color: 'var(--cw-ink)',
-                      background: 'rgba(255, 252, 246, 0.86)',
-                      border: '1px solid rgba(120, 95, 72, 0.28)',
-                      boxShadow: '0 2px 8px rgba(45, 32, 20, 0.14)',
-                      backdropFilter: 'blur(4px)',
+                      fontWeight: 700,
+                      color: 'var(--cw-accent-ink)',
+                      background: isDraft ? 'var(--cw-amber)' : isCurrent ? 'var(--cw-plum)' : 'var(--cw-slate)',
+                      border: isDraft ? '2px dashed var(--cw-surface)' : '2px solid var(--cw-surface)',
+                      boxShadow: 'var(--cw-shadow-md)',
+                      cursor: draggingMe ? 'grabbing' : 'grab',
+                      touchAction: 'none',
                       whiteSpace: 'nowrap',
                     }}
                   >
-                    <span>{obj.label.split('·')[0].trim()}</span>
-                    {badge && (
-                      <span style={{ color: 'var(--cw-accent)', fontWeight: 700 }}>{badge}</span>
-                    )}
-                    {obj.action.type === 'open_url' && <ExternalLink size={10} />}
-                  </span>
-                )}
-                {(builtinPropId || customImg) && badge && (
-                  <span
-                    style={{
-                      padding: '1px 7px',
-                      borderRadius: 999,
-                      fontSize: 10,
-                      fontWeight: 600,
-                      color: 'var(--cw-accent)',
-                      background: 'rgba(255, 252, 246, 0.9)',
-                      border: '1px solid rgba(120, 95, 72, 0.22)',
-                      whiteSpace: 'nowrap',
-                    }}
-                  >
-                    {badge}
-                  </span>
-                )}
-              </button>
-            );
-          })}
+                    <MapPin size={11} /> {isDraft ? `[新] ${spotCfg.label || '新角落'}` : spotCfg.label}
+                  </button>
+                );
+              })}
 
-        {/* 装修模式下展示当前房间所有室内角色落位点锚点（含尚未保存的新增草稿位置，拖动即微调站位） */}
-        {decorateMode && [
-          ...activeRoom.spots.filter((s) => !s.isAway).map((s) => ({ spot: s, isDraft: false })),
-          ...(editingSpot && !editingSpot.isAway && !activeRoom.spots.some((s) => s.id === editingSpot.id)
-            ? [{ spot: editingSpot, isDraft: true }]
-            : []),
-        ].map(({ spot: spotCfg, isDraft }) => {
-            const draggingMe = dragState?.kind === 'spot' && dragState.id === spotCfg.id;
-            const sx = draggingMe ? dragState.x : spotCfg.x;
-            const sy = draggingMe ? dragState.y : spotCfg.y;
-            const isCurrent = isPetInThisRoom && snap.presence.spot === spotCfg.id;
-            return (
-              <button
-                key={`anchor-${spotCfg.id}`}
-                type="button"
-                onPointerDown={(e) => handleStartDrag(e, 'spot', spotCfg.id, spotCfg.x, spotCfg.y)}
-                onPointerMove={handleMoveDrag}
-                onPointerUp={(e) => void handleEndDrag(e)}
+            {/* 透明底 Q 版角色本体（或外出时书桌上的外出留言纸条） */}
+            {stand(project, immersiveOpen) ?? (!isPetInThisRoom ? (
+              <div
                 onClick={(e) => e.stopPropagation()}
-                title={
-                  isDraft
-                    ? `拖动调整新位置「${spotCfg.label || '新角落'}」坐标，满意后点上方「保存位置」`
-                    : `拖动调整角色在「${spotCfg.label}」的站位坐标；轻点可编辑关键词与默认姿态`
-                }
                 style={{
                   position: 'absolute',
-                  left: `${sx}%`,
-                  top: `${sy}%`,
-                  transform: 'translate(-50%, -50%)',
-                  zIndex: draggingMe ? 54 : isDraft ? 50 : 45,
-                  display: 'inline-flex',
+                  left: '50%',
+                  bottom: 14,
+                  transform: 'translateX(-50%)',
+                  zIndex: 35,
+                  display: 'flex',
                   alignItems: 'center',
-                  gap: 4,
-                  padding: '4px 9px',
+                  gap: 8,
+                  flexWrap: 'wrap',
+                  padding: '7px 14px',
                   borderRadius: 999,
-                  fontSize: 11,
-                  fontWeight: 700,
-                  color: '#fff',
-                  background: isDraft
-                    ? 'rgba(234, 88, 12, 0.95)'
-                    : isCurrent
-                      ? 'rgba(99, 102, 241, 0.94)'
-                      : 'rgba(59, 130, 246, 0.88)',
-                  border: isDraft ? '2px dashed #fff' : '2px solid #fff',
-                  boxShadow: '0 4px 12px rgba(24, 34, 64, 0.34)',
-                  cursor: draggingMe ? 'grabbing' : 'grab',
-                  whiteSpace: 'nowrap',
+                  background: 'var(--cw-surface)',
+                  color: 'var(--cw-ink)',
+                  border: '1px solid var(--cw-border)',
+                  boxShadow: 'var(--cw-shadow-md)',
+                  fontSize: 12,
+                  backdropFilter: 'blur(6px)',
+                  maxWidth: '92%',
                 }}
               >
-                <MapPin size={11} /> {isDraft ? `[新] ${spotCfg.label || '新角落'}` : spotCfg.label}
-              </button>
-            );
-          })}
-
-        {/* 透明底 Q 版角色本体（或外出时书桌上的外出留言纸条） */}
-        {charCoords ? (
-          <div
-            style={{
-              position: 'absolute',
-              left: `${charCoords.x}%`,
-              top: `${charCoords.y}%`,
-              transform: `translate(-50%, -78%) scale(${charCoords.scale})`,
-              zIndex: 30,
-              transition: activeSpotDrag ? 'none' : 'left 0.7s ease, top 0.7s ease',
-              display: 'flex',
-              flexDirection: 'column',
-              alignItems: 'center',
-              pointerEvents: pickCoordMode || decorateMode ? 'none' : 'auto',
-              opacity: decorateMode ? 0.75 : 1,
-            }}
-          >
-            {/* 角色头上轻状态气泡 */}
-            <div
-              style={{
-                marginBottom: 4,
-                padding: '3px 10px',
-                borderRadius: 999,
-                fontSize: 11.5,
-                fontWeight: 600,
-                background: 'rgba(255, 252, 247, 0.92)',
-                color: 'var(--cw-ink)',
-                border: '1px solid rgba(140, 105, 80, 0.24)',
-                boxShadow: '0 3px 10px rgba(40, 28, 18, 0.14)',
-                maxWidth: 220,
-                overflow: 'hidden',
-                textOverflow: 'ellipsis',
-                whiteSpace: 'nowrap',
-              }}
-            >
-              {snap.presence.pose === 'sleep' ? 'Zzz… ' : ''}{snap.presence.activity || snap.presence.statusText}
-            </div>
-            {snap.sprite.dataUrl ? (
-              <img
-                src={snap.sprite.dataUrl}
-                alt={petName}
-                style={{
-                  width: 'clamp(108px, 17vw, 178px)',
-                  height: 'clamp(108px, 17vw, 178px)',
-                  objectFit: 'contain',
-                  filter: 'drop-shadow(0 8px 12px rgba(42, 30, 20, 0.28))',
-                  display: 'block',
-                }}
-              />
+                <span>
+                  🐾 {petName}此刻在「<b>{snap.presence.roomName}</b> · {snap.presence.spotLabel}」
+                </span>
+                <button
+                  type="button"
+                  className="cw-btn is-sm is-primary"
+                  onClick={() => void handleSwitchRoom(snap.occupiedRoomId)}
+                >
+                  去找{petName} →
+                </button>
+                {activeRoom.spots.some((s) => !s.isAway) && (
+                  <button
+                    type="button"
+                    className="cw-btn is-sm is-ghost"
+                    disabled={saving}
+                    onClick={() => void interact({ action: 'beckon' })}
+                  >
+                    请{petName}来这间房
+                  </button>
+                )}
+              </div>
             ) : (
               <div
                 style={{
-                  width: 84,
-                  height: 84,
-                  borderRadius: '50%',
-                  background: 'var(--cw-surface)',
-                  border: '2px solid var(--cw-accent)',
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'center',
-                  fontSize: 14,
-                  fontWeight: 600,
+                  position: 'absolute',
+                  left: '50%',
+                  top: '54%',
+                  transform: 'translate(-50%, -50%) rotate(-2deg)',
+                  zIndex: 30,
+                  padding: '12px 18px',
+                  borderRadius: 10,
+                  background: 'var(--cw-note)',
+                  color: 'var(--cw-ink)',
+                  border: '1px solid var(--cw-amber)',
+                  boxShadow: 'var(--cw-shadow-md)',
+                  maxWidth: '72%',
+                  fontSize: 13,
+                  lineHeight: 1.5,
                 }}
               >
-                {petName}
+                <div style={{ fontWeight: 700, marginBottom: 4 }}>✉️ 留在桌上的外出纸条</div>
+                <div>{snap.presence.awayNote || `${petName}出门玩去啦，一会儿回来～`}</div>
               </div>
-            )}
-          </div>
-        ) : !isPetInThisRoom ? (
-          <div
-            onClick={(e) => e.stopPropagation()}
-            style={{
-              position: 'absolute',
-              left: '50%',
-              bottom: 14,
-              transform: 'translateX(-50%)',
-              zIndex: 35,
-              display: 'flex',
-              alignItems: 'center',
-              gap: 8,
-              flexWrap: 'wrap',
-              padding: '7px 14px',
-              borderRadius: 999,
-              background: 'rgba(255, 251, 244, 0.92)',
-              color: 'var(--cw-ink)',
-              border: '1px solid rgba(140, 105, 80, 0.28)',
-              boxShadow: '0 6px 18px rgba(40, 28, 16, 0.16)',
-              fontSize: 12,
-              backdropFilter: 'blur(6px)',
-              maxWidth: '92%',
-            }}
-          >
-            <span>
-              🐾 {petName}此刻在「<b>{snap.presence.roomName}</b> · {snap.presence.spotLabel}」
-            </span>
-            <button
-              type="button"
-              className="cw-btn is-sm is-primary"
-              onClick={() => void handleSwitchRoom(snap.occupiedRoomId)}
-            >
-              去找{petName} →
-            </button>
-            {activeRoom.spots.some((s) => !s.isAway) && (
-              <button
-                type="button"
-                className="cw-btn is-sm is-ghost"
-                disabled={saving}
-                onClick={() => {
-                  const first = activeRoom.spots.find((s) => !s.isAway);
-                  if (first) handleMoveSpot(first.id, activeRoom.id);
-                }}
-              >
-                请{petName}来这间房
-              </button>
-            )}
-          </div>
-        ) : (
-          <div
-            style={{
-              position: 'absolute',
-              left: '50%',
-              top: '54%',
-              transform: 'translate(-50%, -50%) rotate(-2deg)',
-              zIndex: 30,
-              padding: '12px 18px',
-              borderRadius: 10,
-              background: '#FFF8D6',
-              color: '#5C442B',
-              border: '1px solid #DFC484',
-              boxShadow: '0 8px 20px rgba(40, 28, 16, 0.18)',
-              maxWidth: '72%',
-              fontSize: 13,
-              lineHeight: 1.5,
-            }}
-          >
-            <div style={{ fontWeight: 700, marginBottom: 4 }}>✉️ 留在桌上的外出纸条</div>
-            <div>{snap.presence.awayNote || `${petName}出门玩去啦，一会儿回来～`}</div>
-          </div>
-        )}
+            ))}
+          </>}
+        </RoomSceneSvg>
       </section>
 
       {/* 下方两栏互动区：左栏切换角落与联动入口，右栏房间小纸条板 */}
@@ -2427,67 +2956,12 @@ export function RoomView({
           </div>
         </section>
 
-        <section id="cw-room-notes-card" className="cw-card cw-stack-sm" style={{ gap: 10 }}>
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-            <b style={{ fontSize: 13.5, display: 'inline-flex', alignItems: 'center', gap: 6 }}>
-              <StickyNote size={14} /> 书桌小纸条板
-              {newNotesCount > 0 && <span className="cw-pill tone-warn">刚收到 {newNotesCount} 张新纸条</span>}
-            </b>
-            <span className="cw-time">共 {snap.state.notes.length} 张</span>
-          </div>
-
-          <form onSubmit={(e) => void handleAddNote(e)} style={{ display: 'flex', gap: 6 }}>
-            <input
-              type="text"
-              className="cw-input"
-              maxLength={200}
-              placeholder={`在书桌上留一张小纸条给${petName}看…`}
-              value={noteInput}
-              onChange={(e) => setNoteInput(e.target.value)}
-            />
-            <button type="submit" className="cw-btn is-sm is-primary" disabled={addingNote || !noteInput.trim()}>
-              <Send size={12} /> 贴上
-            </button>
-          </form>
-
-          {snap.state.notes.length === 0 ? (
-            <div className="cw-time">桌上还没有纸条；写一句留言贴上去，{petName}进房间时就能看到～</div>
-          ) : (
-            <div className="cw-stack-sm" style={{ gap: 6, maxHeight: 170, overflowY: 'auto' }}>
-              {snap.state.notes.slice(0, 8).map((n) => (
-                <div
-                  key={n.id}
-                  style={{
-                    padding: '7px 10px',
-                    borderRadius: 8,
-                    background: n.by === 'companion' ? 'var(--cw-accent-soft, var(--cw-surface-muted))' : 'var(--cw-surface-muted)',
-                    border: '1px solid var(--cw-border)',
-                    display: 'flex',
-                    justifyContent: 'space-between',
-                    alignItems: 'flex-start',
-                    gap: 8,
-                    fontSize: 12.5,
-                  }}
-                >
-                  <div style={{ minWidth: 0 }}>
-                    <span className="cw-time" style={{ marginRight: 6 }}>
-                      {n.by === 'companion' ? petName : '你'} · {formatShortTime(n.at)}
-                    </span>
-                    <span>{n.text}</span>
-                  </div>
-                  <button
-                    type="button"
-                    className="cw-link-btn"
-                    title="撕下这张纸条"
-                    onClick={() => void handleDeleteNote(n.id)}
-                  >
-                    <X size={12} />
-                  </button>
-                </div>
-              ))}
-            </div>
-          )}
-        </section>
+        <div id="cw-room-notes-card">{notesCard}</div>
+        <dialog ref={notesDrawer} className="cw-room-notes-drawer" aria-label="留言纸条"
+          onClick={e => { if (e.target === e.currentTarget) notesDrawer.current?.close(); }}>
+          <button type="button" className="cw-btn is-sm is-ghost" onClick={() => notesDrawer.current?.close()}>收起纸条</button>
+          {notesCard}
+        </dialog>
       </div>
 
       {/* 全屏沉浸放大视口（独立蒙层，顶部留足客户端标题栏安全区，不复用灯箱 img 限制以确保底图严格居中） */}
@@ -2503,7 +2977,7 @@ export function RoomView({
             alignItems: 'center',
             justifyContent: 'center',
             gap: 10,
-            background: 'rgba(18, 15, 13, 0.92)',
+            background: 'var(--cw-lightbox)',
             backdropFilter: 'blur(6px)',
           }}
           onClick={() => {
@@ -2512,6 +2986,7 @@ export function RoomView({
             setStagePan({ x: 0, y: 0 });
           }}
         >
+          {notice && <div className="cw-room-photo-toast" role="status">{notice}</div>}
           {/* 悬浮极简顶栏 */}
           <div
             onClick={(e) => e.stopPropagation()}
@@ -2524,9 +2999,9 @@ export function RoomView({
               flexWrap: 'wrap',
               padding: '7px 12px',
               borderRadius: 12,
-              background: 'rgba(30, 26, 23, 0.88)',
-              border: '1px solid rgba(255, 255, 255, 0.16)',
-              color: '#FAF4EC',
+              background: 'var(--cw-glass)',
+              border: '1px solid var(--cw-border-strong)',
+              color: 'var(--cw-ink)',
               fontSize: 12.5,
             }}
           >
@@ -2537,7 +3012,7 @@ export function RoomView({
                   key={`fs-rm-${rm.id}`}
                   type="button"
                   className="cw-room-decor-btn"
-                  style={rm.id === snap.viewingRoomId ? { background: 'var(--cw-accent)', color: '#fff', borderColor: 'var(--cw-accent)' } : undefined}
+                  style={rm.id === snap.viewingRoomId ? { background: 'var(--cw-accent-strong)', color: 'var(--cw-accent-ink)', borderColor: 'var(--cw-accent)' } : undefined}
                   onClick={() => void handleSwitchRoom(rm.id)}
                 >
                   {rm.isOccupied ? '🐾 ' : ''}{rm.name}
@@ -2569,7 +3044,7 @@ export function RoomView({
               >
                 <ZoomOut size={12} />
               </button>
-              <span style={{ minWidth: 42, textAlign: 'center', color: '#fff' }}>{Math.round(stageZoom * 100)}%</span>
+              <span style={{ minWidth: 42, textAlign: 'center', color: 'var(--cw-ink)' }}>{Math.round(stageZoom * 100)}%</span>
               <button
                 type="button"
                 className="cw-room-decor-btn"
@@ -2644,161 +3119,143 @@ export function RoomView({
             }}
           >
             <div
+              className={tiltStage ? 'cw-room-tilt' : undefined}
+              {...(tiltStage && tiltHandlers)}
               style={{
                 position: 'relative',
-                width: 'min(96vw, 1320px, calc((100vh - 132px) * 16 / 9))',
-                aspectRatio: '16 / 9',
+                width: isoScene ? 'min(96vw, 1320px, calc((100vh - 132px) * 4 / 3))' : 'min(96vw, 1320px, calc((100vh - 132px) * 16 / 9))',
+                aspectRatio: isoScene ? '4 / 3' : '16 / 9',
                 flexShrink: 0,
                 borderRadius: 14,
                 overflow: 'hidden',
                 boxShadow: '0 20px 60px rgba(0, 0, 0, 0.55)',
-                transform: `translate(${stagePan.x}px, ${stagePan.y}px) scale(${stageZoom})`,
+                transform: tiltStage ? undefined : `translate(${stagePan.x}px, ${stagePan.y}px) scale(${stageZoom})`,
                 transformOrigin: 'center center',
                 transition: panDrag ? 'none' : 'transform 0.1s ease-out',
                 userSelect: 'none',
               }}
             >
               <RoomSceneSvg
+                key={activeRoom.id}
+                {...spatial}
+                interactions={interactions}
+                live={snap.live}
+                captureRef={immersiveCaptureRef}
+                onCapture={captureRoom}
+                capturing={capturing}
+                burst={burst}
+                onPick3d={pickObject}
+                onSwitch3d={switch3d}
+                switching3d={switching3d}
+                enable3d={dashboard?.builtins?.room3d !== false}
+                disableOrbit={decorateMode || pickCoordMode || stageZoom > 1}
                 theme={activeRoom.theme}
                 layoutPreset={activeRoom.layoutPreset}
+                isoConfig={activeRoom.isoConfig}
                 phase={snap.env.phase}
                 weatherKind={snap.env.weatherKind}
                 lampOn={snap.env.lampOn}
+                ceilingLightOn={snap.env.ceilingLightOn}
                 frameDataUrl={snap.frame.dataUrl}
                 customBgDataUrl={snap.backgroundDataUrl}
-              />
-              {activeRoom.objects
-                .filter((o) => o.visible)
-                .map((obj) => {
-                  const customImg = obj.image?.kind === 'room_asset'
-                    ? snap.links.customAssetDataUrls[obj.image.ref]
-                    : obj.image?.kind === 'gallery'
-                      ? snap.links.customAssetDataUrls[`gal:${obj.image.ref}`]
-                      : undefined;
-                  const builtinPropId = obj.image?.kind === 'builtin' ? obj.image.ref : undefined;
-                  const badge = badgeTextFor(obj);
-                  return (
-                    <button
-                      key={`fs-obj-${obj.id}`}
-                      type="button"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        void runObjectAction(obj);
-                      }}
-                      title={`${obj.label}${badge ? `（${badge}）` : ''}`}
-                      style={{
-                        position: 'absolute',
-                        left: `${obj.x}%`,
-                        top: `${obj.y}%`,
-                        transform: `translate(-50%, -50%) scale(${obj.scale})`,
-                        zIndex: obj.zIndex,
-                        border: 'none',
-                        borderRadius: 10,
-                        background: 'transparent',
-                        padding: 4,
-                        cursor: 'pointer',
-                        display: 'flex',
-                        flexDirection: 'column',
-                        alignItems: 'center',
-                        gap: 3,
-                      }}
-                    >
-                      {obj.action.type === 'souvenir' && !customImg ? (
-                        <SouvenirBadge label={obj.label} icon={snap.links.souvenirIcons?.[obj.action.keepsakeId]} />
-                      ) : builtinPropId ? (
-                        <div style={{ filter: 'drop-shadow(0 5px 8px rgba(40, 30, 20, 0.24))' }}>
-                          <RoomPropSvg propId={builtinPropId} size={86} />
-                        </div>
-                      ) : customImg ? (
-                        <img
-                          src={customImg}
-                          alt={obj.label}
-                          draggable={false}
-                          style={{
-                            width: 90,
-                            height: 90,
-                            objectFit: 'contain',
-                            filter: 'drop-shadow(0 5px 8px rgba(40, 30, 20, 0.25))',
+              >
+                {project => <>
+                  {visibleObjects.map((obj) => {
+                      if (diorama && obj.placement3d) return null;
+                      const pos = project(obj, obj.builtinKey === 'window' ? 'windowPane' : obj.builtinKey);
+                      if (diorama) offsetLivePin(obj, pos);
+                      const customImg = obj.image?.kind === 'room_asset'
+                        ? snap.links.customAssetDataUrls[obj.image.ref]
+                        : obj.image?.kind === 'gallery'
+                          ? snap.links.customAssetDataUrls[`gal:${obj.image.ref}`]
+                          : undefined;
+                      const builtinPropId = obj.image?.kind === 'builtin' ? obj.image.ref : undefined;
+                      const badge = badgeTextFor(obj);
+                      return (
+                        <button
+                          key={`fs-obj-${obj.id}`}
+                          className={pinClass(obj)}
+                          aria-label={obj.label}
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            void runObjectAction(obj);
                           }}
-                        />
-                      ) : (
-                        <span
+                          title={`${obj.label}${badge ? `（${badge}）` : ''}`}
                           style={{
-                            display: 'inline-flex',
+                            position: 'absolute',
+                            left: `${pos.x}%`,
+                            top: `${pos.y}%`,
+                            transform: `translate(-50%, -50%) scale(${pos.scale})`,
+                            zIndex: obj.zIndex,
+                            border: 'none',
+                            borderRadius: 10,
+                            background: 'transparent',
+                            padding: 4,
+                            cursor: 'pointer',
+                            display: 'flex',
+                            flexDirection: 'column',
                             alignItems: 'center',
-                            gap: 4,
-                            padding: '3px 10px',
-                            borderRadius: 999,
-                            fontSize: 12,
-                            fontWeight: 600,
-                            color: 'var(--cw-ink)',
-                            background: 'rgba(255, 252, 246, 0.88)',
-                            border: '1px solid rgba(120, 95, 72, 0.28)',
-                            boxShadow: '0 2px 8px rgba(45, 32, 20, 0.14)',
-                            whiteSpace: 'nowrap',
+                            gap: 3,
                           }}
                         >
-                          <span>{obj.label.split('·')[0].trim()}</span>
-                          {badge && <span style={{ color: 'var(--cw-accent)', fontWeight: 700 }}>{badge}</span>}
-                        </span>
-                      )}
-                    </button>
-                  );
-                })}
-              {charCoords && (
-                <div
-                  style={{
-                    position: 'absolute',
-                    left: `${charCoords.x}%`,
-                    top: `${charCoords.y}%`,
-                    transform: `translate(-50%, -78%) scale(${charCoords.scale})`,
-                    zIndex: 30,
-                    display: 'flex',
-                    flexDirection: 'column',
-                    alignItems: 'center',
-                  }}
-                >
-                  <div
-                    style={{
-                      marginBottom: 4,
-                      padding: '4px 12px',
-                      borderRadius: 999,
-                      fontSize: 12.5,
-                      fontWeight: 600,
-                      background: 'rgba(255, 252, 247, 0.94)',
-                      color: 'var(--cw-ink)',
-                      border: '1px solid rgba(140, 105, 80, 0.24)',
-                      boxShadow: '0 3px 10px rgba(40, 28, 18, 0.16)',
-                      maxWidth: 260,
-                      overflow: 'hidden',
-                      textOverflow: 'ellipsis',
-                      whiteSpace: 'nowrap',
-                    }}
-                  >
-                    {snap.presence.pose === 'sleep' ? 'Zzz… ' : ''}{snap.presence.activity || snap.presence.statusText}
-                  </div>
-                  {snap.sprite.dataUrl && (
-                    <img
-                      src={snap.sprite.dataUrl}
-                      alt={petName}
-                      draggable={false}
-                      style={{
-                        width: 'clamp(132px, 19vw, 224px)',
-                        height: 'clamp(132px, 19vw, 224px)',
-                        objectFit: 'contain',
-                        filter: 'drop-shadow(0 10px 14px rgba(42, 30, 20, 0.3))',
-                        display: 'block',
-                      }}
-                    />
-                  )}
-                </div>
-              )}
+                          {obj.action.type === 'souvenir' && !customImg ? (
+                            <SouvenirBadge label={obj.label} icon={snap.links.souvenirIcons?.[obj.action.keepsakeId]} />
+                          ) : builtinPropId ? (
+                            <div style={{ filter: 'drop-shadow(0 5px 8px rgba(40, 30, 20, 0.24))' }}>
+                              <RoomPropSvg propId={builtinPropId} size={86} />
+                            </div>
+                          ) : customImg ? (
+                            <img
+                              src={customImg}
+                              alt={obj.label}
+                              draggable={false}
+                              style={{
+                                width: 90,
+                                height: 90,
+                                objectFit: 'contain',
+                                filter: 'drop-shadow(0 5px 8px rgba(40, 30, 20, 0.25))',
+                              }}
+                            />
+                          ) : (
+                            <span
+                              style={{
+                                display: 'inline-flex',
+                                alignItems: 'center',
+                                gap: 4,
+                                padding: '3px 10px',
+                                borderRadius: 999,
+                                fontSize: 12,
+                                fontWeight: 600,
+                                color: 'var(--cw-ink)',
+                                background: 'var(--cw-glass)',
+                                border: '1px solid var(--cw-border-strong)',
+                                boxShadow: 'var(--cw-shadow-md)',
+                                whiteSpace: 'nowrap',
+                              }}
+                            >
+                              <span>{obj.label.split('·')[0].trim()}</span>
+                              {badge && <span style={{ color: 'var(--cw-accent-strong)', fontWeight: 700 }}>{badge}</span>}
+                            </span>
+                          )}
+                        </button>
+                      );
+                    })}
+                  {stand(project)}
+                </>}
+              </RoomSceneSvg>
             </div>
           </div>
         </div>
       )}
 
       {/* 多房间新建 / 管理弹窗 */}
+      {cabinetOpen && <RoomCabinet {...controls} visitShelf={() => followLive('cabinet_new')} snap={snap} error={error} notice={notice}
+        is25d={diorama && dashboard?.builtins?.room3d === false} switching3d={switching3d}
+        onSwitchTo3d={() => void switch3d(true)} close={() => setCabinetOpen(false)}
+        remove={obj => void handleDeleteObj(obj.id)}
+        activate={obj => { setCabinetOpen(false); void runObjectAction(obj); }} />}
+
       {spaceModal && (
         <RoomSpaceModal
           mode={spaceModal}
@@ -2809,6 +3266,7 @@ export function RoomView({
           onCancel={() => setSpaceModal(null)}
           onCreate={handleCreateSpace}
           onUpdate={handleUpdateSpaceMeta}
+          onSetMain={handleSetMain}
           onDelete={handleDeleteSpace}
           onReorder={handleReorderSpaces}
         />
@@ -2878,6 +3336,9 @@ export function RoomView({
         </div>
       )}
 
+      {interactionAnchor && <RoomInteractionMenu anchor={interactionAnchor} snap={snap} saving={saving} error={error}
+        close={() => setInteractionAnchor(null)} send={interact} />}
+
       {/* 复用生图工坊的 AI 现画贴纸 / 房间日夜底图弹窗 */}
       {aiModal && (
         <AiStickerModal
@@ -2892,6 +3353,11 @@ export function RoomView({
           mode={aiModal.kind === 'object_sticker' ? 'sticker' : 'background'}
           galleryCategory={aiModal.kind === 'object_sticker' ? 'room_object' : 'room_bg'}
           defaultSize={aiModal.kind === 'object_sticker' ? '1024x1024' : '1280x768'}
+          isoPrompt={aiModal.kind === 'object_sticker' ? undefined : [
+            `2.5D 等轴测微缩小方盒「${aiModal.roomName || activeRoom.name}」，30° 等轴投影，正交镜头，完整剖面，两面厚墙、菱形地板和立体木托盘，柔和落地投影。`,
+            aiModal.kind === 'bg_night' ? '窗外月夜星光，室内琥珀色暖灯。' : '日光从飘窗斜照进来，清透明亮。',
+            '手绘治愈绘本风，真实木纹与柔软布艺，家具沿墙摆放，中央留出摆件与角色的空间，横幅构图，无人物无文字无水印。',
+          ].join('\n')}
           defaultPrompt={
             aiModal.kind === 'object_sticker'
               ? [

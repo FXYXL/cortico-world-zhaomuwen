@@ -447,7 +447,7 @@ export function MilestoneWall({
       {/* 即将到来 / 倒数日横条 */}
       {upcoming.length > 0 && (
         <div className="cw-milestone-upcoming">
-          <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12.5, fontWeight: 600, color: 'var(--cw-accent)' }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12.5, fontWeight: 600, color: 'var(--cw-accent-strong)' }}>
             <CalendarHeart size={14} /> 即将到来（30 天内）
           </div>
           <div className="cw-chips" style={{ marginTop: 6 }}>

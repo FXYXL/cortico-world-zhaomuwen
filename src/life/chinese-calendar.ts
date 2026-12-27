@@ -137,7 +137,8 @@ function lunarYearDays(year: number): number {
 function solarTermDayOfMonth(year: number, index: number): number {
   const baseUtc = Date.UTC(1900, 0, 6, 2, 5, 0);
   const ms = 31556925974.7 * (year - 1900) + SOLAR_TERM_INFO[index] * 60_000;
-  // 加 8 小时转北京时间后取 UTC 日期
+  // 清明与冬至直接取推算日，与香港天文台公农历对照表校对，另加八小时会使部分年份晚一天。
+  if (index === 6 || index === 23) return new Date(baseUtc + ms).getUTCDate();
   const bj = new Date(baseUtc + ms + 8 * 3_600_000);
   return bj.getUTCDate();
 }

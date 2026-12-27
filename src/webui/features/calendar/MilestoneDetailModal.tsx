@@ -394,7 +394,7 @@ export function MilestoneDetailModal({
                                 <button
                                   type="button"
                                   className="cw-btn is-sm is-ghost"
-                                  style={{ padding: '1px 5px', minHeight: 20, color: 'var(--cw-danger, #c44)' }}
+                                  style={{ padding: '1px 5px', minHeight: 20, color: 'var(--cw-danger)' }}
                                   disabled={submitting || busy}
                                   onClick={() => void handleEntryDelete(n.entryId!)}
                                   title="删除这条续写"

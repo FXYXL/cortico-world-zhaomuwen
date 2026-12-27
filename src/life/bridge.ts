@@ -13,6 +13,7 @@ import { readDiningState, writeDiningState } from '../dining/store.ts';
 import type { DiningMealRecord } from '../dining/types.ts';
 import { buildCalendarDayDetail, buildCalendarMonth } from './calendar.ts';
 import { readOutingState, writeOutingState } from '../outing/store.ts';
+import { readFocusState, writeFocusState } from './focus.ts';
 import type { DeferredOutingSegment, OutingTrip } from '../outing/types.ts';
 import { buildMonthMemoryBook, type MonthBookFormat } from './month-book.ts';
 import { getChineseCalendarDay } from './chinese-calendar.ts';
@@ -99,6 +100,7 @@ import type {
 export interface LifeServiceHost {
   dataDir: string;
   getActiveOuting?: () => Pick<OutingTrip, 'id' | 'placeName' | 'companion'> | null;
+  getActiveFocus?: () => { id: string; taskTitle: string; shieldActive: boolean } | null;
   getActiveDining?: () => { id: string; dishes: string; companion: string } | null;
   tz: () => string;
   cfg: () => CompanionConfig;
@@ -116,7 +118,7 @@ function cleanStr(v: unknown, max: number): string {
   return typeof v === 'string' ? v.replace(/\s+/g, ' ').trim().slice(0, max) : '';
 }
 
-function extractDueDate(raw: unknown): string | undefined {
+export function extractDueDate(raw: unknown): string | undefined {
   const s = String(raw ?? '').trim();
   const match = s.match(/(\d{4})-(\d{1,2})-(\d{1,2})/);
   if (!match) return undefined;
@@ -288,6 +290,43 @@ export class LifeService {
   }
 
   /** 下厨或共餐期间暂缓自然时段切换提醒，待收桌后再温和补推。 */
+  private deferFocusSegment(id: string, plan: DayPlan, now: Date, current: LifePlanItem, previous: LifePlanItem | null) {
+    const state = readFocusState(this.host.dataDir);
+    if (state.active?.id !== id || state.active.status !== 'running' || !state.active.shieldActive) return false;
+    const prior = state.active.deferredSegment;
+    state.active.deferredSegment = {
+      date: plan.date, triggeredAt: now.getTime(), nowHm: minutesToHm(this.nowParts(now).minutes),
+      current, previous, skipped: prior?.date === plan.date ? skippedBefore(prior, current, plan.items) : [],
+    };
+    writeFocusState(this.host.dataDir, state, now.getTime());
+    return true;
+  }
+
+  async flushDeferredFocusSegment(
+    deferred: DeferredOutingSegment | undefined, sessionId: string, now = new Date(), finishNotice?: Promise<boolean>,
+  ) {
+    const cfg = this.host.cfg();
+    if (!deferred || !cfg.lifeEngineEnabled || cfg.lifeSegmentNotifyMode === 'off') return false;
+    const p = this.nowParts(now);
+    if (deferred.date !== p.date) return false;
+    const plan = readDayPlan(this.host.dataDir, p.date);
+    const items = plan && plan.source !== 'pending' ? plan.items : [];
+    const hit = findPlanItemAt(items, p.minutes);
+    const current = p.minutes >= (parseClockMinutes(deferred.current.end) ?? 1440) && hit ? hit.item : deferred.current;
+    const skipped = skippedBefore(deferred, current, items);
+    this.syncSegmentKeyQuietly(plan, now);
+    if (finishNotice) await finishNotice;
+    const text = [
+      `【这是之前的安排】刚才安静陪主人专注时，原定 ${current.start}–${current.end} 在${current.location}「${current.activity}」。`,
+      skipped.length ? '期间还略过了' + skipped.map(s => `${s.start}「${s.activity}」`).join('、') + '。' : '',
+      '按现在的心情接着来就好，不用赶进度，也不用催主人。',
+    ].join('');
+    return this.host.pushInternalEvent('companion.life.moment', text, {
+      date: p.date, start: current.start, end: current.end, activity: current.activity, category: current.category,
+      reason: 'deferred_focus', sessionId, skipped,
+    }, cfg.lifeSegmentNotifyMode === 'debounce' ? 'debounce' : 'flush');
+  }
+
   private deferDiningSegment(id: string, plan: DayPlan, now: Date, current: LifePlanItem, previous: LifePlanItem | null) {
     const state = readDiningState(this.host.dataDir);
     if (state.session?.id !== id) return false;
@@ -558,6 +597,7 @@ export class LifeService {
       source: item.source,
       createdAt: item.createdAt,
       updatedAt: item.updatedAt,
+      completedAt: item.completedAt,
     }));
 
     // 让未完成项优先、有近期截止日优先
@@ -793,11 +833,13 @@ export class LifeService {
         const prevIsSleep = classifyPlanItem(prevItem, caps.categories) === 'asleep';
         // 连续两段都是睡觉时不打扰；从清醒切入入睡轻推一次，进入任意非睡眠段按配置推送
         if (notifyMode !== 'off' && cur && !(curIsSleep && prevIsSleep)) {
-          const outing = this.host.getActiveOuting?.();
-          const dining = !outing ? this.host.getActiveDining?.() : null;
+          const focus = this.host.getActiveFocus?.();
+          const deferredByFocus = focus?.shieldActive && this.deferFocusSegment(focus.id, todayPlan, now, cur, prevItem);
+          const outing = !deferredByFocus && this.host.getActiveOuting?.();
+          const dining = !deferredByFocus && !outing ? this.host.getActiveDining?.() : null;
           const deferredByOuting = Boolean(outing && this.deferOutingSegment(outing.id, todayPlan, now, cur, prevItem));
           const deferredByDining = Boolean(!deferredByOuting && dining && this.deferDiningSegment(dining.id, todayPlan, now, cur, prevItem));
-          if (!deferredByOuting && !deferredByDining) {
+          if (!deferredByFocus && !deferredByOuting && !deferredByDining) {
             await this.pushSegmentMoment(todayPlan, now, 'advance', {
               previous: prevItem,
               trigger: notifyMode === 'debounce' ? 'debounce' : 'flush',
@@ -827,7 +869,7 @@ export class LifeService {
 
     // 3. 白天自由时间档位检查
     const freeSlots = cfg.lifeFreeSlots || '';
-    if (freeSlots.trim()) {
+    if (freeSlots.trim() && !this.host.getActiveFocus?.()?.shieldActive) {
       const actual = readDayActual(this.host.dataDir, p.date);
       const verdict = evaluateFreeTick(actual, todayPlan, {
         nowMinutes: p.minutes,
@@ -1075,7 +1117,7 @@ export class LifeService {
     if (action === 'update' || action === 'append') {
       const rawId = cleanStr(args.id, 64);
       const all = readMilestones(this.host.dataDir);
-      const target = all.find((c) => c.id === rawId || c.id.startsWith(rawId));
+      const target = all.find((c) => c.id === rawId) ?? all.find((c) => rawId && c.id.startsWith(rawId));
       if (!target) return '没找到对应的纪念卡片。';
       const companionNote = cleanStr(args.companionNote, 800);
       if (!companionNote) return '请填写你想写给这张纪念卡片的寄语（companionNote）。';
@@ -2153,6 +2195,16 @@ export class LifeService {
         });
       }
       return { items: this.listUnifiedTodos(), today: p.date };
+    }
+
+    if (method === 'todos_toggle') {
+      const { id, done } = (list[0] ?? {}) as { id?: string; done?: boolean };
+      const items = this.listUnifiedTodos();
+      const item = items.find(t => t.id === id);
+      if (!item || item.status === 'dropped') throw new Error('未找到可更新的待办');
+      const status = (done ?? (item.status === 'open')) ? 'done' : 'open';
+      if (item.status === status) return { items, today: p.date };
+      return this.handlePanelMethod('todos_update', [{ id, track: item.track, status }]);
     }
 
     if (method === 'todos_update') {

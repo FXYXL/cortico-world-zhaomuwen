@@ -169,6 +169,7 @@ export interface UnifiedTodoItem {
   source: 'owner' | 'companion' | 'memory';
   createdAt: string;
   updatedAt: string;
+  completedAt?: string;
   memoryId?: string;
 }
 
@@ -308,6 +309,7 @@ export interface UpcomingMilestone {
 export type CalendarOutingItem = import('../outing/types.ts').OutingTrip;
 
 export interface CalendarDaySummary {
+  focusMinutes?: number;
   diningCount?: number;
   diningSummary?: string[];
   outingCount?: number;
