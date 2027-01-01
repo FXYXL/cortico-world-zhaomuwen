@@ -4,6 +4,11 @@ import type { OutingPhotoRecord, OutingTrip } from '../../api/types.ts';
 import { GalleryPickerModal } from '../../components/GalleryPickerModal.tsx';
 import { postcardSummary, routeText, tripDay } from './presentation.ts';
 import type { OutingProps } from './OutingView.tsx';
+import type { LocalNeighborhoodTrip, NeighborhoodSnapshot } from '../../../neighborhood/shared-types';
+import {
+  nbTripDay, nbTripPhotoCount, NeighborhoodTripCard, NeighborhoodTripReaderDialog, useNeighborhoodTrips,
+} from './NeighborhoodTrips';
+import { RebookPlanModal } from '../neighborhood/RebookPlanModal';
 import {
   confirmDelete, CoverButton, FilterSelect, GiftTags, InteractionBubble, OutingDialog,
   localMinute, PagedGrid, TripMeta, TripPhoto, tripTime,
@@ -263,49 +268,157 @@ export function TripReaderDialog({
   );
 }
 
-export function Trips(props: OutingProps & { initialDate?: string; targetId?: string; notice?: string; error?: string }) {
-  // 画册独立于当前页，房间里的旧拾物也能直接翻到对应的记录。
-  const [reading, setReading] = useState(props.targetId);
+type UnifiedTripItem =
+  | { kind: 'solo'; id: string; sortAt: number; day: string; placeName: string; trip: OutingTrip }
+  | { kind: 'nb'; id: string; sortAt: number; day: string; placeName: string; trip: LocalNeighborhoodTrip };
+
+export function Trips(props: OutingProps & {
+  initialDate?: string; targetId?: string; notice?: string; error?: string; initialSnapshot?: NeighborhoodSnapshot;
+}) {
+  const nbEnabled = props.builtins?.neighborhood === true;
+  const nb = useNeighborhoodTrips(
+    props.ctx,
+    nbEnabled,
+    props.initialSnapshot?.outing?.recentTrips ?? props.neighborhood?.snapshot?.outing?.recentTrips,
+  );
+  const isNbTarget = typeof props.targetId === 'string' && props.targetId.startsWith('nb-trip-');
+  const nbTargetId = isNbTarget ? props.targetId!.slice('nb-trip-'.length) : undefined;
+  const [readingSoloId, setReadingSoloId] = useState(isNbTarget ? undefined : props.targetId);
+  const [readingNbId, setReadingNbId] = useState(nbTargetId);
+  const [rebookId, setRebookId] = useState('');
+  useEffect(() => {
+    setReadingSoloId(isNbTarget ? undefined : props.targetId);
+    setReadingNbId(nbTargetId);
+  }, [isNbTarget, nbTargetId, props.targetId]);
   const [photoId, setPhotoId] = useState<string>();
-  const trip = props.data.trips.find((t) => t.id === reading);
+  const soloTrip = props.data.trips.find((t) => t.id === readingSoloId);
+  const nbTrip = nbEnabled
+    ? nb.trips.find((t) => t.activityId === readingNbId || t.publicResult.activityId === readingNbId)
+    : undefined;
   const [query, setQuery] = useState(props.initialDate ?? '');
   const [filter, setFilter] = useState('全部');
   const [place, setPlace] = useState('');
-  const trips = props.data.trips.filter((t) => {
-    if (place && t.placeName !== place) return false;
+
+  const allItems: UnifiedTripItem[] = [
+    ...props.data.trips.map((t): UnifiedTripItem => ({
+      kind: 'solo',
+      id: t.id,
+      sortAt: t.endedAt || t.startedAt || 0,
+      day: tripDay(t),
+      placeName: t.placeName,
+      trip: t,
+    })),
+    ...(nbEnabled ? nb.trips.map((t): UnifiedTripItem => ({
+      kind: 'nb',
+      id: 'nb-trip-' + t.activityId,
+      sortAt: t.publicResult.finishedAt || t.savedAt || 0,
+      day: nbTripDay(t),
+      placeName: t.publicResult.place.name,
+      trip: t,
+    })) : []),
+  ].sort((a, b) => b.sortAt - a.sortAt);
+
+  const search = query.trim().toLowerCase();
+  const filtered = allItems.filter((item) => {
+    if (place && item.placeName !== place) return false;
+    if (item.kind === 'solo') {
+      const t = item.trip;
+      if (filter === '邻里同游') return false;
+      if (filter === '仅看珍藏' && !t.starred) return false;
+      if (filter === '同游记录' && !t.companion) return false;
+      if (filter === '含旅拍' && !t.photos.some((p) => p.galleryId)) return false;
+      if (!search) return true;
+      return [t.date, item.day, t.placeName, t.weatherText, t.companion, t.outfit, t.mood, t.postcard, t.note,
+        ...t.visited.flatMap((v) => [v.spot, v.note, v.moment]), ...t.keepsakes.flatMap((k) => [k.name, k.category]),
+        ...t.photos.map((p) => p.angle), ...(t.interactions ?? []).flatMap((entry) => [entry.action, entry.text])]
+        .join(' ').toLowerCase().includes(search);
+    }
+    const t = item.trip;
+    const r = t.publicResult;
     if (filter === '仅看珍藏' && !t.starred) return false;
-    if (filter === '同游记录' && !t.companion) return false;
-    if (filter === '含旅拍' && !t.photos.some((p) => p.galleryId)) return false;
-    return [t.date, tripDay(t), t.placeName, t.weatherText, t.companion, t.outfit, t.mood, t.postcard, t.note,
-      ...t.visited.flatMap((v) => [v.spot, v.note, v.moment]), ...t.keepsakes.flatMap((k) => [k.name, k.category]),
-      ...t.photos.map((p) => p.angle), ...(t.interactions ?? []).flatMap((entry) => [entry.action, entry.text])]
-      .join(' ').toLowerCase().includes(query.trim().toLowerCase());
+    if (filter === '含旅拍' && nbTripPhotoCount(t) === 0) return false;
+    // 「同游记录」与「邻里同游」均自然包含多宠同游手账。
+    if (!search) return true;
+    return [
+      item.day, r.title, r.place.name, t.myNote,
+      ...r.participants.map(p => p.displayName),
+      ...(r.ownerJoined === true ? ['你', '主人'] : []),
+      ...r.visited.flatMap(v => [v.spotName, v.moment, ...(v.notes ?? []).map(n => n.text)]),
+      ...r.keepsakes.flatMap(k => [k.name, k.spotName, k.story]),
+    ].join(' ').toLowerCase().includes(search);
   });
+
+  const filterChips = nbEnabled
+    ? ['全部', '仅看珍藏', '同游记录', '邻里同游', '含旅拍']
+    : ['全部', '仅看珍藏', '同游记录', '含旅拍'];
+  const allPlaces = allItems.map(item => item.placeName);
+  const nbFocusIndex = readingNbId
+    ? filtered.findIndex(item => item.kind === 'nb' && (item.trip.activityId === readingNbId || item.trip.publicResult.activityId === readingNbId))
+    : -1;
+  const focusPage = nbFocusIndex >= 0 ? Math.floor(nbFocusIndex / 8) + 1 : undefined;
+
   return (
     <>
       <div className="cw-outing-row cw-outing-filters">
         <div className="cw-chips">
-          {['全部', '仅看珍藏', '同游记录', '含旅拍'].map((label) => (
+          {filterChips.map((label) => (
             <button key={label} className={`cw-chip${filter === label ? ' is-active' : ''}`} aria-pressed={filter === label}
               onClick={() => setFilter(label)}>{label}</button>
           ))}
         </div>
-        <FilterSelect label="全部地点" options={props.data.trips.map((t) => t.placeName)} value={place} change={setPlace} />
-        <input className="cw-input cw-outing-search" type="search" placeholder="搜日期、同行人或笔记…" aria-label="搜索手账"
+        <FilterSelect label="全部地点" options={allPlaces} value={place} change={setPlace} />
+        <input className="cw-input cw-outing-search" type="search" placeholder="搜日期、地点、同行人或笔记…" aria-label="搜索手账"
           value={query} onChange={(e) => setQuery(e.target.value)} />
       </div>
-      <PagedGrid items={trips} unit="趟" pageSize={8} wide initialMode="按月折叠" filters={JSON.stringify([query, filter, place])}
-        modes={{ 按天折叠: tripDay, 按月折叠: (t) => tripDay(t).slice(0, 7).replace('-', ' 年 ') + ' 月' }}
-        render={(item) => <TripCard {...props} trip={item} key={item.id} open={(id) => {
-          setPhotoId(id);
-          setReading(item.id);
-        }} />} />
-      {reading && !trip && <div role="status">这趟手账已不在册。</div>}
-      {trip && (
+      {nbEnabled && nb.notice && <div role="status" className="cw-banner">{nb.notice}</div>}
+      {nbEnabled && nb.error && <div role="alert" className="cw-banner is-error">{nb.error}</div>}
+      {nbEnabled && nb.problem}
+      <PagedGrid
+        items={filtered}
+        unit="趟"
+        pageSize={8}
+        focusPage={focusPage}
+        wide
+        initialMode="按月折叠"
+        filters={JSON.stringify([query, filter, place])}
+        modes={{
+          按天折叠: (item) => item.day,
+          按月折叠: (item) => item.day.slice(0, 7).replace('-', ' 年 ') + ' 月',
+        }}
+        render={(item) => item.kind === 'solo' ? (
+          <TripCard
+            {...props}
+            trip={item.trip}
+            key={item.id}
+            open={(id) => {
+              setPhotoId(id);
+              setReadingSoloId(item.trip.id);
+            }}
+          />
+        ) : (
+          <NeighborhoodTripCard
+            key={item.id}
+            ctx={props.ctx}
+            trip={item.trip}
+            busy={nb.busy}
+            highlighted={Boolean(readingNbId && (item.trip.activityId === readingNbId || item.trip.publicResult.activityId === readingNbId))}
+            open={() => setReadingNbId(item.trip.activityId)}
+            onStar={() => void nb.save({ activityId: item.trip.activityId, starred: !item.trip.starred })}
+            onPromote={() => void nb.promoteMilestone(item.trip.activityId)}
+            onRemove={() => void nb.remove(item.trip)}
+            onRebook={() => setRebookId(item.trip.activityId)}
+          />
+        )}
+      />
+      {readingSoloId && !soloTrip && <div role="status">这趟手账已不在册。</div>}
+      {nbEnabled && readingNbId && nb.loaded && !nbTrip && (
+        <div role="status" className="cw-banner">这篇多宠同游手账已不在本机记录中（可能已被删除或超过本机留存上限）。</div>
+      )}
+      {soloTrip && (
         <TripReaderDialog
-          key={trip.id + ':' + (photoId ?? '')}
+          key={soloTrip.id + ':' + (photoId ?? '')}
           ctx={props.ctx}
-          trip={trip}
+          trip={soloTrip}
           petName={props.petName}
           initialPhotoId={photoId}
           keepsakes={props.data.keepsakes}
@@ -313,10 +426,42 @@ export function Trips(props: OutingProps & { initialDate?: string; targetId?: st
           busy={props.busy}
           notice={props.notice}
           error={props.error}
-          close={() => setReading(undefined)}
+          close={() => setReadingSoloId(undefined)}
         />
       )}
-      {!trips.length && <div className="cw-empty">{props.data.trips.length ? '没找到符合条件的手账。' : '从城中小景出发，回家后这里就会多一张明信片。'}</div>}
+      {nbTrip && (
+        <NeighborhoodTripReaderDialog
+          key={nbTrip.activityId}
+          ctx={props.ctx}
+          petName={props.petName}
+          trip={nbTrip}
+          busy={nb.busy}
+          notice={nb.notice}
+          error={nb.error}
+          canPlaceRoom={props.builtins?.room !== false}
+          close={() => setReadingNbId(undefined)}
+          save={nb.save}
+          promoteMilestone={() => nb.promoteMilestone(nbTrip.activityId)}
+          placeKeepsake={(idx, name) => nb.placeKeepsake(nbTrip.activityId, idx, name)}
+          remove={() => nb.remove(nbTrip)}
+          onRebook={() => setRebookId(nbTrip.activityId)}
+        />
+      )}
+      {rebookId && (
+        <RebookPlanModal
+          key={`outing:${rebookId}`}
+          ctx={props.ctx}
+          kind="outing"
+          activityId={rebookId}
+          onClose={() => setRebookId('')}
+          onProposed={plan => nb.setNotice(`已发出共同约定「${plan.title}」，等待伙伴答复。`)}
+        />
+      )}
+      {!filtered.length && (
+        <div className="cw-empty">
+          {allItems.length ? '没找到符合条件的手账。' : '从城中小景出发，回家后这里就会多一张明信片。'}
+        </div>
+      )}
     </>
   );
 }

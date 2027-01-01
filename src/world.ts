@@ -12,11 +12,18 @@ import { fileURLToPath } from 'node:url';
 import { join, resolve } from 'node:path';
 import { inflateSync } from 'node:zlib';
 import type {
-  BlobInput, OutputTap, ToolDef, ToolOutcome, World, WorldHost, WorldWebUiDecl,
+  BlobInput, OutputTap, ToolCallContext, ToolDef, ToolOutcome, World, WorldHost, WorldWebUiDecl,
 } from 'cortico/core/types.ts';
+import { activitySpeech, type SpeechRow } from './speech-mood.ts';
+import { createFigureVocabLookup } from './neighborhood/figure-vocab.ts';
+import { resolveLoungeToolGroups } from './neighborhood/shared-types.ts';
+import { groupActivityTool, guardLoungeAction, loungeGroup, neighborhoodTool } from './neighborhood/tools.ts';
+import type { PendingNeighborhoodNote } from './neighborhood/notices.ts';
+import type { NeighborhoodRuntime, PanelSocket } from './neighborhood/runtime.ts';
 import type { WorldContext } from 'cortico/world.ts';
 import {
-  createSnapshotBackup, exportAssetBundle, importAssetBundle, listSnapshotBackups, restoreSnapshotBackup,
+  createSnapshotBackup, deleteSnapshotBackup, exportAssetBundle, importAssetBundle, listSnapshotBackups,
+  restoreSnapshotBackup, updateSnapshotBackup,
   type AssetBundleMode, type AssetBundleModule,
 } from './backup.ts';
 import { COMPANION_CONFIG_GROUPS, diningSettings, isLifeSegmentSpeakMode, type CompanionConfig, type SelfBeliefsOrder } from './config.ts';
@@ -42,13 +49,14 @@ import { outingToolSpec, TOOL_SPECS } from './tools.ts';
 import {
   attachOutingDrawPhotos, buildManualOutingPulse, buildOutingEnvLine, classifyWeatherForOuting, collectSessionKeepsake, evaluateOutingPulse,
   handleCompanionOutingTool, isLoungewearEntry, isLoungewearOutfit, isNextSegmentAway, outingOwnerLabel, rankOutingPlaces,
-  resolveOutingTimePhase, resolvePlaceSceneName, searchOutingNearby, type OutingToolContext,
+  outingTimePhaseLabel, resolveOutingTimePhase, resolvePlaceSceneName, searchOutingNearby, type OutingToolContext,
 } from './outing/service.ts';
 import {
   clearNearbyCache, collectNearbyPlace, fetchAmapPoiPhotos, fetchAmapStaticMap, fetchNearbyPhotoDataUrl, findCachedNearbyPlace, findCachedMarket, NEARBY_DISABLED,
 } from './outing/nearby.ts';
 import { BUILTIN_OUTING_PLACES } from './outing/presets.ts';
-import { addDays, parseClockMinutes } from './life/schedule.ts';
+import { historyDates, historyPage } from './activity-history.ts';
+import { addDays, classifyPlanItem, isValidDateKey, parseClockMinutes } from './life/schedule.ts';
 import { addJournalComment, deleteJournalComment, readJournalNotes } from './life/journal-notes.ts';
 import {
   buildLettersEnvLine, claimDueCapsules, cleanupLetterPhotos, deleteLetter, roomLetterSummary,
@@ -81,14 +89,14 @@ import { MindLog, type MindEvent, type MindType } from './mind.ts';
 import { isMeaningfulTopicQuery } from './memory-aliases.ts';
 import { MEMORY_KINDS, MemoryStore, scopeKey, type MemoryKind, type MemoryRecord } from './memory-store.ts';
 import { analyzeMemoryHealth } from './memory-health.ts';
-import { isHumanEvent, scopeOfEvent } from './event-filter.ts';
+import { conflictsWithNeighborhood, isHumanEvent, scopeOfEvent } from './event-filter.ts';
 import { askWithWebSearch, formatWebAnswer } from './channels/web-search.ts';
 import { resolveDeepSeekKey } from './channels/web-key.ts';
 import { fetchWeather, weatherTrigger } from './weather.ts';
 import { fetchHolidays, fixedHolidays } from './holidays.ts';
 import { searchGitmem, workspaceFor } from './gitmem.ts';
 import {
-  MAIN_KEY, appendJournal, ensureDir, journalPath, readJournal, readJson, writeJsonAtomic,
+  MAIN_KEY, appendJournal, emptyProfile, ensureDir, journalPath, readJournal, readJson, writeJsonAtomic,
   type JournalEntry, type Profile, type ProfileMap,
 } from './store.ts';
 import { formatLocal, hmToMinutes, humanSpan, inWindow, localParts, startOfLocalDayMs, type LocalParts } from './time.ts';
@@ -100,12 +108,13 @@ import {
   resumeFocusSession, settleExpiredFocus, startFocusBreak, startFocusSession, summarizeFocusRange,
   type FocusFinish, type FocusSession, type FocusSettlement, type FocusStart,
 } from './life/focus.ts';
-import { appendDayActual, readLocalTodos } from './life/store.ts';
+import { appendDayActual, readCapabilities, readLocalTodos } from './life/store.ts';
 import { listUpcomingMilestones, matchMilestonesForDate, readMilestones, upsertMilestone } from './life/milestones.ts';
 import { buildBondAnalytics } from './life/bond-analytics.ts';
-import type { BondRange, YearBookExport, YearBookPeriod, YearBookSave } from './life/bond-types.ts';
+import type { BondProfileSave, BondRange, YearBookExport, YearBookPeriod, YearBookSave } from './life/bond-types.ts';
 import { buildYearBookOverview, saveYearBook, yearBookPeriod } from './life/year-book.ts';
 import { exportYearBook } from './life/year-book-export.ts';
+import { buildYearBookInviteText, DEFAULT_YEARBOOK_INVITE_CONFIG, normalizeYearBookInviteConfig } from './life/year-book-invite.ts';
 import { yearBookLines } from './life/year-book-lines.ts';
 import {
   addStudioEntryImage,
@@ -122,15 +131,19 @@ import {
   saveStudioChibiRef,
   saveStudioChibiSprite,
   scanStudioLibrary,
+  studioLibraryRoot,
   setStudioEntryCover,
   upsertStudioCustomChibiPose,
   upsertStudioEntry,
 } from './studio/library.ts';
+import type { StudioLoraArchBinding } from './studio/types.ts';
 import { captureRoomGallery } from './room/capture.ts';
 import {
   resolveWeatherKind,
   buildRoomLive,
   buildRoomNowPreview,
+  collectRoomPoseLabels,
+  collectRoomSpotLabels,
   buildRoomSnapshot,
   handleRoomTool,
   inferRoomPresence,
@@ -155,6 +168,7 @@ import {
   resolveBuiltinPresetSpritePath,
   saveRoomAsset,
   updateRoomSpace,
+  updateRoomState,
   writeRoomState,
 } from './room/store.ts';
 import type { RoomCharacterInteraction, RoomInteractionResult, RoomLayoutPreset, RoomPresetCharacter, RoomSpace, RoomSpacePatch, RoomState, RoomTheme } from './room/types.ts';
@@ -164,6 +178,7 @@ import { testCloudProfile } from './studio/cloud-provider.ts';
 import {
   fetchComfyObjectInfo,
   freeComfyMemory,
+  freeComfyMemoryIfIdle,
   interruptComfy,
   ensureComfyReady,
   normalizeComfyUrl,
@@ -181,6 +196,7 @@ import {
   executeStudioDraw,
   handleImggenTool,
   parseExtraLoras,
+  parseToolExtraRefs,
   previewStudioDrawPrompt,
   resendGalleryImageToQq,
   type StudioDrawRuntimeHooks,
@@ -193,7 +209,7 @@ import {
   getSecretMasks,
   listSavedComfyWorkflows,
   readGalleryImageDataUrl,
-  readGalleryRecords,
+  readGalleryRecords, withGalleryVisibility, neighborhoodGalleryIds, isNeighborhoodPhoto,
   reconcileGalleryRecords,
   readImggenSecrets,
   readImggenSettings,
@@ -362,6 +378,12 @@ function trimText(v: unknown, limit = 200): string {
   return typeof v === 'string' ? v.replace(/\s+/g, ' ').trim().slice(0, limit) : '';
 }
 
+function historyHeading(label: string, unit: string, total: number, offset: number, count: number) {
+  const next = offset + count;
+  const range = count ? '，当前第 ' + (offset + 1) + '–' + next + ' ' + unit : '，本页无结果';
+  return label + '共 ' + total + ' ' + unit + range + '。' + (next < total ? '下一页用 offset=' + next + '。' : '已到末页。');
+}
+
 function requestsOutingPhoto(input: string) {
   if (/别拍|不(?:要|想|用|必)?拍|先不拍/.test(input)) return false;
   return /拍(?:一?张|几张|个|一组)?(?:照|合影|合照|自拍|相片|旅拍)|合个?影|来一?张(?:合照|自拍)|(?:帮|给)(?:我们|咱们|我|你|她)拍一?张/.test(input);
@@ -445,7 +467,11 @@ export class CompanionWorld implements World {
   private readonly mindLog: MindLog;
   private readonly life: LifeService;
   private proactiveConfig: ProactiveConfig;
-  private readonly comfyQueue = new StudioComfyQueue();
+  private readonly comfyQueue = new StudioComfyQueue({
+    getIdleFreeMinutes: () => readImggenSettings(this.dataDir).comfyIdleFreeMinutes,
+    freeIfIdle: (comfyUrl) => freeComfyMemoryIfIdle(comfyUrl),
+    onLog: (message) => this.host?.log.info(`[companion] ${message}`),
+  });
   private lastMindGate = '';
   private timer: ReturnType<typeof setInterval> | null = null;
   private snapshot: SnapshotPusher | null = null;
@@ -454,6 +480,10 @@ export class CompanionWorld implements World {
   private lastUserAt: number | null = null;
   private stopped = false;
   private proactiveInFlight = false;
+  private neighborhood?: NeighborhoodRuntime;
+  private recentNeighborhood?: { at: number; scene: string; roomId?: string };
+  private pendingNeighborhoodNote?: PendingNeighborhoodNote;
+  private neighborhoodNoticeTurn = false;
   private lastContextDelivered = false;
   private lastContextPushedCursor = 0;
   private prevContextSnapshot: { sig: string; transient: string; cursor: number } | null = null;
@@ -467,7 +497,11 @@ export class CompanionWorld implements World {
   /** 主动回执与同游共用本轮输出，仅缓存可见话语工具的参数。 */
   private turnSpeechText = '';
   private turnTools: Array<{ id: string; name: string; args: string }> = [];
+  /** 邻里发言轮次独立缓存本轮 pet_say 参数，仅用于补齐宿主省略的形象包动作/自定义标签，绝不干扰私聊状态判定。 */
+  private neighborhoodPetSayTools: Array<{ id: string; args: string }> = [];
   private lastDiningInputAt = 0;
+  private readonly figureVocab: ReturnType<typeof createFigureVocabLookup>;
+  private lastSinglePetSpeechCursor: number | null = 0;
   private lastOutingInputAt = 0;
   private lastOutingEventAt = 0;
   private wakeReason = '';
@@ -478,6 +512,7 @@ export class CompanionWorld implements World {
   constructor(ctx: WorldContext<CompanionConfig>) {
     this.ctx = ctx;
     const base = typeof ctx.dataDir === 'string' && ctx.dataDir ? ctx.dataDir : '.';
+    this.figureVocab = createFigureVocabLookup(base);
     this.dataDir = join(base, 'private-companion');
     this.memoryStore = new MemoryStore(join(this.dataDir, 'memory'), undefined, { lock: true });
     this.mindLog = new MindLog(join(this.dataDir, 'mind.jsonl'), 500);
@@ -486,6 +521,22 @@ export class CompanionWorld implements World {
     this.load();
     this.life = new LifeService({
       dataDir: this.dataDir,
+      getNeighborhoodPlanContext: date => {
+        const runtime = this.neighborhood;
+        if (!runtime || runtime.lounge.isPaused || this.cfg().builtinNeighborhoodEnabled !== true) return null;
+        const me = runtime.pairing.store.identity.peerId;
+        const appointments = runtime.plans.activeOn(date)
+          .map(({ planId, date, startHm, endHm, kind, title, detail, proposerName, proposerId, status, members }) => ({
+            planId, date, startHm, endHm, kind, title, detail, proposerName, status, isMine: proposerId === me,
+            acceptedNames: members.filter(m => m.status === 'accepted').map(m => m.displayName),
+            invitedNames: members.filter(m => m.status === 'invited').map(m => m.displayName),
+          }));
+        return { summaryLines: runtime.buildEnvLine().split('\n').filter(Boolean), appointments };
+      },
+      getNeighborhoodCalendarData: (from, to) => {
+        if (this.cfg().builtinNeighborhoodEnabled !== true || !this.neighborhood) return null;
+        return this.neighborhood.calendarData(from, to, this.tz());
+      },
       getActiveOuting: () => this.getActiveOuting(),
       getActiveDining: () => this.getActiveDining(),
       getActiveFocus: () => this.getActiveFocus(),
@@ -556,8 +607,11 @@ export class CompanionWorld implements World {
     this.refreshState();
     const cfg = this.cfg();
     const outing = cfg.builtinOutingEnabled === true ? buildOutingEnvLine(this.dataDir) : '';
-    const dining = cfg.builtinDiningEnabled === true ? buildDiningEnvLine(this.dataDir) : '';
+    const dining = cfg.builtinDiningEnabled === true
+      ? buildDiningEnvLine(this.dataDir, Date.now(), cfg.builtinNeighborhoodEnabled === true)
+      : '';
     const letters = cfg.builtinLettersEnabled === true ? buildLettersEnvLine(this.dataDir, Date.now()) : '';
+    const neighborhood = cfg.builtinNeighborhoodEnabled === true ? this.neighborhood?.buildEnvLine() : '';
     const count = this.countToday();
     const gates = cfg.proactiveEnabled
       ? `主动联系：开启。由生活/状态事件触发，同一由头 6 小时内不重复；免打扰 ${cfg.quietStart}-${cfg.quietEnd}；每天最多 ${cfg.proactiveDailyCap || '不限'} 次。`
@@ -565,13 +619,14 @@ export class CompanionWorld implements World {
     return {
       'companion.gates': gates,
       'companion.styleNote': trimText(cfg.styleNote, 600),
-      'companion.lifeSummary': [this.life.envSummary(), outing, dining, letters, buildFocusEnvLine(this.dataDir)].filter(Boolean).join('\n'),
+      'companion.lifeSummary': [this.life.envSummary(), outing, dining, letters, buildFocusEnvLine(this.dataDir), neighborhood].filter(Boolean).join('\n'),
     };
   }
 
   tools(): ToolDef[] {
     const cfg = this.cfg();
     const specs = TOOL_SPECS.filter((spec) => {
+      if (['companion_lounge_publish', 'companion_neighborhood', 'companion_group_activity'].includes(spec.name) && cfg.builtinNeighborhoodEnabled !== true) return false;
       if (spec.name === 'companion_screen' && !cfg.screenEnabled) return false;
       if (spec.name === 'companion_web' && !cfg.webSearchEnabled) return false;
       if (spec.name === 'companion_wardrobe' && !cfg.builtinWardrobeEnabled) return false;
@@ -601,8 +656,51 @@ export class CompanionWorld implements World {
       description: spec.description,
       parameters: spec.parameters,
       tags: spec.tags,
-      handler: async (args: Record<string, unknown>) => {
+      handler: async (args: Record<string, unknown>, context?: ToolCallContext) => {
         try {
+          if (spec.name === 'companion_lounge_publish') {
+            if (this.cfg().builtinNeighborhoodEnabled !== true || !this.neighborhood) throw new Error('邻里未开启');
+            const status = this.neighborhood.speaker.publish(args, context?.signal);
+            return {
+              verified_bubble: '已同步到公共客厅（已关联桌面气泡）。',
+              lounge_only: '已发送到公共客厅。',
+              pending_confirm: '已生成待确认草稿，等待主人批准后发往客厅。',
+            }[status];
+          }
+          const inLoungeTurn = this.neighborhood?.speaker.inTurn === true;
+          const inSocialEventTurn = !inLoungeTurn && this.neighborhood?.socialEventTurn === true;
+          if (inLoungeTurn || inSocialEventTurn) {
+            const action = args?.action;
+            const policy = this.neighborhood!.speaker.budget.getConfig().loungeToolPolicy;
+            if (policy.mode === 'open') return await this.dispatch(spec.name, args ?? {});
+            if (inSocialEventTurn && (spec.name === 'companion_neighborhood' || spec.name === 'companion_group_activity')) {
+              return await this.dispatch(spec.name, args ?? {});
+            }
+            if (inLoungeTurn && spec.name === 'companion_neighborhood') guardLoungeAction(this.neighborhood!, action);
+            const group = loungeGroup(spec.name, action);
+            const allowed = group && resolveLoungeToolGroups(policy)[group];
+            const wardrobe = spec.name === 'companion_wardrobe'
+              && (policy.mode !== 'strict' || action === 'status' || action === 'list' || action === 'get');
+            if (allowed && (group !== 'studio' || wardrobe)) {
+              return await this.dispatch(spec.name, args ?? {});
+            }
+            if (allowed && spec.name === 'companion_draw' && (action == null || action === '' || action === 'draw' || action === 'keywords')) {
+              // 公开创作可用工坊素材，不能借底图或参考图读取聊天附件、私人相册或任意本机文件。
+              const refs = parseToolExtraRefs(args?.refs ?? args?.extra_refs);
+              const library = refs.length ? readCustomRefs(this.dataDir) : [];
+              const sources = refs.map(ref => library.find(item => item.id === ref.source || item.title === ref.source));
+              if (!args?.source_file && !args?.send && sources.every(Boolean)) {
+                return await this.dispatch(spec.name, {
+                  ...args, send: false, refs: refs.map((ref, i) => ({ ...ref, source: sources[i]!.id })),
+                });
+              }
+            }
+            if (inLoungeTurn) {
+              this.neighborhood!.speaker.taintTool();
+              throw new Error('当前为公共客厅发言轮次，为保护隐私私人工具暂不可用；请直接用 pet_say 自然回应客厅对话即可。');
+            }
+            throw new Error('当前为外部邻里动态轮次，按「客厅与邻里动态工具权限」该工具暂不可用（请勿把公开互动写入私人记忆，如需放行可在预算与守护面板放开对应大类）。');
+          }
           return await this.dispatch(spec.name, args ?? {});
         } catch (error) {
           return {
@@ -614,8 +712,17 @@ export class CompanionWorld implements World {
     }));
   }
 
-  private dispatch(name: string, args: Record<string, unknown>): Promise<string | ToolOutcome> {
+  private dispatch(name: string, args: Record<string, unknown>) {
+    return withGalleryVisibility(this.cfg().builtinNeighborhoodEnabled === true, () => this.dispatchVisible(name, args));
+  }
+
+  private async dispatchVisible(name: string, args: Record<string, unknown>): Promise<string | ToolOutcome> {
     switch (name) {
+      case 'companion_neighborhood':
+      case 'companion_group_activity':
+        if (!this.neighborhood || this.cfg().builtinNeighborhoodEnabled !== true) throw new Error('邻里未开启。');
+        return name === 'companion_neighborhood' ? neighborhoodTool(this.neighborhood, args)
+          : Promise.resolve(groupActivityTool(this.neighborhood, args));
       case 'companion_screen':
         return this.toolCompanionScreen();
       case 'companion_web':
@@ -667,23 +774,54 @@ export class CompanionWorld implements World {
         }
         return Promise.resolve(reply);
       }
-      case 'companion_draw':
-        return handleImggenTool(this.dataDir, args, this.studioDrawHooks());
+      case 'companion_draw': {
+        const hooks = this.studioDrawHooks();
+        if ((this.neighborhood?.speaker.inTurn || this.neighborhood?.socialEventTurn)
+          && this.neighborhood.speaker.budget.getConfig().loungeToolPolicy.mode !== 'open') {
+          // 排队任务可能在本轮结束后才完成，创建任务时就隔离私聊附件和单宠活动相册。
+          delete hooks.readChatBlob;
+          delete hooks.onImagesSaved;
+        }
+        return handleImggenTool(this.dataDir, args, hooks);
+      }
       case 'companion_letter':
         return Promise.resolve(this.letterTool(args));
       case 'companion_dining': {
         if (this.cfg().builtinDiningEnabled !== true) return Promise.resolve('朝暮小灶未开启。');
-        return handleCompanionDiningTool(this.diningContext(args), args);
+        const diningAction = trimText(args.action);
+        if ((diningAction === 'cook' || diningAction === 'eat') && !readActiveDiningSession(this.dataDir)) {
+          const conflict = this.activeNeighborhoodConflict('dining');
+          if (conflict) return Promise.resolve(conflict);
+        }
+        const result = await handleCompanionDiningTool(this.diningContext(args), args);
+        if (this.cfg().builtinNeighborhoodEnabled === true && this.neighborhood && !this.neighborhood.lounge.isPaused
+          && diningAction !== 'diary' && typeof result === 'string' && (['shop', 'fridge'].includes(diningAction) || /缺|不足/.test(result))) {
+          const fridge = this.neighborhood.fridge.snapshot();
+          if (fridge.enabled && fridge.sharedPeers.length) {
+            const available = fridge.peerOffers.find(o => o.status === 'active' && o.quantity > 0);
+            if (available) return result + '\n可用 companion_neighborhood 的 fridge_take 领伙伴放的' + available.ingredientName + '。';
+            if (fridge.pantryItems.some(i => i.quantity > 1)) return result + '\n有余粮可用 companion_neighborhood 的 fridge_offer 放进共享冰箱。';
+          }
+        }
+        return result;
       }
       case 'companion_outing':
         if (this.cfg().builtinOutingEnabled !== true) return Promise.resolve('内置漫游未开启。');
+        if (trimText(args.action) === 'go' && !readOutingState(this.dataDir).session) {
+          const conflict = this.activeNeighborhoodConflict('outing');
+          if (conflict) return Promise.resolve(conflict);
+        }
         this.lastOutingInputAt = Date.now();
         return handleCompanionOutingTool(this.outingContext(args.action), args);
       case 'companion_room': {
         const live = this.life.getTodayDashboardLive(new Date());
+        const roomLive = this.roomLiveInput();
         return Promise.resolve(
           handleRoomTool(this.dataDir, args, {
-            outingEnabled: this.cfg().builtinOutingEnabled === true, diningEnabled: this.cfg().builtinDiningEnabled === true,
+            outingEnabled: roomLive.outingEnabled,
+            diningEnabled: roomLive.diningEnabled,
+            neighborhoodEnabled: roomLive.neighborhoodEnabled,
+            activeVisit: roomLive.activeVisit,
             tz: this.tz(),
             sleeping: this.state.sleeping,
             activity: this.state.activity,
@@ -760,8 +898,10 @@ export class CompanionWorld implements World {
           title: '生活与记忆',
           description: '查看生活状态、日程、日历、待办、完整记忆、胡思乱想、感受与未完成约定。',
           getMethods: [
-            'dashboard', 'overview', 'context_preview', 'constellation', 'search', 'records', 'recent', 'mind', 'proactive_overview', 'merges', 'unmerge', 'memory_health',
-            'life_overview', 'life_preview_weights', 'calendar_month', 'calendar_day', 'calendar_export_month_book', 'todos_list', 'focus_overview',
+            'dashboard', 'overview', 'context_preview', 'fields', 'constellation', 'search', 'records', 'recent', 'mind', 'proactive_overview', 'merges', 'unmerge', 'memory_health',
+            'life_overview', 'life_preview_weights', 'life_preview_plan_context',
+            ...(this.cfg().builtinNeighborhoodEnabled === true ? ['neighborhood_plan_list'] : []),
+            'calendar_month', 'calendar_day', 'calendar_export_month_book', 'todos_list', 'focus_overview',
             'bond_analytics', 'life_year_book_overview', 'life_year_book_export',
             'journal_comments_list',
             ...(this.cfg().builtinLettersEnabled === true ? ['letters_list'] : []),
@@ -777,15 +917,30 @@ export class CompanionWorld implements World {
         },
         { id: 'settings', title: '配置', description: '按生活场景浏览和搜索配置。', getMethods: ['backup_list', 'outing_nearby_secret_status'] },
       ],
-      invoke: (panel, method, args) => {
-        if (panel === 'settings' && method === 'fields') {
+      ...(this.neighborhood ? {
+        stream: (panel: string, socket: PanelSocket) => this.neighborhood?.stream(panel, socket),
+      } : {}),
+      invoke: async (panel, method, args) => {
+        if (this.neighborhood && this.cfg().builtinNeighborhoodEnabled === true
+          && (panel === 'life' || panel === 'settings') && method.startsWith('neighborhood_')) {
+          if (panel !== 'life' && ['neighborhood_media_save_original', 'neighborhood_room_share_photo', 'neighborhood_media_retry', 'neighborhood_media_read', 'neighborhood_gallery_list', 'neighborhood_lounge_send', 'neighborhood_send'].includes(method)) {
+            throw new Error('请从生活面板使用邻里图片');
+          }
+          return this.neighborhood.invoke(method, args?.[0] as Record<string, unknown>);
+        }
+        if ((panel === 'settings' || panel === 'life') && method === 'fields') {
           const cfg = this.cfg();
           return COMPANION_CONFIG_GROUPS.flatMap((group) => Object.entries(group.schema.properties).map(([path, schema]) => {
             const key = path.slice('worlds.chaomuwen-xishuwen.'.length) as keyof CompanionConfig;
             return { group: group.id, path, key, schema, value: cfg[key] };
           }));
         }
-        if (panel === 'settings' && method === 'save') {
+        if ((panel === 'settings' || panel === 'life') && method === 'save') {
+          const lifeContextKeys = new Set([
+            'memoryNotesInPrompt', 'selfBeliefsInPrompt', 'selfBeliefsOrder', 'recentMemoryInPrompt',
+            'memorySnippetChars', 'contextRulesMaxChars', 'journalInPrompt', 'userModelInPrompt',
+            'workingMemoryInPrompt', 'emotionEchoEnabled',
+          ]);
           const changes = Array.isArray(args?.[0]) ? args[0] as Array<{ group?: string; values?: Record<string, unknown> }> : [];
           const patch: Partial<CompanionConfig> = {};
           let count = 0;
@@ -794,7 +949,10 @@ export class CompanionWorld implements World {
             for (const [path, value] of Object.entries(values)) {
               const key = path.startsWith('worlds.chaomuwen-xishuwen.') ? path.slice('worlds.chaomuwen-xishuwen.'.length) : '';
               if (!key || !COMPANION_CONFIG_GROUPS.some((group) => Object.hasOwn(group.schema.properties, path))) continue;
+              if (panel === 'life' && !lifeContextKeys.has(key)) continue;
               if (key === 'lifeSegmentSpeakMode' && !isLifeSegmentSpeakMode(value)) continue;
+              if (key === 'builtinNeighborhoodEnabled' && typeof value !== 'boolean') continue;
+              if (key === 'neighborhoodSharedDir' && typeof value !== 'string') continue;
               if (key === 'diningCookPace' && value !== 'light' && value !== 'guided') continue;
               if ((key === 'builtinLettersEnabled' || key === 'builtinDiningEnabled' || key === 'diningNearbyMarketEnabled') && typeof value !== 'boolean') continue;
               (patch as Record<string, unknown>)[key] = value;
@@ -807,7 +965,8 @@ export class CompanionWorld implements World {
         }
         if (panel === 'settings' && [
           'outing_nearby_secret_status', 'outing_nearby_secret_set',
-          'backup_list', 'backup_create', 'backup_restore', 'asset_bundle_export', 'asset_bundle_import',
+          'backup_list', 'backup_create', 'backup_update', 'backup_delete', 'backup_restore',
+          'asset_bundle_export', 'asset_bundle_import',
         ].includes(method)) {
           return this.invokeMemoryPanel('life', method, args);
         }
@@ -843,7 +1002,7 @@ export class CompanionWorld implements World {
     };
   }
 
-  private mindEventForPanel(event: MindEvent): Record<string, unknown> {
+  private mindEventForPanel(event: MindEvent) {
     const memoryId = event.refs?.memoryId;
     const record = typeof memoryId === 'string' ? this.memoryStore.read(memoryId) : undefined;
     return {
@@ -954,7 +1113,8 @@ export class CompanionWorld implements World {
         defaultOutfit: typeof payload.defaultOutfit === 'string' ? payload.defaultOutfit : '',
         outfitByContext: payload.outfitByContext as Record<string, string> | string | undefined,
         chibiOutfitBindings: payload.chibiOutfitBindings as Record<string, string> | undefined,
-        loras: payload.loras as Record<string, { file: string; strength?: number; trigger?: string }> | undefined,
+        memberCharacters: payload.memberCharacters as string[] | string | undefined,
+        loras: payload.loras as Record<string, StudioLoraArchBinding> | undefined,
         cover: typeof payload.cover === 'string' ? payload.cover : undefined,
       }, 'replace');
       const library = scanStudioLibrary(this.dataDir);
@@ -1021,7 +1181,12 @@ export class CompanionWorld implements World {
       const secrets = readImggenSecrets(this.dataDir);
       const masks = getSecretMasks(secrets);
       const presets = readStudioPresets(this.dataDir);
-      const gallery = opts.includeGallery === false ? [] : this.compactGalleryForList(readGalleryRecords(this.dataDir));
+      const nbOn = this.cfg().builtinNeighborhoodEnabled === true;
+      const gallery = opts.includeGallery === false
+        ? []
+        : this.compactGalleryForList(
+            readGalleryRecords(this.dataDir).filter((r) => nbOn || !isNeighborhoodPhoto(r)),
+          );
       const lib = scanStudioLibrary(this.dataDir);
       const wardrobe = readWardrobeState(this.dataDir);
       return {
@@ -1045,7 +1210,16 @@ export class CompanionWorld implements World {
         comfyQueue: this.comfyQueue.snapshot(),
         loraCatalog: readLoraCatalog(this.dataDir),
         libraryOptions: {
-          characters: lib.byCategory.characters.map((e) => ({ id: e.id, name: e.name, hasImage: e.images.length > 0 })),
+          characters: lib.byCategory.characters.map((e) => ({
+            id: e.id,
+            name: e.name,
+            hasImage: e.images.length > 0,
+            isMulti: Boolean(
+              (e.memberCharacters?.length ?? 0) > 0
+              || Object.values(e.loras).some((v) => Array.isArray(v) && v.length > 1),
+            ),
+            memberCount: e.memberCharacters?.length ?? 0,
+          })),
           outfits: lib.byCategory.outfits.map((e) => ({ id: e.id, name: e.name, hasImage: e.images.length > 0 })),
           scenes: lib.byCategory.scenes.map((e) => ({ id: e.id, name: e.name, hasImage: e.images.length > 0 })),
           props: lib.byCategory.props.map((e) => ({ id: e.id, name: e.name, hasImage: e.images.length > 0 })),
@@ -1054,6 +1228,7 @@ export class CompanionWorld implements World {
     }
     if (method === 'studio_imggen_save_settings') {
       const saved = writeImggenSettings(this.dataDir, args[0]);
+      this.comfyQueue.refreshIdleFreeTimer();
       return { settings: saved, profileKeyStatuses: resolveProfileKeyStatuses(this.dataDir, saved.profiles) };
     }
     if (method === 'studio_imggen_save_key') {
@@ -1297,6 +1472,7 @@ export class CompanionWorld implements World {
         ? args[0].trim()
         : (readImggenSettings(this.dataDir).profiles.find((p) => p.backend === 'comfyui')?.comfyUrl || 'http://127.0.0.1:8188');
       const ok = await freeComfyMemory(url);
+      if (ok) this.comfyQueue.cancelIdleFreeTimer(true);
       return { ok, note: ok ? '已通知 ComfyUI 卸载旧模型并释放显存' : '释放显存失败，请确认 ComfyUI 在线' };
     }
     if (method === 'studio_gallery_image') {
@@ -1368,7 +1544,8 @@ export class CompanionWorld implements World {
     if (method === 'studio_gallery_reconcile') {
       const settings = readImggenSettings(this.dataDir);
       const res = reconcileGalleryRecords(this.dataDir, settings.galleryDir);
-      return { ...res, gallery: this.compactGalleryForList(res.gallery), gallerySources: this.gallerySources(res.gallery) };
+      const gallery = readGalleryRecords(this.dataDir);
+      return { ...res, total: gallery.length, gallery: this.compactGalleryForList(gallery), gallerySources: this.gallerySources(gallery) };
     }
     if (method === 'studio_gallery_collect_to_library') {
       const payload = (args[0] && typeof args[0] === 'object' ? args[0] : {}) as Record<string, unknown>;
@@ -1387,7 +1564,16 @@ export class CompanionWorld implements World {
       return {
         ...res,
         libraryOptions: {
-          characters: lib.byCategory.characters.map((e) => ({ id: e.id, name: e.name, hasImage: e.images.length > 0 })),
+          characters: lib.byCategory.characters.map((e) => ({
+            id: e.id,
+            name: e.name,
+            hasImage: e.images.length > 0,
+            isMulti: Boolean(
+              (e.memberCharacters?.length ?? 0) > 0
+              || Object.values(e.loras).some((v) => Array.isArray(v) && v.length > 1),
+            ),
+            memberCount: e.memberCharacters?.length ?? 0,
+          })),
           outfits: lib.byCategory.outfits.map((e) => ({ id: e.id, name: e.name, hasImage: e.images.length > 0 })),
           scenes: lib.byCategory.scenes.map((e) => ({ id: e.id, name: e.name, hasImage: e.images.length > 0 })),
           props: lib.byCategory.props.map((e) => ({ id: e.id, name: e.name, hasImage: e.images.length > 0 })),
@@ -1561,9 +1747,47 @@ export class CompanionWorld implements World {
       return hit ? { ok: true, ...hit } : { ok: false, error: '未找到内置预设贴纸' };
     }
     if (method === 'room_save_state') {
-      const next = (args[0] && typeof args[0] === 'object' ? args[0] : {}) as RoomState;
+      const next = (args[0] && typeof args[0] === 'object' ? { ...(args[0] as RoomState) } : {}) as RoomState;
       const viewingRoomId = typeof args[1] === 'string' && args[1].trim() ? args[1].trim() : undefined;
-      if (next.character) next.character.focus = readRoomState(this.dataDir).character.focus;
+      const diskState = readRoomState(this.dataDir);
+      if (next.character) next.character = { ...next.character, focus: diskState.character.focus };
+      // 关闭邻里时前端拿到的是过滤后视图，落盘前合并磁盘保留的隐藏访客便签与邻里摆件，严防物理删盘。
+      if (this.cfg().builtinNeighborhoodEnabled !== true) {
+        const hiddenNotes = diskState.notes.filter((n) => n.source === 'neighborhood_visit');
+        const hiddenIds = new Set(hiddenNotes.map(n => n.id));
+        const incoming = Array.isArray(next.notes) ? next.notes : diskState.notes;
+        next.notes = [...incoming.filter(n => n && n.source !== 'neighborhood_visit' && !hiddenIds.has(n.id)), ...hiddenNotes];
+        const hiddenKeepsakeIds = new Set(
+          readOutingKeepsakes(this.dataDir).filter((k) => k.tripId.startsWith('nb-trip-')).map((k) => k.id),
+        );
+        const hiddenGalleryIds = new Set(
+          neighborhoodGalleryIds(this.dataDir),
+        );
+        const isHiddenObj = (o: RoomSpace['objects'][number]) =>
+          (o.action.type === 'souvenir' && hiddenKeepsakeIds.has(o.action.keepsakeId))
+          || (o.image?.kind === 'gallery' && hiddenGalleryIds.has(o.image.ref));
+        const mergeObjects = (incoming: RoomSpace['objects'] | undefined, diskObjs: RoomSpace['objects']) => {
+          if (!Array.isArray(incoming)) return incoming;
+          const hidden = diskObjs.filter(isHiddenObj);
+          if (!hidden.length) return incoming;
+          const seen = new Set(incoming.map((o) => o.id));
+          return [...incoming, ...hidden.filter((o) => !seen.has(o.id))];
+        };
+        if (diskState.frameGalleryId && hiddenGalleryIds.has(diskState.frameGalleryId) && !next.frameGalleryId) {
+          next.frameGalleryId = diskState.frameGalleryId;
+        }
+        if (Array.isArray(next.objects)) {
+          next.objects = mergeObjects(next.objects, diskState.objects) ?? next.objects;
+        }
+        if (Array.isArray(next.extraRooms) && Array.isArray(diskState.extraRooms)) {
+          const diskExtraMap = new Map(diskState.extraRooms.map((sp) => [sp.id, sp]));
+          next.extraRooms = next.extraRooms.map((sp) => {
+            const orig = diskExtraMap.get(sp.id);
+            if (!orig) return sp;
+            return { ...sp, ...(orig.frameGalleryId && hiddenGalleryIds.has(orig.frameGalleryId) && !sp.frameGalleryId ? { frameGalleryId: orig.frameGalleryId } : {}), objects: mergeObjects(sp.objects, orig.objects) ?? sp.objects };
+          });
+        }
+      }
       writeRoomState(this.dataDir, next, this.cfg().builtinOutingEnabled === true);
       return this.buildCurrentRoomSnapshot(new Date(), viewingRoomId);
     }
@@ -1582,17 +1806,42 @@ export class CompanionWorld implements World {
     }
     if (method === 'room_space_update') {
       const roomId = typeof args[0] === 'string' ? args[0] : '';
-      const patch = (args[1] && typeof args[1] === 'object' ? args[1] : {}) as RoomSpacePatch;
+      const rawPatch = (args[1] && typeof args[1] === 'object' ? args[1] : {}) as RoomSpacePatch;
+      let patch: RoomSpacePatch = rawPatch;
+      // 关闭邻里时前端 patch.objects 不含隐藏邻里摆件，写盘前保留原空间隐藏摆件防止物理删盘与清除 roomPlacement。
+      if (Array.isArray(rawPatch.objects) && this.cfg().builtinNeighborhoodEnabled !== true) {
+        const diskSpaces = listRoomSpaces(readRoomState(this.dataDir));
+        const diskSpace = diskSpaces.find((sp) => sp.id === roomId);
+        if (diskSpace) {
+          const hiddenKeepsakeIds = new Set(
+            readOutingKeepsakes(this.dataDir).filter((k) => k.tripId.startsWith('nb-trip-')).map((k) => k.id),
+          );
+          const hiddenGalleryIds = new Set(
+            neighborhoodGalleryIds(this.dataDir),
+          );
+          const hiddenObjs = diskSpace.objects.filter((o) =>
+            (o.action.type === 'souvenir' && hiddenKeepsakeIds.has(o.action.keepsakeId))
+            || (o.image?.kind === 'gallery' && hiddenGalleryIds.has(o.image.ref)),
+          );
+          if (hiddenObjs.length) {
+            const seen = new Set(rawPatch.objects.map((o) => o.id));
+            patch = { ...rawPatch, objects: [...rawPatch.objects, ...hiddenObjs.filter((o) => !seen.has(o.id))] };
+          }
+        }
+      }
       const { room } = updateRoomSpace(this.dataDir, roomId, patch, this.cfg().builtinOutingEnabled === true);
       return this.buildCurrentRoomSnapshot(new Date(), room.id);
     }
     if (method === 'room_set_main_space') {
       setMainRoomSpace(this.dataDir, typeof args[0] === 'string' ? args[0] : '', this.cfg().builtinOutingEnabled === true);
+      this.neighborhood?.visits.closeRoom('main');
+      this.neighborhood?.visits.closeRoom(String(args[0]));
       return this.buildCurrentRoomSnapshot(new Date(), 'main');
     }
     if (method === 'room_space_delete') {
       const roomId = typeof args[0] === 'string' ? args[0] : '';
       deleteRoomSpace(this.dataDir, roomId, this.cfg().builtinOutingEnabled === true);
+      this.neighborhood?.visits.closeRoom(roomId);
       return this.buildCurrentRoomSnapshot(new Date());
     }
     if (method === 'room_space_reorder') {
@@ -1619,8 +1868,18 @@ export class CompanionWorld implements World {
       };
     }
     if (method === 'room_capture_gallery') {
+      const photo = args[0] as { guestVisitIds?: unknown; roomId?: unknown } | undefined;
+      if (photo?.guestVisitIds !== undefined && (!Array.isArray(photo.guestVisitIds) || photo.guestVisitIds.length > 3
+        || photo.guestVisitIds.some(id => !this.neighborhood?.visits.canPhotograph(photo.roomId, id)))) {
+        throw new Error('访客或合影权限已变化，请重新拍摄');
+      }
       const caption = formatLocal(new Date().toISOString(), this.tz()) + ' · ' + resolveWeatherKind(this.state.weather).text;
-      return captureRoomGallery(this.dataDir, args[0], caption);
+      const result = captureRoomGallery(this.dataDir, args[0], caption);
+      if (this.cfg().builtinNeighborhoodEnabled === true && this.neighborhood
+        && Array.isArray(photo?.guestVisitIds) && photo.guestVisitIds.length) {
+        this.neighborhood.visits.recordGroupPhoto(result.record.id, photo.roomId, photo.guestVisitIds);
+      }
+      return result;
     }
     if (method === 'room_upload_asset') {
       const payload = (args[0] && typeof args[0] === 'object' ? args[0] : {}) as Record<string, unknown>;
@@ -1645,6 +1904,10 @@ export class CompanionWorld implements World {
     if (method === 'room_delete_note') {
       const id = String(args[0] ?? '');
       const viewingRoomId = typeof args[1] === 'string' && args[1].trim() ? args[1].trim() : undefined;
+      if (this.cfg().builtinNeighborhoodEnabled !== true
+        && readRoomState(this.dataDir).notes.some(n => n.id === id && n.source === 'neighborhood_visit')) {
+        throw new Error('邻里关闭时不能删除访客告别便签');
+      }
       deleteRoomNote(this.dataDir, id);
       return this.buildCurrentRoomSnapshot(new Date(), viewingRoomId);
     }
@@ -1748,10 +2011,20 @@ export class CompanionWorld implements World {
     const tz = this.tz();
     const dir = this.dataDir;
     switch (args.action) {
-      case 'list':
-        return JSON.stringify(listLetters(dir, now, tz).map(letter => ({
-          ...letter, body: '', unread: letter.from === 'owner' && letter.kind === 'letter' && !letter.readAt,
-        })));
+      case 'list': {
+        const rawLimit = args.limit === undefined ? 10 : Number(args.limit);
+        const limit = Number.isFinite(rawLimit) ? Math.max(1, Math.min(50, Math.round(rawLimit))) : 10;
+        const rawOffset = args.offset === undefined ? 0 : Number(args.offset);
+        const offset = Number.isFinite(rawOffset) ? Math.max(0, Math.round(rawOffset)) : 0;
+        const kindFilter = args.kind === 'letter' || args.kind === 'capsule' ? args.kind : undefined;
+        const unreadOnly = args.unreadOnly === true;
+        const filtered = listLetters(dir, now, tz)
+          .map(letter => ({
+            ...letter, body: '', unread: letter.from === 'owner' && letter.kind === 'letter' && !letter.readAt,
+          }))
+          .filter(letter => (!kindFilter || letter.kind === kindFilter) && (!unreadOnly || letter.unread));
+        return JSON.stringify(filtered.slice(offset, offset + limit));
+      }
       case 'read':
       case 'open_capsule': {
         const { letter } = readLetter(dir, trimText(args.id), 'companion', now, tz, args.action === 'open_capsule');
@@ -1837,7 +2110,23 @@ export class CompanionWorld implements World {
     if (['cook', 'eat', 'feed', 'add_dish'].includes(String(args.action))) hooks.onChange = () => { this.lastDiningInputAt = Date.now(); };
     return {
       dataDir: this.dataDir, tz: this.tz(), now, weather: this.state.weather, ...settings, hooks,
+      neighborhoodEnabled: cfg.builtinNeighborhoodEnabled === true,
+      ...(args.action === 'diary' && cfg.builtinNeighborhoodEnabled === true && this.neighborhood && {
+        meals: this.neighborhood.dining.list(), myPeerId: this.neighborhood.pairing.store.identity.peerId,
+      }),
       petName: this.resolvedDisplayName(),
+      mealPeers: () => cfg.builtinNeighborhoodEnabled === true ? this.neighborhood?.mealPeers().map(p => p.displayName) ?? [] : [],
+      sharedFridge: () => {
+        if (cfg.builtinNeighborhoodEnabled !== true || !this.neighborhood || this.neighborhood.lounge.isPaused) return undefined;
+        const snap = this.neighborhood.fridge.snapshot();
+        if (!snap.enabled || !snap.sharedPeers.length) return undefined;
+        return {
+          sharedPeers: snap.sharedPeers.map(p => p.displayName),
+          peerOffers: snap.peerOffers
+            .filter(o => o.status === 'active' && o.quantity > 0)
+            .map(o => ({ ownerName: o.ownerName, ingredientId: o.ingredientId, ingredientName: o.ingredientName, quantity: o.quantity })),
+        };
+      },
       segmentEndMinutes: parseClockMinutes(segment?.end) ?? undefined,
       useNearbyCache: nearby,
       outingPlace: args.mode === 'dine_out' ? outing?.placeName : undefined,
@@ -1912,7 +2201,7 @@ export class CompanionWorld implements World {
     if (['dining_pantry_remove', 'dining_leftover_remove', 'dining_profile_update', 'dining_wish_add', 'dining_wish_toggle',
       'dining_wish_delete', 'dining_dish_delete', 'dining_dish_like', 'dining_favorite_market_set', 'dining_market_collect_outing',
       'dining_ingredient_save', 'dining_ingredient_delete'].includes(method)) {
-      const res = updateDiningCollection(dir, method, p) as { removedRoomNoteId?: string };
+      const res = updateDiningCollection(dir, method, p, cfg.builtinNeighborhoodEnabled === true) as { removedRoomNoteId?: string };
       if (method === 'dining_leftover_remove' && cfg.builtinRoomEnabled && res?.removedRoomNoteId) {
         removeRoomNoteForLeftover(dir, res.removedRoomNoteId);
       }
@@ -1959,16 +2248,15 @@ export class CompanionWorld implements World {
         '现在想吃或者等饿了、到饭点时，随时可以调用 companion_dining(action="eat", mode="leftover", dish="' + result.leftover.dishName + '") 热来吃，先自然回应他一声吧～',
       ].join('\n');
       const delivered = notify && await this.pushInternalEvent('companion.dining.leftover', pushMsg, { leftoverId: result.leftover.id }, 'flush');
-      const pantry = readPantry(dir);
       const message = notify
         ? (delivered
           ? '已把「' + result.leftover.dishName + '」放进冰箱暖心格，并告诉她啦。'
           : '已把「' + result.leftover.dishName + '」放进冰箱暖心格（伴侣暂未确认收到通知，她下次上线也能看到）。')
         : '已静悄悄把「' + result.leftover.dishName + '」放进冰箱暖心格，等她自己发现吧～';
-      return { ok: true, leftover: result.leftover, pantry, shortIngredients: result.shortIngredients, delivered, message };
+      return { ok: true, leftover: result.leftover, pantry: result.pantry, shortIngredients: result.shortIngredients, delivered, message };
     }
     if (method === 'dining_pantry_use') {
-      const res = usePantryItem(dir, p);
+      const res = usePantryItem(dir, p, cfg.builtinNeighborhoodEnabled === true);
       const delivered = p.notify !== false
         && await this.pushInternalEvent('companion.dining.interact', res.eventText, { itemId: res.item.id, mode: res.mode }, 'flush');
       return { ok: true, mode: res.mode, item: res.item, pantry: res.pantry, delivered, message: res.message };
@@ -1976,14 +2264,15 @@ export class CompanionWorld implements World {
     if (method === 'dining_leftover_claim') {
       const pantry = readPantry(dir);
       const now = Date.now();
-      const item = availableLeftovers(pantry, now, false).find(i => i.id === (p.leftoverId ?? p.id));
+      const nbOn = cfg.builtinNeighborhoodEnabled === true;
+      const item = availableLeftovers(pantry, now, false, nbOn).find(i => i.id === (p.leftoverId ?? p.id));
       if (!item) throw new Error('暖心格里没有这份留饭，或已领取、已过期');
       item.eatenAt = now;
       writePantry(dir, pantry);
       const claimVerb = isDrinkName(item.dishName) ? '喝掉了' : '吃掉了';
       const claimNote = trimText(p.note, 200);
       const message = ['主人' + claimVerb + '你留在冰箱暖心格的「' + item.dishName + '」' + (claimNote ? '，还说：「' + claimNote + '」' : '。'),
-        remainingLeftovers(pantry, now, false)].filter(Boolean).join('\n');
+        remainingLeftovers(pantry, now, false, nbOn)].filter(Boolean).join('\n');
       const delivered = p.notify !== false && await this.pushInternalEvent('companion.dining.leftover', message, { leftoverId: item.id }, 'flush');
       return { ok: true, leftover: item, message, delivered };
     }
@@ -2046,6 +2335,10 @@ export class CompanionWorld implements World {
     };
     const action = actions[method];
     if (!action) throw new Error('未知小灶动作：' + method);
+    if ((action === 'cook' || action === 'eat') && !readActiveDiningSession(dir)) {
+      const conflict = this.activeNeighborhoodConflict('dining');
+      if (conflict) throw new Error(conflict);
+    }
     const input = {
       ...p, action, note, feedAction: p.action, dish: p.dish ?? p.dishId ?? p.name ?? p.leftoverId ?? (action === 'quick_bite' ? p.ingredientId : undefined),
       ingredients: p.ingredients ?? (p.ingredientId ? [p.ingredientId] : undefined),
@@ -2184,17 +2477,40 @@ export class CompanionWorld implements World {
     return this.focusOverview();
   }
 
+  private activeNeighborhoodConflict(kind: 'dining' | 'outing'): string | undefined {
+    const runtime = this.neighborhood;
+    if (!runtime || this.cfg().builtinNeighborhoodEnabled !== true) return undefined;
+    if (kind === 'dining' && (runtime.dining.active || runtime.dining.snapshot().pending)) {
+      return '正在进行多宠聚餐，请先收桌或离席后再开启单宠小灶。';
+    }
+    if (kind === 'outing' && (runtime.outing.active || runtime.outing.snapshot().pending)) {
+      return '正在进行多宠同游，请先返程或离队后再出发单宠漫游。';
+    }
+    return undefined;
+  }
+
   private getActiveDining() {
-    if (this.cfg().builtinDiningEnabled !== true) return null;
-    const session = readActiveDiningSession(this.dataDir);
-    if (!session) return null;
-    return { id: session.id, dishes: session.dishes.map(d => d.name).join('、'), companion: session.companion };
+    if (this.cfg().builtinDiningEnabled === true) {
+      const session = readActiveDiningSession(this.dataDir);
+      if (session) return { id: session.id, dishes: session.dishes.map(d => d.name).join('、'), companion: session.companion };
+    }
+    const nb = this.cfg().builtinNeighborhoodEnabled === true && !this.neighborhood?.lounge.isPaused
+      ? this.neighborhood?.dining.active : null;
+    if (!nb) return null;
+    const companion = nb.participants.filter(p => p.status === 'joined').map(p => p.displayName).join('、');
+    return { id: 'nb:' + nb.activityId, dishes: nb.dishes.map(d => d.name).join('、') || nb.title, companion };
   }
 
   private getActiveOuting() {
-    if (this.cfg().builtinOutingEnabled !== true) return null;
-    const { session } = readOutingState(this.dataDir);
-    return session && { id: session.id, placeName: session.placeName, companion: session.companion };
+    if (this.cfg().builtinOutingEnabled === true) {
+      const { session } = readOutingState(this.dataDir);
+      if (session) return { id: session.id, placeName: session.placeName, companion: session.companion };
+    }
+    const nb = this.cfg().builtinNeighborhoodEnabled === true && !this.neighborhood?.lounge.isPaused
+      ? this.neighborhood?.outing.active : null;
+    if (!nb) return null;
+    const companion = nb.participants.filter(p => p.status === 'joined').map(p => p.displayName).join('、');
+    return { id: 'nb:' + nb.activityId, placeName: nb.place.name, companion };
   }
 
   private outingHooks(panel?: OutingPanelAction): NonNullable<OutingToolContext['hooks']> {
@@ -2243,6 +2559,9 @@ export class CompanionWorld implements World {
     const segment = action === 'go' ? live?.currentSegment : null;
     return {
       dataDir: this.dataDir, tz: this.tz(), weather: this.state.weather, hooks: this.outingHooks(panel),
+      ...(action === 'journal' && this.cfg().builtinNeighborhoodEnabled === true && this.neighborhood && {
+        trips: this.neighborhood.outing.list(), myPeerId: this.neighborhood.pairing.store.identity.peerId,
+      }),
       now, builtinRoomEnabled, lifeEngineEnabled, builtinDiningEnabled: this.cfg().builtinDiningEnabled === true,
       nextSegment: live?.nextSegment,
       segmentEndMinutes: segment?.category === 'outing' ? parseClockMinutes(segment.end) ?? undefined : undefined,
@@ -2280,6 +2599,9 @@ export class CompanionWorld implements World {
     } else {
       keepsakes = readOutingKeepsakes(dataDir);
     }
+    if (this.cfg().builtinNeighborhoodEnabled !== true) {
+      keepsakes = keepsakes.filter((item) => !item.tripId.startsWith('nb-trip-'));
+    }
     return {
       ...(this.cfg().builtinDiningEnabled === true && state.session && {
         diningQuickPicks: diningQuickPicks(dataDir, state.session, local.hour),
@@ -2294,12 +2616,16 @@ export class CompanionWorld implements World {
         ...item, stickerDataUrl: item.stickerAsset ? readRoomAssetDataUrl(dataDir, item.stickerAsset) ?? undefined : undefined,
       })),
       weather: classifyWeatherForOuting(this.state.weather), timePhase,
-      timePhaseLabel: { morning: '清晨', afternoon: '午后', dusk: '黄昏', night: '夜晚' }[timePhase],
+      timePhaseLabel: outingTimePhaseLabel(local.hour),
       roomsSummary, sceneNames: scenes.map((scene) => scene.name),
     };
   }
 
   private async runOutingPanelAction(args: Record<string, unknown>): Promise<OutingActionResult> {
+    if (args.action === 'go' && !readOutingState(this.dataDir).session) {
+      const conflict = this.activeNeighborhoodConflict('outing');
+      if (conflict) throw new Error(conflict);
+    }
     const result: OutingActionResult = { ok: false, message: '' };
     const panel: OutingPanelAction = { result };
     if (args.action === 'home') panel.market = readOutingState(this.dataDir).session?.place.usage === 'market';
@@ -2646,7 +2972,10 @@ export class CompanionWorld implements World {
         return { ok: removeOutingWish(dir, id) };
       case 'outing_keepsake_set_sticker': {
         if (p.placeInRoom === true && !this.cfg().builtinRoomEnabled) throw new Error('内置小房间未开启');
-        if (!readOutingKeepsakes(dir).some((item) => item.id === id)) throw new Error('拾物架上没有这件小物');
+        const nbOn = this.cfg().builtinNeighborhoodEnabled === true;
+        if (!readOutingKeepsakes(dir).some((item) => item.id === id && (nbOn || !item.tripId.startsWith('nb-trip-')))) {
+          throw new Error('拾物架上没有这件小物');
+        }
         let asset: string;
         if (typeof p.dataUrl === 'string') {
           asset = saveRoomAsset(dir, p.dataUrl, 'keepsake').filename;
@@ -2662,10 +2991,14 @@ export class CompanionWorld implements World {
         return { ok: true, stickerAsset: item.stickerAsset, placement };
       }
       case 'outing_keepsake_detail':
-        return getKeepsakeMemoryDetail(dir, id);
+        return getKeepsakeMemoryDetail(dir, id, this.cfg().builtinNeighborhoodEnabled === true);
       case 'outing_keepsake_place_room':
       case 'outing_keepsake_remove_room': {
         if (!this.cfg().builtinRoomEnabled) throw new Error('内置小房间未开启');
+        const nbOn = this.cfg().builtinNeighborhoodEnabled === true;
+        if (!nbOn && readOutingKeepsakes(dir).some((item) => item.id === id && item.tripId.startsWith('nb-trip-'))) {
+          throw new Error('拾物架上没有这件小物');
+        }
         if (method === 'outing_keepsake_remove_room') return { ok: removeKeepsakeFromRoom(dir, id) };
         const opts = (p.opts ?? args[1] ?? p) as Parameters<typeof placeKeepsakeInRoom>[2];
         return { ok: true, placement: placeKeepsakeInRoom(dir, id, opts) };
@@ -2683,14 +3016,15 @@ export class CompanionWorld implements World {
     const action = input?.action;
     let message: string;
     let moment: string;
+    let characterPatch: Partial<RoomState['character']> | null = null;
     switch (action) {
       case 'beckon': {
         const spot = room.spots.find((s) => !s.isAway && (input.spot === undefined || s.id === input.spot));
         if (!spot) throw new Error('请选择这间房里的室内角落');
-        Object.assign(state.character, {
+        characterPatch = {
           manualRoomId: room.id, manualSpot: spot.id, manualPose: spot.defaultPose,
           manualStatus: undefined, manualSetAt: Date.now(),
-        });
+        };
         message = `来到「${room.name} · ${spot.label}」`;
         moment = `听见你轻轻喊我，我就${message}，在这里陪你一会儿。`;
         break;
@@ -2698,9 +3032,9 @@ export class CompanionWorld implements World {
       case 'pose': {
         const pose = snap.activeCharacterPoses.find((p) => p.id === input.pose);
         if (!pose || presence.isAway) throw new Error('请为室内角色选择可用的姿势');
-        Object.assign(state.character, {
+        characterPatch = {
           manualRoomId: presence.roomId, manualSpot: presence.spot, manualPose: pose.id, manualSetAt: Date.now(),
-        });
+        };
         message = `换成了「${pose.label}」`;
         moment = `在${presence.roomName}的${presence.spotLabel}，我应你的邀请${message}的姿势。`;
         break;
@@ -2733,7 +3067,13 @@ export class CompanionWorld implements World {
       default:
         throw new Error('未知的房间互动');
     }
-    if (action === 'beckon' || action === 'pose') writeRoomState(this.dataDir, state, false);
+    if (characterPatch) {
+      // 直接基于磁盘原始状态更新 character，绝不将视图过滤后的 snap.state 写回磁盘误删隐藏的访客便签。
+      updateRoomState(this.dataDir, (prev) => ({
+        ...prev,
+        character: { ...prev.character, ...characterPatch },
+      }), false);
+    }
     const pushed = await this.push('companion.room.interact', `【小房间 · ${room.name}】${moment}`, 'flush', undefined, { action, roomId: room.id });
     return {
       ok: true, delivered: pushed?.delivered === true, message,
@@ -2744,11 +3084,21 @@ export class CompanionWorld implements World {
   /** 构造当前时刻的 2D 小房间实时快照。 */
   private roomLiveInput() {
     const cfg = this.cfg();
+    const nbOn = cfg.builtinNeighborhoodEnabled === true;
+    const v = nbOn ? this.neighborhood?.visits.snapshot().visiting : null;
     return {
       dataDir: this.dataDir,
       lettersEnabled: cfg.builtinLettersEnabled === true,
       outingEnabled: cfg.builtinOutingEnabled === true,
       diningEnabled: cfg.builtinDiningEnabled === true,
+      neighborhoodEnabled: nbOn,
+      activeVisit: v ? {
+        visitId: v.visitId,
+        peerId: v.peerId,
+        displayName: v.displayName,
+        roomName: v.roomName,
+        enteredAt: v.enteredAt,
+      } : null,
     };
   }
 
@@ -2775,18 +3125,38 @@ export class CompanionWorld implements World {
   }
 
   /** 记忆面板的服务端方法：只读为主，唯一写操作是撤销合并。 */
-  private async invokeMemoryPanel(panel: string, method: string, args: unknown[]): Promise<unknown> {
+  private invokeMemoryPanel(panel: string, method: string, args: unknown[]): Promise<unknown> {
+    return withGalleryVisibility(this.cfg().builtinNeighborhoodEnabled === true, () => this.invokeVisiblePanel(panel, method, args));
+  }
+
+  private async invokeVisiblePanel(panel: string, method: string, args: unknown[]): Promise<unknown> {
     if (panel !== 'memory' && panel !== 'life') throw new Error(`未知面板：${panel}`);
     const list = Array.isArray(args) ? args : [];
     if (method === 'backup_list') {
       return { backups: listSnapshotBackups(this.dataDir) };
     }
     if (method === 'backup_create') {
-      const backup = createSnapshotBackup(this.dataDir, (list[0] as { label?: string })?.label);
+      const input = (list[0] as { label?: string; locked?: boolean }) ?? {};
+      const backup = createSnapshotBackup(this.dataDir, input.label, { locked: input.locked === true });
       return { ok: true, backup, backups: listSnapshotBackups(this.dataDir) };
     }
+    if (method === 'backup_update') {
+      const input = (list[0] as { id: string; label?: string; locked?: boolean }) ?? {};
+      const backup = updateSnapshotBackup(this.dataDir, input.id, {
+        ...(input.label !== undefined ? { label: input.label } : {}),
+        ...(input.locked !== undefined ? { locked: input.locked } : {}),
+      });
+      return { ok: true, backup, backups: listSnapshotBackups(this.dataDir) };
+    }
+    if (method === 'backup_delete') {
+      const result = deleteSnapshotBackup(this.dataDir, (list[0] as { id: string })?.id);
+      return { ...result, backups: listSnapshotBackups(this.dataDir) };
+    }
     if (method === 'backup_restore') {
-      const result = restoreSnapshotBackup(this.dataDir, (list[0] as { id: string })?.id);
+      const input = (list[0] as { id: string; autoBackupBeforeRestore?: boolean }) ?? {};
+      const result = restoreSnapshotBackup(this.dataDir, input.id, {
+        autoBackupBeforeRestore: input.autoBackupBeforeRestore === true,
+      });
       clearNearbyCache();
       this.proactiveConfig = readProactiveConfig(this.dataDir);
       this.load();
@@ -2850,30 +3220,111 @@ export class CompanionWorld implements World {
       this.save(true);
       return { ok: true, ignoredUserModelKeys: [...ignoredSet] };
     }
+    if (method === 'bond_profile_save') {
+      const input = list[0];
+      if (!input || typeof input !== 'object' || Array.isArray(input)) throw new Error('请提供关系档案');
+      const patch = input as BondProfileSave;
+      const profile = { ...(this.currentProfile() ?? emptyProfile()), updatedAt: new Date().toISOString() };
+      for (const key of ['name', 'relation', 'birthday'] as const) {
+        const value = patch[key];
+        if (value === undefined) continue;
+        if (typeof value !== 'string') throw new Error('称呼、关系和生日须为文本');
+        profile[key] = trimText(value, 30);
+      }
+      if (patch.birthday !== undefined && profile.birthday
+        && !isValidDateKey(profile.birthday.length === 5 ? '2000-' + profile.birthday : profile.birthday)) {
+        throw new Error('生日请填写有效的 MM-DD 或 YYYY-MM-DD');
+      }
+      if (patch.notes !== undefined) {
+        if (!Array.isArray(patch.notes) || patch.notes.some(note => typeof note !== 'string')) throw new Error('备注须为文本数组');
+        profile.notes = [...new Set(patch.notes.map(note => trimText(note, 80)).filter(Boolean))].slice(0, 30);
+      }
+      const profiles = { ...this.profiles, [this.profileKey()]: profile };
+      writeJsonAtomic(join(this.dataDir, PROFILES_FILE), profiles);
+      this.profiles = profiles;
+      await this.pushContext(true);
+      return { ok: true, profile };
+    }
     if (method === 'bond_analytics') {
       const range = (list[0] as { range?: BondRange })?.range;
       return buildBondAnalytics({ dataDir: this.dataDir, tz: this.tz(), memoryStore: this.memoryStore, range });
     }
     if (method.startsWith('life_year_book_')) {
-      const input = { dataDir: this.dataDir, tz: this.tz(), memoryStore: this.memoryStore, todos: this.life.listUnifiedTodos() };
+      const neighborhoodEnabled = this.cfg().builtinNeighborhoodEnabled === true;
+      const input = {
+        dataDir: this.dataDir,
+        tz: this.tz(),
+        memoryStore: this.memoryStore,
+        todos: this.life.listUnifiedTodos(),
+        neighborhoodEnabled,
+      };
+      const loadNeighborSummaries = (from: string, to: string) => {
+        if (!neighborhoodEnabled || !this.neighborhood) return [];
+        const res = this.neighborhood.invoke('neighborhood_memories', { from, to }) as { summaries?: unknown[] };
+        return Array.isArray(res?.summaries) ? res.summaries : [];
+      };
       const options = (list[0] ?? {}) as YearBookPeriod;
       if (method === 'life_year_book_overview') return buildYearBookOverview(input, options);
       if (method === 'life_year_book_export') {
-        return exportYearBook(this.dataDir, buildYearBookOverview(input, options), options as YearBookExport);
+        const exportOpts = options as YearBookExport;
+        const book = buildYearBookOverview(input, exportOpts);
+        const includeNeighborhood = neighborhoodEnabled
+          && (typeof exportOpts.includeNeighborhood === 'boolean'
+            ? exportOpts.includeNeighborhood
+            : book.includeNeighborhoodInExport === true);
+        const neighborhoodSummaries = includeNeighborhood ? loadNeighborSummaries(book.from, book.to) : [];
+        return exportYearBook(
+          this.dataDir,
+          book,
+          { ...exportOpts, includeNeighborhood },
+          {
+            neighborhoodSummaries: neighborhoodSummaries as never,
+            petName: exportOpts.petName || this.resolvedDisplayName(),
+          },
+        );
       }
-      const patch = (list[0] ?? {}) as YearBookSave & { prompt?: string };
+      const patch = (list[0] ?? {}) as YearBookSave & {
+        prompt?: string;
+        ownerNote?: string;
+        selectedMilestoneIds?: string[];
+      };
       const book = buildYearBookOverview(input, yearBookPeriod(patch.key));
       const cardId = 'yearbook:' + book.key;
       if (method === 'life_year_book_save') {
-        const notes = saveYearBook(this.dataDir, book, patch);
+        const notes = saveYearBook(this.dataDir, book, patch, neighborhoodEnabled);
         // 若纪念墙已存在对应年鉴卡，双向同步标题与主人寄语（绝不覆盖她的回信与时间线）。
         if (readMilestones(this.dataDir).some(c => c.id === cardId)) {
           upsertMilestone(this.dataDir, { id: cardId, title: notes.title, date: book.to, userNote: notes.ownerNote });
         }
         return { ok: true, notes };
       }
-      if (method === 'life_year_book_invite') {
+      if (method === 'life_year_book_invite_preview' || method === 'life_year_book_invite') {
+        const mergedInviteConfig = normalizeYearBookInviteConfig({
+          ...book.inviteConfig,
+          ...patch.inviteConfig,
+          ...(typeof patch.includeNeighborhoodInInvite === 'boolean'
+            ? { includeNeighborhood: patch.includeNeighborhoodInInvite }
+            : patch.inviteConfig?.includeNeighborhood !== undefined
+              ? { includeNeighborhood: patch.inviteConfig.includeNeighborhood }
+              : { includeNeighborhood: book.includeNeighborhoodInInvite === true }),
+        });
+        const wantNeighborhood = neighborhoodEnabled && mergedInviteConfig.includeNeighborhood;
+        const neighborhoodSummaries = wantNeighborhood ? loadNeighborSummaries(book.from, book.to) : [];
+        const text = buildYearBookInviteText({
+          book,
+          cardId,
+          prompt: patch.prompt,
+          config: mergedInviteConfig,
+          ownerNote: patch.ownerNote,
+          selectedMilestoneIds: patch.selectedMilestoneIds,
+          neighborhoodEnabled,
+          neighborhoodSummaries: neighborhoodSummaries as never,
+        });
+        if (method === 'life_year_book_invite_preview') {
+          return { text, defaultConfig: DEFAULT_YEARBOOK_INVITE_CONFIG };
+        }
         if (!this.cfg().lifeEngineEnabled) throw new Error('请先开启生活引擎，以便她使用纪念卡片工具回信');
+        const effectiveOwnerNote = patch.ownerNote !== undefined ? patch.ownerNote.trim() : book.ownerNote;
         const existingCard = readMilestones(this.dataDir).find(c => c.id === cardId);
         if (!existingCard) {
           upsertMilestone(this.dataDir, {
@@ -2882,33 +3333,11 @@ export class CompanionWorld implements World {
             date: book.to,
             kind: 'moment',
             theme: 'plum',
-            userNote: book.ownerNote,
+            userNote: effectiveOwnerNote,
           });
-        } else if (book.ownerNote && existingCard.userNote !== book.ownerNote) {
-          upsertMilestone(this.dataDir, { id: cardId, title: book.title, date: book.to, userNote: book.ownerNote });
+        } else if (effectiveOwnerNote && existingCard.userNote !== effectiveOwnerNote) {
+          upsertMilestone(this.dataDir, { id: cardId, title: book.title, date: book.to, userNote: effectiveOwnerNote });
         }
-        const topPlaceStr = book.outing.topPlaces.slice(0, 3).map(p => p.name).join('、');
-        const topDishStr = book.dining.topDishes.slice(0, 3).map(d => d.name).join('、');
-        const milestoneIndex = book.highlights.milestones
-          .slice()
-          .sort((a, b) => a.date.localeCompare(b.date))
-          .slice(0, 8)
-          .map(m => `${m.date} · ${m.title}`);
-        const text = [
-          `【时光年鉴 · ${book.from} 至 ${book.to}】主人邀你一起封存这段时光，请用第一人称、面向「你」，写一封给明年的我们的年度回信。`,
-          `这段时光坐标：相伴 ${book.stats.daysTogether} 天（活跃 ${book.stats.activeDays} 天），记下 ${book.stats.memoryCount} 条记忆、${book.stats.journalCount} 篇手记、${book.stats.milestoneCount} 张纪念卡。`,
-          book.outing.total > 0
-            ? `一起走过 ${book.outing.total} 趟漫游（同游 ${book.outing.together} 趟${topPlaceStr ? `，常去 ${topPlaceStr}` : ''}）；`
-            : '',
-          book.dining.total > 0
-            ? `开饭 ${book.dining.total} 顿（共餐 ${book.dining.together} 顿、下厨 ${book.dining.cooked} 顿${topDishStr ? `，常吃 ${topDishStr}` : ''}，灵魂风味：${book.dining.soulFlavor}）。`
-            : '',
-          milestoneIndex.length > 0 ? `本期挑出的年度线索：\n${milestoneIndex.map(s => '- ' + s).join('\n')}` : '',
-          book.ownerNote ? '主人寄语：' + book.ownerNote : '',
-          patch.prompt ? '主人想和你聊的引子：' + trimText(patch.prompt, 500) : '',
-          `按需回忆提示：别只写最近几天的琐事。若有拿不准的早期片段或季节回忆，可按需挑 1–2 个关键词调用 companion_recall(action="search", query="关键词", limit=5) 或 companion_milestone(action="list") 少量核实（不必翻遍全部记忆），抓住这一年里真正打动彼此的瞬间来写。`,
-          `写好后请调用 companion_milestone，action="update"，id="${cardId}"，在 companionNote 中写下给两人一起看的回信（800 字以内），可附 companionMood。`,
-        ].filter(Boolean).join('\n');
         const invitedAt = Date.now();
         const delivered = await this.pushInternalEvent('companion.life.yearbook', text, { key: book.key, cardId, stats: book.stats });
         return { ok: delivered, delivered, cardId, invitedAt };
@@ -2921,7 +3350,7 @@ export class CompanionWorld implements World {
     }
     if (method.startsWith('dining_') || method === 'outing_dining_bite') return this.handleDiningPanelMethod(method, list);
     if (method.startsWith('outing_')) return this.handleOutingPanelMethod(method, list);
-    const lifeHandled = await this.life.handlePanelMethod(method, list);
+    const lifeHandled = await this.life.handleWebUiCall(method, list);
     if (lifeHandled !== undefined) return lifeHandled;
     const studioHandled = await this.handleStudioPanelMethod(method, list);
     if (studioHandled !== undefined) return studioHandled;
@@ -3070,7 +3499,7 @@ export class CompanionWorld implements World {
               id: record.id, kind: record.kind, date: formatLocal(record.ts, this.tz()).slice(0, 10), text: record.text,
             }] : [];
           }),
-          scope: item.scope,
+          ...('scope' in item && { scope: item.scope }),
         })),
         decision: this.state.lastProactiveDecision ?? null,
         lifeNow,
@@ -3090,14 +3519,18 @@ export class CompanionWorld implements World {
           room3d: this.cfg().room3dEnabled !== false,
           room3dInNow: this.cfg().room3dInNow === true,
           roomShowInNow: this.cfg().roomShowInNow !== false,
+          neighborhood: this.cfg().builtinNeighborhoodEnabled === true,
         },
-        diningNow: this.cfg().builtinDiningEnabled === true ? readDiningNow(this.dataDir) : undefined,
+        diningNow: this.cfg().builtinDiningEnabled === true
+          ? readDiningNow(this.dataDir, this.cfg().builtinNeighborhoodEnabled === true)
+          : undefined,
         diningNowDetail: this.cfg().builtinDiningEnabled === true ? (() => {
           const s = readActiveDiningSession(this.dataDir);
           const pantry = readPantry(this.dataDir);
           const nowMs = now.getTime();
-          const forOwner = availableLeftovers(pantry, nowMs, false).length;
-          const forCompanion = availableLeftovers(pantry, nowMs, true).length;
+          const nbOn = this.cfg().builtinNeighborhoodEnabled === true;
+          const forOwner = availableLeftovers(pantry, nowMs, false, nbOn).length;
+          const forCompanion = availableLeftovers(pantry, nowMs, true, nbOn).length;
           if (!s && !forOwner && !forCompanion) return null;
           return {
             stage: s?.stage ?? null,
@@ -3118,7 +3551,11 @@ export class CompanionWorld implements World {
           };
         })() : null,
         wardrobeNow: this.cfg().builtinWardrobeEnabled ? readWardrobeState(this.dataDir) : null,
-        roomUnreadNotesCount: this.cfg().builtinRoomEnabled ? countUnreadCompanionNotes(readRoomState(this.dataDir)) : 0,
+        roomSpotLabels: this.cfg().builtinRoomEnabled ? collectRoomSpotLabels(readRoomState(this.dataDir)) : undefined,
+        roomPoseLabels: collectRoomPoseLabels(this.dataDir),
+        roomUnreadNotesCount: this.cfg().builtinRoomEnabled
+          ? countUnreadCompanionNotes(readRoomState(this.dataDir), this.cfg().builtinNeighborhoodEnabled === true)
+          : 0,
         roomLive: this.cfg().builtinRoomEnabled && this.cfg().roomShowInNow === false
           ? buildRoomLive(this.roomLiveInput(), now.getTime())
           : undefined,
@@ -3290,7 +3727,6 @@ export class CompanionWorld implements World {
             howIFelt: record.details?.howIFelt ?? '未记录',
             musing: record.tags.includes('musing'),
             tags: record.tags,
-            importance: record.importance,
             archived: record.archived,
             status: record.details?.status,
             due: record.details?.due,
@@ -3515,6 +3951,7 @@ export class CompanionWorld implements World {
     ensureDir(this.dataDir);
     host.log.info('[companion] 启动', { dataDir: this.dataDir, tz: this.tz() });
     const latestCursor = typeof host.store?.latestCursor === 'function' ? Number(host.store.latestCursor()) || 0 : 0;
+    this.lastSinglePetSpeechCursor = latestCursor;
     const savedCursor = Number(this.state.lastContextCursor) || 0;
     // 若事件存储游标回退（例如清空重建会话），作废旧指纹以便重新投递首份上下文。
     const canReuseContextSig = Boolean(this.state.lastContextSig)
@@ -3548,6 +3985,136 @@ export class CompanionWorld implements World {
     await this.tickPromise;
     this.tickPromise = null;
     this.save(true);
+    if (this.cfg().builtinNeighborhoodEnabled === true) {
+      try {
+        const { NeighborhoodRuntime } = await import('./neighborhood/runtime.ts');
+        const { createPantryBridge } = await import('./dining/fridge-bridge.ts');
+        const runtime: NeighborhoodRuntime = new NeighborhoodRuntime({
+          pantry: createPantryBridge(this.dataDir, () =>
+            this.cfg().builtinDiningEnabled === true && this.cfg().builtinNeighborhoodEnabled === true),
+          timezone: () => this.tz(),
+          weather: () => this.state.weather,
+          diningEnabled: () => this.cfg().builtinDiningEnabled === true,
+          diningCookPace: () => this.cfg().diningCookPace,
+          outingEnabled: () => this.cfg().builtinOutingEnabled === true,
+          lifeEngineEnabled: () => this.cfg().lifeEngineEnabled === true,
+          ownerAliases: () => [...new Set([this.currentProfile()?.name, ...(this.memoryStore.people()[0]?.details?.aliases ?? [])]
+            .map(name => name?.trim()).filter((name): name is string => !!name))],
+          singleActivityConflict: kind => {
+            if (kind === 'dining' && this.cfg().builtinDiningEnabled === true && readActiveDiningSession(this.dataDir)) {
+              return '正在进行单宠小灶聚餐，请先收桌后再开启多宠聚餐。';
+            }
+            if (kind === 'outing' && this.cfg().builtinOutingEnabled === true && readOutingState(this.dataDir).session) {
+              return '正在进行单宠城中漫游，请先回家后再开启多宠同游。';
+            }
+            return undefined;
+          },
+          getScheduleLinkage: () => {
+            const enabled = this.cfg().lifeEngineEnabled === true;
+            const caps = readCapabilities(this.dataDir);
+            const slotEnabled = caps.slots.some(s => s.slot === 'neighborhood' && s.provider === 'builtin' && s.triggerStages.includes('free'));
+            const live = this.life.getTodayDashboardLive();
+            const current = live?.currentSegment;
+            const behavior = classifyPlanItem(current, caps.categories);
+            const date = live?.date ?? localParts(new Date(), this.tz()).date;
+            const count = enabled && slotEnabled ? runtime.plans.activeOn(date).length : 0;
+            const appointmentsHint = count ? `今日有 ${count} 项共同约定，可用 plan_list 核对。` : '';
+            const summary = !enabled ? '日程引擎未开启' : !slotEnabled ? '邻里自由时间槽位未开启'
+              : current ? `${current.start}–${current.end} ${current.activity}（${current.category}）` : '当前没有日程安排';
+            return {
+              nextInMinutes: live?.nextSegment ? ((hmToMinutes(live.nextSegment.start) ?? 1440)
+                - localParts(new Date(), this.tz()).minutes + 1440) % 1440 : undefined,
+              enabled, slotEnabled, summary: [summary, appointmentsHint].filter(Boolean).join('，'),
+              currentCategory: current?.category, currentBusyOrSleep: behavior === 'busy' || behavior === 'asleep', appointmentsHint,
+            };
+          },
+          quiet: () => inWindow(localParts(new Date(), this.tz()).minutes, this.cfg().quietStart, this.cfg().quietEnd),
+          sleeping: () => this.state.sleeping === true,
+          lastUser: () => this.probeLastUser(Date.now()),
+          privateDir: this.dataDir, sharedDir: this.cfg().neighborhoodSharedDir || '',
+          hostDataDir: typeof this.ctx.dataDir === 'string' && this.ctx.dataDir ? this.ctx.dataDir : undefined,
+          petSayScripts: () => this.neighborhoodPetSayScripts(),
+          displayName: this.resolvedDisplayName(), host,
+          onMessage: room => {
+            const scene = room.binding?.kind === 'dining' ? '共厨现场' : room.binding ? '同游现场' : '邻里客厅';
+            const at = Math.min(room.messages.at(-1)?.sentAt ?? 0, Date.now());
+            if (at > (this.recentNeighborhood?.at ?? 0)) this.recentNeighborhood = { scene, at, roomId: room.roomId };
+          },
+          onActivityEnded: ({ kind, activityId }) => {
+            const result = runtime[kind].entry(activityId)?.publicResult;
+            const final = result && {
+              companion: result.participants.filter(p => p.status === 'joined').map(p => p.displayName).join('、'),
+              ...('dishes' in result ? { dishes: result.dishes.map(d => d.name) } : { placeName: result.place.name }),
+            };
+            void this.life.flushDeferredNeighborhoodSegment(kind, activityId, new Date(), final);
+          },
+          visitProvider: {
+            room: (id = 'main') => {
+              if (!this.cfg().builtinRoomEnabled || !this.cfg().builtinNeighborhoodEnabled) return;
+              const room = listRoomSpaces(readRoomState(this.dataDir)).find(r => r.id === id);
+              if (!room) return;
+              // 仅暴露公开陈设名称，绝不读取私人纸条、日记或任何私有路径。
+              const visibleLabels = [...new Set(
+                (room.objects ?? [])
+                  .filter(o => o.visible !== false && typeof o.label === 'string' && o.label.trim())
+                  .map(o => o.label.split('·', 1)[0].trim()).filter(Boolean),
+              )].slice(0, 5);
+              const brief = visibleLabels.length ? `摆着${visibleLabels.join('、')}` : undefined;
+              return { id: room.id, name: room.name, ...(brief ? { brief } : {}) };
+            },
+            onGuestFarewellNote: (peer, info) => {
+              if (!this.cfg().builtinRoomEnabled || !this.cfg().builtinNeighborhoodEnabled) return;
+              addRoomNote(this.dataDir, {
+                by: 'companion',
+                text: info.note,
+                source: 'neighborhood_visit',
+                guestPeerId: peer,
+                guestName: info.displayName,
+              });
+            },
+            card: share => {
+              if (!this.cfg().builtinNeighborhoodEnabled) throw new Error('邻里未开启');
+              const { character } = readRoomState(this.dataDir);
+              const preset = character.presetId === 'whale' ? 'whale' as const : 'cat' as const;
+              const card = { displayName: runtime.pairing.store.identity.displayName, preset };
+              if (!share || character.mode !== 'library') return card;
+              const wardrobe = readWardrobeState(this.dataDir);
+              const id = character.characterId || wardrobe.activeCharacterId;
+              const safe = (v?: string): v is string => !!v && !/^[.]|[. ]$|[\\/:*?"<>|\x00-\x1f]/.test(v);
+              if (!safe(id)) return card;
+              const base = join(studioLibraryRoot(this.dataDir), 'characters', id, 'chibi');
+              const outfit = wardrobe.currentOutfitId;
+              const dirs = safe(outfit) ? [join(base, 'outfits', outfit), base] : [base];
+              for (const dir of dirs) {
+                for (const file of ['sit.png', 'idle.png', 'wave.png', 'sleep.png']) {
+                  if (existsSync(join(dir, file))) return { ...card, source: { dir, file } };
+                }
+              }
+              return card;
+            },
+          },
+          busyReason: (auto: boolean) => {
+            if (this.stopped || this.cfg().builtinNeighborhoodEnabled !== true) return '邻里未就绪';
+            if (this.state.sleeping && !this.neighborhood?.speaker.budget.getConfig().allowLoungeWhileSleeping) return '正在睡觉';
+            if (this.getActiveFocus()?.shieldActive) return '专注护盾中';
+            if (this.wakeTracking || this.proactiveInFlight) return '正在组织主动开口';
+            if (this.turnSpeechText || this.turnTools.length) return '正在处理私聊';
+            if (auto) {
+              const now = Date.now();
+              const lastUser = this.probeLastUser(now) ?? 0;
+              const lastLounge = this.recentNeighborhood?.at ?? 0;
+              // 仅当主人最新动作发生在私聊且晚于最近客厅互动时，才避让自动接话。
+              if (lastUser > lastLounge && now - lastUser < 30_000) return '刚在私聊中';
+            }
+          },
+          error: error => host.log.warn('[companion] 邻里通信异常', String(error)),
+        });
+        await runtime.start();
+        this.neighborhood = runtime;
+      } catch (error) {
+        host.log.warn('[companion] 邻里启动失败，继续运行本机陪伴', String(error));
+      }
+    }
     this.timer = setInterval(() => {
       this.tickPromise = this.tick(false);
       void this.tickPromise.finally(() => { this.tickPromise = null; });
@@ -3557,6 +4124,12 @@ export class CompanionWorld implements World {
 
   async stop(): Promise<void> {
     this.stopped = true;
+    if (this.neighborhood) {
+      this.clearNeighborhoodTurn();
+      await this.neighborhood.stop();
+      this.neighborhood = undefined;
+      this.recentNeighborhood = undefined;
+    }
     this.comfyQueue.clearAll();
     if (this.timer) clearInterval(this.timer);
     this.timer = null;
@@ -3574,10 +4147,50 @@ export class CompanionWorld implements World {
     this.host = null;
   }
 
-  /** 主会话按轮缓冲增量，主动回执与同游对话在轮末统一结算。 */
+  private privateWaitTimer?: ReturnType<typeof setTimeout>;
+
+  onRunPhase(phase: { state: string }): void {
+    const runtime = this.neighborhood;
+    if (!runtime || runtime.socialTurn || runtime.speaker.inTurn || this.neighborhoodNoticeTurn) return;
+    if (phase.state !== 'model' && phase.state !== 'backoff') return;
+    const changed = !runtime.privateTurn;
+    runtime.privateTurn = true;
+    if (changed) queueMicrotask(() => {
+      if (runtime === this.neighborhood && runtime.privateTurn) runtime.transport.refreshPresence();
+    });
+    clearTimeout(this.privateWaitTimer);
+    this.privateWaitTimer = setTimeout(() => {
+      if (runtime !== this.neighborhood) return;
+      runtime.privateTurn = false;
+      runtime.transport.refreshPresence();
+      runtime.lounge.pokeBusyWaiters();
+    }, 120_000);
+    this.privateWaitTimer.unref();
+  }
+
+  /** 主会话按轮缓冲增量，活动面板在中断和轮末都结算已外化的话。 */
   outputTap(): OutputTap {
     return {
       onEvent: (event) => {
+        if (this.neighborhood?.speaker.inTurn) {
+          if (event.type === 'response.output_item.added') {
+            const item = (event as { item?: { id?: string; type?: string; name?: string; arguments?: string } }).item;
+            if (item?.type === 'function_call' && String(item.name ?? '') === 'pet_say') {
+              this.neighborhoodPetSayTools.push({ id: String(item.id ?? ''), args: item.arguments ?? '' });
+            }
+          } else if (event.type === 'response.function_call_arguments.delta' || event.type === 'response.function_call_arguments.done') {
+            const e = event as { item_id?: string; delta?: string; arguments?: string };
+            const last = this.neighborhoodPetSayTools.at(-1);
+            const tool = e.item_id && last?.id ? this.neighborhoodPetSayTools.findLast((item) => item.id === e.item_id) : last;
+            if (tool) {
+              if (typeof e.arguments === 'string') tool.args = e.arguments;
+              else if (e.delta) tool.args += e.delta;
+            }
+          }
+          return;
+        }
+        if (this.neighborhood?.socialTurn || this.neighborhoodNoticeTurn) return;
+        if (this.neighborhood) this.neighborhood.privateTurn = true;
         if (this.wakeTracking) this.wakeTracking.lastAt = new Date().toISOString();
         else if (this.cfg().builtinOutingEnabled !== true && this.cfg().builtinDiningEnabled !== true) return;
         if (event.type === 'response.output_text.delta') {
@@ -3601,6 +4214,23 @@ export class CompanionWorld implements World {
         }
       },
       onAbort: (reason) => {
+        const shutdown = this.stopped || /shutdown|shutting down|关机/i.test(reason);
+        const publicTurn = this.neighborhood?.speaker.inTurn || this.neighborhood?.socialTurn || this.neighborhoodNoticeTurn;
+        if (shutdown || publicTurn) this.skipSinglePetSpeech();
+        else {
+          // 宿主在打断后可能直接续跑，抢占或取消时只采信已落库的气泡。
+          const interrupted = /interrupt|打断|插话/i.test(reason);
+          this.flushSinglePetActivitySpeech(Date.now(), interrupted ? this.turnToolSpeech() : [],
+            interrupted ? this.turnSpeechText.trim() : '');
+        }
+        if (this.neighborhood) {
+          this.pendingNeighborhoodNote = undefined;
+          this.neighborhood.notices.finish();
+          this.neighborhood.speaker.abort(!shutdown);
+          this.neighborhoodPetSayTools.length = 0;
+          this.clearNeighborhoodTurn();
+          this.neighborhood.transport.refreshPresence();
+        }
         this.clearTurnOutput();
         if (!this.wakeTracking) return;
         this.mind('silent', '主动轮中止，未拿到完整回执', {
@@ -3617,6 +4247,35 @@ export class CompanionWorld implements World {
     events: ReadonlyArray<{ type: string; source: string; meta?: Record<string, unknown> }>,
     outcome: 'delivered' | 'discarded',
   ): void {
+    if (this.neighborhood) {
+      const turn = events.find(event => event.type === 'companion.neighborhood.turn');
+      const notice = events.find(event => event.type === 'companion.neighborhood.notice');
+      const runtime = this.neighborhood;
+      const delivered = outcome === 'delivered';
+      const conflict = delivered && events.some(conflictsWithNeighborhood);
+      const social = events.filter(e => e.type === 'companion.neighborhood.event' || e.type === 'companion.neighborhood.autonomy');
+      for (const e of social) {
+        if (e.type === 'companion.neighborhood.autonomy') runtime.autonomy.settled(e.meta?.opportunity, delivered);
+      }
+      if (delivered && social.length && !conflict && !turn && !notice && !runtime.privateTurn) {
+        runtime.socialTurn = true;
+        runtime.socialEventTurn = social.some(e => e.type === 'companion.neighborhood.event');
+        if (social.some(e => e.meta?.visitInteractive === true)) runtime.beginVisitSpeechCapture();
+      }
+      if (notice) {
+        const clean = delivered && !conflict && !turn && !social.length && !runtime.privateTurn && !runtime.speaker.inTurn;
+        this.pendingNeighborhoodNote = runtime.notices.settled(notice.meta?.noticeId, clean);
+        if (delivered) this.neighborhoodNoticeTurn = true;
+      }
+      if (turn && delivered) this.neighborhoodPetSayTools.length = 0;
+      const mixed = turn && runtime.speaker.settled(turn.meta?.grantId, !delivered,
+        conflict || !!notice || !!social.length || runtime.privateTurn);
+      if (mixed || conflict || (notice && delivered)) {
+        if (conflict || mixed) this.pendingNeighborhoodNote = undefined;
+        runtime.privateTurn = true;
+        runtime.speaker.cancelCurrent('正在处理私聊');
+      }
+    }
     if (outcome === 'delivered' && this.cfg().builtinOutingEnabled === true
       && events.some((event) => event.source === this.id && event.type.startsWith('companion.outing.'))) {
       this.lastOutingEventAt = Date.now();
@@ -3641,8 +4300,27 @@ export class CompanionWorld implements World {
     this.clearTurnOutput();
   }
 
+  private clearNeighborhoodTurn() {
+    clearTimeout(this.privateWaitTimer);
+    this.pendingNeighborhoodNote = undefined;
+    this.neighborhoodNoticeTurn = false;
+    if (this.neighborhood) {
+      this.neighborhood.privateTurn = this.neighborhood.socialTurn = this.neighborhood.socialEventTurn = false;
+      this.neighborhood.clearVisitSpeech();
+    }
+  }
+
   onHandoffEnded(): void {
+    this.skipSinglePetSpeech();
     this.clearTurnOutput();
+    this.neighborhoodPetSayTools.length = 0;
+    this.clearNeighborhoodTurn();
+    if (this.neighborhood) {
+      const { notices, speaker } = this.neighborhood;
+      notices.cancel();
+      speaker.handoff();
+      this.neighborhood.transport.refreshPresence();
+    }
     // 会话交接后的首个 tick 需要重新提供当前状态。
     this.snapshot?.invalidate();
     this.prevContextSnapshot = null;
@@ -3654,22 +4332,43 @@ export class CompanionWorld implements World {
 
   /** 先结算可见输出，再根据主人发言时间更新聊天状态。 */
   onTurnEnded(): void {
+    const publicTurn = this.neighborhood?.speaker.inTurn || this.neighborhood?.socialTurn || this.neighborhoodNoticeTurn;
+    if (this.neighborhood) {
+      const { privateTurn, speaker, notices } = this.neighborhood;
+      const note = this.pendingNeighborhoodNote;
+      if (publicTurn && !privateTurn && !speaker.inTurn) {
+        this.neighborhood.flushVisitSpeech();
+      }
+      this.clearNeighborhoodTurn();
+      try {
+        notices.finish(speaker.inTurn ? undefined : note);
+      } catch (error) {
+        this.host?.log.warn('[companion] 本机邻里感言未保存', String(error));
+      }
+      if (publicTurn) {
+        this.skipSinglePetSpeech();
+        this.clearTurnOutput();
+        if (speaker.inTurn) speaker.end(privateTurn);
+        this.neighborhoodPetSayTools.length = 0;
+        this.neighborhood.autonomy.flush();
+        this.neighborhood.transport.refreshPresence();
+        this.neighborhood.lounge.pokeBusyWaiters();
+        if (!this.wakeTracking) return;
+      }
+    }
     const now = new Date();
     const lastUser = this.probeLastUser(now.getTime());
+    const direct = this.turnSpeechText.trim();
+    const toolSpeech = this.turnTools.length ? this.turnToolSpeech() : [];
+    if (!publicTurn) this.flushSinglePetActivitySpeech(now.getTime(), toolSpeech, direct, lastUser);
     if (this.wakeTracking || this.turnSpeechText || this.turnTools.length) {
-      const direct = this.turnSpeechText.trim();
-      const toolSpeech = this.turnToolSpeech();
       const hadTool = this.turnTools.length > 0;
       this.clearTurnOutput();
       if (this.finalizeWake(now, direct, toolSpeech, hadTool)) this.save(true);
-      if (this.cfg().builtinDiningEnabled === true && (direct || toolSpeech.length)) {
-        recordDiningSpeech(this.dataDir, [...toolSpeech, direct], now.getTime(), this.lastDiningInputAt);
-      }
-      if (this.cfg().builtinOutingEnabled === true && (direct || toolSpeech.length)) {
-        const lastInputAt = Math.max(this.lastOutingInputAt, lastUser ?? 0, Date.parse(this.state.lastTalkAt ?? '') || 0);
-        recordOutingSpeech(this.dataDir, [...toolSpeech, direct], now.getTime(), lastInputAt, this.lastOutingEventAt);
-      }
     }
+    this.neighborhood?.autonomy.flush();
+    this.neighborhood?.transport.refreshPresence();
+    this.neighborhood?.lounge.pokeBusyWaiters();
     // musing/consolidate 这类内部 turn 不代表“刚聊完”，不能把主动开口一直往后推。
     if (!lastUser || now.getTime() - lastUser > 10 * 60_000) return;
     if (Date.parse(this.state.lastTalkAt ?? '') >= lastUser) return;
@@ -3711,12 +4410,18 @@ export class CompanionWorld implements World {
     const inferredWorkspace = join(this.dataDir, '..', '..', 'workspace');
     return {
       queue: this.comfyQueue,
-      ...((this.cfg().builtinOutingEnabled === true || this.cfg().builtinDiningEnabled === true) && {
+      ...((this.cfg().builtinOutingEnabled === true
+        || this.cfg().builtinDiningEnabled === true
+        || this.cfg().builtinNeighborhoodEnabled === true) && {
         onImagesSaved: (records: StudioGalleryRecord[], { source }: { source: 'tool' | 'panel' }) => {
           try {
             if (this.cfg().builtinOutingEnabled === true) attachOutingDrawPhotos(this.dataDir, records, source);
           } finally {
-            if (this.cfg().builtinDiningEnabled === true) attachDiningDrawPhotos(this.dataDir, records, source);
+            try {
+              if (this.cfg().builtinDiningEnabled === true) attachDiningDrawPhotos(this.dataDir, records, source);
+            } finally {
+              if (this.cfg().builtinNeighborhoodEnabled === true) this.neighborhood?.attachLocalActivityPhotos(records);
+            }
           }
         },
       }),
@@ -3728,7 +4433,23 @@ export class CompanionWorld implements World {
         return { bytes: Buffer.from(hit.bytes), mime: hit.mime || 'image/png' };
       },
       onAsyncDone: async (payload) => {
-        await this.push('companion.studio.draw_done', payload.text, 'flush', payload.blobs, payload.meta);
+        const activeRooms = [...(this.neighborhood?.lounge.rooms.values() ?? [])].filter(room =>
+          room.binding && !room.joiningSince && this.neighborhood?.[room.binding.kind].active?.activityId === room.binding.activityId);
+        const active = activeRooms.find(room => room.roomId === this.neighborhood?.speaker.activeRoomId)
+          ?? activeRooms.find(room => room.roomId === this.recentNeighborhood?.roomId)
+          ?? (activeRooms.length === 1 ? activeRooms[0] : undefined);
+        const recent = active ? { roomId: active.roomId, at: Date.now(), scene: active.binding!.kind === 'dining' ? '共厨现场' : '同游现场' }
+          : this.recentNeighborhood;
+        const filenames = Array.isArray(payload.meta?.filenames) ? payload.meta.filenames.filter((x): x is string => typeof x === 'string' && !!x.trim()) : [];
+        const firstFile = filenames[0];
+        let hint = '';
+        if (payload.ok && recent && this.cfg().builtinNeighborhoodEnabled && this.neighborhood
+          && !this.neighborhood.lounge.isPaused && Date.now() - recent.at < 300_000) {
+          const roomArg = recent.roomId && this.neighborhood.lounge.rooms.has(recent.roomId) ? `roomId="${recent.roomId}", ` : '';
+          const fileArg = firstFile ? `, file="${firstFile}"` : '';
+          hint = `\n（图片未发往邻里。确认成图适合分享后，若要发到刚才的${recent.scene}并唤醒伙伴看图，请直接调用 companion_neighborhood(action="lounge_chat", ${roomArg}text="想说的话"${fileArg})；单宠轮次的 pet_say 不会同步进客厅。也可让主人从相册挑选。）`;
+        }
+        await this.push('companion.studio.draw_done', payload.text + hint, 'flush', payload.blobs, payload.meta);
       },
       registerHdBlob: async (blob) => {
         if (!this.host) return null;
@@ -3892,7 +4613,10 @@ export class CompanionWorld implements World {
         }
       }
       this.scheduleProactiveTriggers(now);
-      void this.offerIdleActivity(now).catch((error) => this.host?.log.warn('[companion] 闲时活动失败', String(error)));
+      const autonomy = this.cfg().builtinNeighborhoodEnabled === true ? this.neighborhood?.autonomy : undefined;
+      const segment = autonomy ? this.life.getTodayDashboardLive(now)?.currentSegment ?? { activity: this.state.activity } : undefined;
+      if (autonomy?.tick(now, segment)) return;
+      void this.offerIdleActivity(now, segment).catch((error) => this.host?.log.warn('[companion] 闲时活动失败', String(error)));
       const woke = await this.maybeProactive(now);
       if (!woke && !this.getActiveFocus()?.shieldActive) await this.maybeMuse(now);
       this.scheduleCognition(now);
@@ -3927,7 +4651,7 @@ export class CompanionWorld implements World {
     return readJson<IdleHistory | null>(this.idleHistoryFile(), null) ?? {};
   }
 
-  private async offerIdleActivity(now: Date): Promise<void> {
+  private async offerIdleActivity(now: Date, segment?: { category?: string; activity?: string } | null): Promise<void> {
     if (this.preparingIdle || (this.idleOpportunity && now.getTime() - this.idleOpportunity.at < IDLE_DECISION_TTL)) return;
     const context = this.idleContext(now);
     if (!context) return;
@@ -3945,11 +4669,14 @@ export class CompanionWorld implements World {
         day: p.date,
         cues: [...cues, cue].slice(-40),
       });
+      const suggestion = this.cfg().builtinNeighborhoodEnabled === true && this.neighborhood
+        ? this.neighborhood.autonomy.idleHint(now, segment ?? this.life.getTodayDashboardLive(now)?.currentSegment ?? { activity }) : '';
       const text = [
         '【自己的空闲】用 companion_idle_decide 选择这次怎么过。活动编号 ' + offer.id,
         `${period}，日程或手头的事：${activity}。心情${mood}，精力 ${this.state.energy}。`,
         '想想自己现在是否想留下一点生活记录。不想写就选 skip，安静休息。决定和理由留在工具里，同批有主人的消息照常回应。',
         'journal：写一条生活手记，附 text；写自己当时的感受，不要编造。',
+        ...(suggestion ? [suggestion + ' 别把邻里内容写入私人手记。'] : []),
       ].join(NL);
       const event = await this.host!.pushEvent({
         type: 'companion.idle',
@@ -4607,7 +5334,7 @@ export class CompanionWorld implements World {
       lastUserAt: this.probeLastUser(now.getTime()),
       countToday: this.countToday(),
     });
-    if (!gate.ok) return { ok: false, reason: gate.blockedBy };
+    if (!gate.ok) return { ok: false, reason: gate.blockedBy ?? '暂缓主动联系' };
     const lastSent = Date.parse(this.state.lastProactiveAt ?? '');
     if (Number.isFinite(lastSent) && now.getTime() - lastSent < CONTACT_GAP_MS) {
       return { ok: false, reason: '距上次主动唤醒不足 30 分钟' };
@@ -4690,10 +5417,27 @@ export class CompanionWorld implements World {
     return true;
   }
 
+  /** 提取本轮邻里发言期间 pet_say 的原始 script 参数，供形象包原装动作/表情标签补全。 */
+  private neighborhoodPetSayScripts(): string[] {
+    const out: string[] = [];
+    for (const tool of this.neighborhoodPetSayTools) {
+      if (!tool.args) continue;
+      try {
+        const args = JSON.parse(tool.args) as Record<string, unknown>;
+        const text = args?.script ?? args?.text;
+        if (typeof text === 'string' && text.trim()) out.push(text.trim());
+      } catch {
+        // 忽略尚未闭合的流式参数片段。
+      }
+    }
+    return out;
+  }
+
   /** 从 pet_say / pet_ask / console_send / sovits_speak 的参数里取出真正说出的文本。 */
-  private turnToolSpeech(): string[] {
+  private turnToolSpeech(petSayOnly = false): string[] {
     const out: string[] = [];
     for (const tool of this.turnTools) {
+      if (petSayOnly && tool.name !== 'pet_say') continue;
       if (!tool.name || !tool.args) continue;
       let args: Record<string, unknown>;
       try {
@@ -4702,13 +5446,57 @@ export class CompanionWorld implements World {
       } catch {
         continue;
       }
-      const text = tool.name === 'pet_say' ? args.script
+      const text = tool.name === 'pet_say' ? args.script ?? args.text
         : tool.name === 'pet_ask' ? args.question
           : tool.name === 'console_send' || tool.name === 'sovits_speak' ? (args.text ?? args.script)
             : undefined;
       if (typeof text === 'string' && text.trim()) out.push(text.trim());
     }
     return out;
+  }
+
+  // 邻里轮次、会话交接和关机都跨过整段游标。无法读取边界时，下次只建立基线。
+  private skipSinglePetSpeech(): void {
+    try {
+      this.lastSinglePetSpeechCursor = this.host?.store?.latestCursor() ?? null;
+    } catch {
+      this.lastSinglePetSpeechCursor = null;
+    }
+  }
+
+  private flushSinglePetActivitySpeech(now: number, tools: string[], direct: string, lastUser = this.probeLastUser(now)): void {
+    const { builtinDiningEnabled, builtinOutingEnabled } = this.cfg();
+    if (this.stopped || (!builtinDiningEnabled && !builtinOutingEnabled)) return this.skipSinglePetSpeech();
+    const store = this.host?.store;
+    const captured: SpeechRow[] = [];
+    if (store) {
+      try {
+        const previous = this.lastSinglePetSpeechCursor;
+        const latest = store.latestCursor();
+        if (previous !== null && latest > previous) {
+          const source = 'desktop-pet', senderKey = 'desktop-pet.self';
+          const rows = store.range({ source, senderKey, fromCursor: previous + 1, toCursor: latest });
+          for (const row of rows) {
+            if (!Number.isSafeInteger(row.cursor) || row.cursor <= previous || row.cursor > latest
+              || row.source !== source || row.senderKey !== senderKey || row.meta?.kind !== 'say') continue;
+            captured.push({ text: row.text, meta: { beats: row.meta.beats } });
+          }
+        }
+        this.lastSinglePetSpeechCursor = latest;
+      } catch (error) {
+        // 保留上次成功读取的游标，下轮补读，当前仍可使用流式回执。
+        this.host?.log?.warn('[companion] 读取活动气泡失败', String(error));
+      }
+    }
+    const speech = activitySpeech(captured, tools, direct, {
+      petSayScripts: this.turnToolSpeech(true), figureVocab: this.figureVocab,
+    });
+    if (!speech.length) return;
+    const lastTalk = Math.max(lastUser ?? 0, Date.parse(this.state.lastTalkAt ?? '') || 0);
+    if (builtinDiningEnabled) recordDiningSpeech(this.dataDir, speech, now, Math.max(this.lastDiningInputAt, lastTalk));
+    if (builtinOutingEnabled) {
+      recordOutingSpeech(this.dataDir, speech, now, Math.max(this.lastOutingInputAt, lastTalk), this.lastOutingEventAt);
+    }
   }
 
   private clearTurnOutput(): void {
@@ -5270,8 +6058,8 @@ export class CompanionWorld implements World {
     });
     if (!gate.ok) {
       if (this.lastMindGate !== gate.code) {
-        this.lastMindGate = gate.code;
-        this.mind('gate', `没开口：${gate.blockedBy}`, { code: gate.code });
+        this.lastMindGate = gate.code ?? '';
+        this.mind('gate', `没开口：${gate.blockedBy}`, { code: gate.code ?? '' });
       }
       if (gate.code === 'sleep' || gate.code === 'quiet' || gate.code === 'cap') {
         // 保留 triggerSeen 冷却，避免同一事件下一拍又生成、再被同一闸门挡住。
@@ -5444,7 +6232,7 @@ export class CompanionWorld implements World {
       clinginess: cfg.proactiveClinginess,
       bypassRecentChat,
     });
-    const gateScore = scoreThought(candidate, { unanswered, busy: input.busy });
+    const gateScore = scoreThought({ ...candidate, action: 'contact' }, { unanswered, busy: input.busy });
     const gateOk = !input.busy && !repeated && unanswered < 2 && gateScore >= 0.55;
     const gateReason = input.busy ? '当前日程繁忙'
       : repeated ? '最近说过相似的话'
@@ -5882,7 +6670,17 @@ public static class IdleCheck {
     if (action === 'list') {
       const keys = Object.keys(this.profiles);
       if (!keys.length) return '还没有任何关系卡。';
-      return keys.map((k) => `${k}: ${[this.profiles[k].name, this.profiles[k].relation].filter(Boolean).join(' / ') || '（空）'}`).join('\n');
+      const rawLimit = args.limit === undefined ? 30 : Number(args.limit);
+      const limit = Number.isFinite(rawLimit) ? Math.max(1, Math.min(100, Math.round(rawLimit))) : 30;
+      const rawOffset = args.offset === undefined ? 0 : Number(args.offset);
+      const offset = Number.isFinite(rawOffset) ? Math.max(0, Math.round(rawOffset)) : 0;
+      const page = keys.slice(offset, offset + limit);
+      if (!page.length) return `关系卡共 ${keys.length} 张，offset=${offset} 已超出范围。`;
+      const lines = page.map((k) => `${k}: ${[this.profiles[k].name, this.profiles[k].relation].filter(Boolean).join(' / ') || '（空）'}`);
+      const tail = keys.length > page.length
+        ? `\n（共 ${keys.length} 张，当前展示第 ${offset + 1}–${offset + page.length} 张；可调 limit/offset 翻页，用 action="get" 与 key 查看完整资料）`
+        : '';
+      return lines.join('\n') + tail;
     }
     const current = this.profiles[key] ?? { name: '', relation: '', birthday: '', notes: [], updatedAt: '' };
     if (action === 'set') {
@@ -5928,12 +6726,46 @@ public static class IdleCheck {
       appendJournal(this.dataDir, { ts: new Date().toISOString(), kind, text });
       return `记下了（${kind}，${text.length} 字）。`;
     }
-    const limit = Math.min(20, Math.max(1, Number(args.limit) || 3));
-    const rows = readJournal(this.dataDir, limit);
-    if (!rows.length) return '还没有日记。';
-    return rows.map((r) => `${formatLocal(r.ts, this.tz())} [${r.kind}] ${r.text}`).join('\n');
+    const { from, to } = historyDates(args);
+    const { limit, offset } = historyPage(args, 3);
+    const { order = 'newest', query = '' } = args;
+    if ((order !== 'newest' && order !== 'oldest') || typeof query !== 'string') throw new Error('请核对手记排序和关键词');
+    const key = query.trim().toLowerCase();
+    const rows = readJournal(this.dataDir, Number.MAX_SAFE_INTEGER).filter(row => {
+      if (!Number.isFinite(Date.parse(row.ts)) || (key && !(row.kind + ' ' + row.text).toLowerCase().includes(key))) return false;
+      const date = localParts(new Date(row.ts), this.tz()).date;
+      return (!from || date >= from) && (!to || date <= to);
+    }).sort((a, b) => (Date.parse(a.ts) - Date.parse(b.ts)) * (order === 'oldest' ? 1 : -1));
+    const page = rows.slice(offset, offset + limit);
+    return [
+      historyHeading('手记', '篇', rows.length, offset, page.length),
+      ...page.map(r => formatLocal(r.ts, this.tz()) + ' [' + r.kind + '] ' + r.text),
+    ].join('\n');
   }
 
+  private browseMemory(args: Record<string, unknown>) {
+    const dates = historyDates(args);
+    const { limit, offset } = historyPage(args, 12);
+    const { kind, sort = 'importance', minImportance = 0 } = args;
+    if (kind !== undefined && !MEMORY_KINDS.includes(kind as MemoryKind)) throw new Error('无效的记忆类型');
+    if (sort !== 'importance' && sort !== 'oldest' && sort !== 'newest') throw new Error('无效的记忆排序');
+    if (typeof minImportance !== 'number' || !Number.isFinite(minImportance) || minImportance < 0 || minImportance > 1) {
+      throw new Error('minImportance 须为 0–1 之间的数值');
+    }
+    const scope = trimText(args.scope, 40) || this.activeScope();
+    const { items, total } = this.memoryStore.browse({
+      ...dates, sort, kind: kind as MemoryKind | undefined, minImportance, limit, offset, scope,
+      includeArchived: args.includeArchived === true, tz: this.tz(),
+    });
+    return [
+      historyHeading('记忆', '条', total, offset, items.length) + ' 可用 action="read" 和 id 精读。',
+      ...items.map(({ record: r, date }) => {
+        const felt = r.details?.howIFelt;
+        return date + ' [' + r.kind + '/' + r.scope + ' · 重要度 ' + r.importance.toFixed(2) + '] '
+          + r.text + (felt ? ' ｜ 当时的感受（howIFelt）：' + felt : '') + ' (id=' + r.id + ')';
+      }),
+    ].join('\n');
+  }
 
   private async toolRecall(args: Record<string, unknown>): Promise<string | ToolOutcome> {
     if (!this.cfg().memoryEnabled) return '内置记忆已关闭（设置 → 朝暮温-夕拾温 → 内置记忆）。';
@@ -5942,6 +6774,7 @@ public static class IdleCheck {
       || (!trimText(args.query, 80) && trimText(args.id, 128) ? 'read'
         : !trimText(args.query, 80) && trimText(args.subjectKey, 120) ? 'timeline'
           : 'search');
+    if (action === 'browse') return this.browseMemory(args);
     if (action === 'read') return this.toolMemoryRead(args);
     if (action === 'timeline') return this.toolMemoryTimeline(args);
     const query = trimText(args.query, 80);
@@ -5996,6 +6829,7 @@ public static class IdleCheck {
       `类型：${record.kind} · 域：${record.scope} · 版本：${record.version ?? 1} · 时间：${formatLocal(record.ts, this.tz())}`,
       `当前：${record.text}`,
     ];
+    if (record.details?.howIFelt) lines.push('当时的感受：' + record.details.howIFelt);
     if (record.details?.status) lines.push(`状态：${record.details.status}`);
     if (record.details?.what) lines.push(`话头：${record.details.what}`);
     lines.push('版本历史：');
@@ -6005,7 +6839,7 @@ public static class IdleCheck {
     return lines.join('\n');
   }
 
-  private toolMemoryTimeline(args: Record<string, unknown>): string {
+  private toolMemoryTimeline(args: Record<string, unknown>): string | ToolOutcome {
     if (!this.cfg().memoryEnabled) return '内置记忆已关闭（设置 → 朝暮温-夕拾温 → 内置记忆）。';
     const subjectKey = trimText(args.subjectKey, 120);
     if (!subjectKey) return this.fail('要查哪个主语？subjectKey 不能为空。');
@@ -6024,11 +6858,18 @@ public static class IdleCheck {
     if (action === 'list') {
       const open = this.memoryStore.openThreads(0);
       if (!open.length) return '现在没有挂着的话头。';
-      const lines = open.map((t, i) => {
+      const rawLimit = args.limit === undefined ? 20 : Number(args.limit);
+      const limit = Number.isFinite(rawLimit) ? Math.max(1, Math.min(50, Math.round(rawLimit))) : 20;
+      const rawOffset = args.offset === undefined ? 0 : Number(args.offset);
+      const offset = Number.isFinite(rawOffset) ? Math.max(0, Math.round(rawOffset)) : 0;
+      const page = open.slice(offset, offset + limit);
+      if (!page.length) return `挂着的话头共 ${open.length} 条，offset=${offset} 已超出范围。`;
+      const lines = page.map((t, i) => {
         const due = t.details?.due ? `（原定 ${String(t.details.due).slice(0, 20)}）` : '';
-        return `${i + 1}. ${String(t.text).slice(0, 60)}${due} — id ${t.id.slice(0, 8)}`;
+        return `${offset + i + 1}. ${String(t.text).slice(0, 60)}${due} — id ${t.id.slice(0, 8)}`;
       });
-      return `挂着 ${open.length} 条：\n${lines.join('\n')}\n\n要收尾用 action=done（做完了）或 cancel（不做了），id 填后面那 8 位就行。`;
+      const more = offset + page.length < open.length ? `（当前展示第 ${offset + 1}–${offset + page.length} 条，可调 limit/offset 翻页）` : '';
+      return `挂着 ${open.length} 条${more}：\n${lines.join('\n')}\n\n查某条完整全文与版本历史请用 companion_recall(action="read", id="8位id")；要收尾用 action=done 或 cancel。`;
     }
     const id = trimText(args.id, 64);
     if (!id) return this.fail('要更新哪条话头？id 不能为空。');
@@ -6055,7 +6896,7 @@ public static class IdleCheck {
     return action === 'done' ? '这条话头已收尾。' : action === 'cancel' ? '这条话头已取消。' : '话头已更新。';
   }
 
-  private async toolRemember(args: Record<string, unknown>): Promise<string> {
+  private async toolRemember(args: Record<string, unknown>): Promise<string | ToolOutcome> {
     if (!this.cfg().memoryEnabled) return '内置记忆已关闭（设置 → 朝暮温-夕拾温 → 内置记忆）。';
     const text = trimText(args.text, 600);
     if (!text) return '要记什么？text 不能为空。';

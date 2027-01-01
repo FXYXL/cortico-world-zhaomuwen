@@ -1,5 +1,5 @@
 import { getChineseCalendarDay } from '../life/chinese-calendar.ts';
-import type { RoomIsoConfig } from './types.ts';
+import type { RoomIsoConfig, RoomTheme } from './types.ts';
 import { defaultSize } from './blueprint.ts';
 import type { DioramaLayout, RoomLayoutPreset, RoomVector } from './types.ts';
 
@@ -9,6 +9,24 @@ export function isDiorama(layout?: RoomLayoutPreset): layout is DioramaLayout {
 
 export function isIso(layout?: RoomLayoutPreset): layout is DioramaLayout | 'iso_bedroom' | 'iso_living' {
   return isDiorama(layout) || layout === 'iso_bedroom' || layout === 'iso_living';
+}
+
+export function exteriorTheme(theme: RoomTheme, scenic: RoomIsoConfig['windowScenic'] = 'auto') {
+  return scenic === 'auto' ? theme : scenic;
+}
+
+// 后翼的原点、缩放和邮筒局部坐标由模型与屏幕热点共用。
+export function exteriorFrame(size = defaultSize) {
+  const w = size.width / 2, d = size.depth / 2;
+  const unit = Math.min(1.16, Math.max(.6, Math.min(w, d) / 4), size.height / 3.8);
+  return { w, d, unit, baseY: -.43, backZ: -d - .46, postX: w / unit - .19, postOut: .7, postTop: 1.15 };
+}
+
+export function mailboxHotspotPos3d(layoutPreset: RoomLayoutPreset | undefined, size = defaultSize,
+  exteriorMode: RoomIsoConfig['exteriorMode'] | 'sky' = 'world', worldTheme: ReturnType<typeof exteriorTheme>): RoomVector | null {
+  if (!isDiorama(layoutPreset) || exteriorMode !== 'world' || (worldTheme !== 'cream' && worldTheme !== 'sakura_town')) return null;
+  const { unit, baseY, backZ, postX, postOut, postTop } = exteriorFrame(size);
+  return [postX * unit, baseY + postTop * unit, backZ - postOut * unit];
 }
 
 export const homeView = { yaw: 45, pitch: 30, zoom: 1, panX: 0, panY: 0, panZ: 0 };
@@ -173,6 +191,45 @@ export function cameraPreset(shot: CameraShot, layout?: RoomLayoutPreset, cfg?: 
 
 export function sceneAnchors(living: boolean, size = defaultSize, showBed = !living, lounge = false, terrace = false, tatami = false) {
   return roomPlan(living, size, showBed, lounge, terrace, tatami).anchors;
+}
+
+/** 优先在家具旁落座，其余候选点分布在地毯和前沿过道。客座编号与镜头无关。 */
+export function guestSeatsForRoom(layout: RoomLayoutPreset, size = defaultSize, mainSpotPos?: RoomVector) {
+  const { width, depth } = size;
+  const lounge = layout === 'diorama_lounge', terrace = layout === 'diorama_terrace', tatami = layout === 'diorama_tatami';
+  const living = lounge || terrace || tatami || layout === 'diorama_living' || layout === 'iso_living' || layout === 'living';
+  const plan = roomPlan(living, size, !living, lounge, terrace, tatami);
+  const keys = tatami ? ['kotatsu', 'engawa', 'window', 'desk']
+    : terrace ? ['sofa', 'tea', 'stargaze', 'window']
+    : lounge ? ['sofa', 'dining', 'kitchen', 'window']
+    : living ? ['sofa', 'window', 'tea', 'desk'] : ['bed', 'sofa', 'window', 'desk'];
+  const frame = cameraFrame(homeView, size);
+  const candidates = keys.map(key => plan.anchors[key]);
+  for (const [x, z] of [[0, .32], [-.33, .36], [.34, -.04], [-.22, .02], [.29, .36], [.14, -.24], [0, 0]]) {
+    candidates.push([x * width, .055, z * depth]);
+  }
+  const taken = mainSpotPos ? [mainSpotPos] : [];
+  const entryPos3d: RoomVector = [width * .43, .055, depth * .35];
+  return [1, 2, 3].map(n => {
+    let best = -Infinity, pos3d = candidates[0];
+    for (const p of candidates) {
+      if (Math.abs(p[0]) > width * .46 || Math.abs(p[2]) > depth * .46) continue;
+      const [x, y] = frame.project(p);
+      let score = 1;
+      for (const q of taken) {
+        const [u, v] = frame.project(q);
+        score = Math.min(score, Math.hypot(p[0] - q[0], p[2] - q[2]) / 1.65,
+          Math.hypot((x - u) / 14, (y - v) / 19));
+      }
+      if (score > best) {
+        best = score;
+        pos3d = p;
+      }
+    }
+    taken.push(pos3d);
+    const [x, y] = frame.project(pos3d);
+    return { seatId: 'guest-' + n, pos3d, entryPos3d, x, y, entryX: 88, entryY: 80 };
+  });
 }
 
 /** 存档以标准四比三镜头记录，前端按实际画幅和蓝图重新投影。 */

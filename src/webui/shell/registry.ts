@@ -13,6 +13,7 @@ import {
   Compass,
   Heart,
   Home,
+  MessagesSquare,
   Shirt,
   Sparkles,
   Sun,
@@ -24,6 +25,7 @@ import { CalendarView } from '../features/calendar/CalendarView';
 import { JournalView } from '../features/journal/JournalView';
 import { MemoryView } from '../features/memory/MemoryView';
 import { MindView } from '../features/mind/MindView';
+import { NeighborhoodView } from '../features/neighborhood/NeighborhoodView';
 import { NowView } from '../features/now/NowView';
 import { OutingView } from '../features/outing/OutingView';
 import { RoomView } from '../features/room/RoomView';
@@ -53,6 +55,16 @@ export const WORKSPACE_MODULES: readonly WorkspaceModule[] = [
     enabled: (d) => d?.builtins?.room === true,
     badge: (d) => (d?.roomUnreadNotesCount ? d.roomUnreadNotesCount : null),
     Component: RoomView,
+  },
+  {
+    id: 'neighborhood',
+    title: '朝暮邻里',
+    subtitle: '本机多宠公共客厅、邻里配对与跨宠预算守护',
+    group: 'daily',
+    icon: MessagesSquare,
+    layout: 'wide',
+    enabled: (d) => d?.builtins?.neighborhood === true,
+    Component: NeighborhoodView,
   },
   {
     id: 'outing',

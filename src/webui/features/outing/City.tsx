@@ -7,6 +7,7 @@ import { Nearby } from './Nearby.tsx';
 import { NearbyPhotos } from './NearbyPhotos.tsx';
 import type { OutingDiningBiteInput, OutingHomeInput, OutingInteractInput, OutingSession } from '../../api/types.ts';
 import { Choices } from '../dining/Shared.tsx';
+import { SharedOutingSection } from '../neighborhood/SharedOutingSection.tsx';
 import type { OutingProps } from './OutingView.tsx';
 import { DepartureControls, GiftMark, GiftTags, InteractionBubble, localMinute, OutingDialog, PagedGrid, phases, TripMeta, type Place } from './Shared.tsx';
 
@@ -481,10 +482,25 @@ export function City(props: OutingProps & { open: (id: string) => void }) {
     return match && [p.name, themeName(p), p.geoMeta?.address, ...p.aliases, ...p.tags, p.desc, ...p.spots, ...p.keepsakes.map((k) => k.name)]
       .join(' ').toLowerCase().includes(query.trim().toLowerCase());
   });
+  const nbData = props.neighborhood?.snapshot;
+  const nbLive = Boolean(nbData?.outing?.active || nbData?.outing?.pending);
+  const nbHasBanner = Boolean(nbLive || nbData?.outing?.invites?.length);
   return (
     <>
       <Nearby {...props} />
-      {session ? <Current {...props} key={session.id} session={session} /> : (
+      {nbData && nbHasBanner && (
+        <div className="cw-nb cw-stack-sm">
+          <SharedOutingSection
+            ctx={props.ctx}
+            data={nbData}
+            refresh={props.neighborhood!.refresh}
+            embeddedInOuting
+            localPlaces={data.places}
+            goToNeighborhood={props.neighborhood?.goToNeighborhood}
+          />
+        </div>
+      )}
+      {session ? <Current {...props} key={session.id} session={session} /> : !nbLive && (
         <section className="cw-card cw-stack-sm cw-outing-paper">
           <button className="cw-outing-fold" aria-expanded={!collapsed} onClick={toggleLight}>
             <strong className="cw-chips"><Sun size={17} />此刻光影与天气推荐</strong>

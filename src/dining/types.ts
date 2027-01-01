@@ -1,3 +1,5 @@
+import type { PublicSpeechSegment as SpeechMoodSegment } from '../neighborhood/shared-types.ts';
+export type { PublicSpeechSegment as SpeechMoodSegment } from '../neighborhood/shared-types.ts';
 import type { DeferredOutingSegment } from '../outing/types.ts';
 
 export const CATEGORIES = ['home', 'regional', 'noodle_rice', 'breakfast', 'street', 'world', 'dessert', 'drink'] as const;
@@ -73,6 +75,7 @@ export interface PantryItem {
   sourceMarket?: string;
 }
 export interface DiningLeftover {
+  source?: 'neighborhood' | 'neighborhood_meal';
   target?: 'companion' | 'owner';
   id: string;
   dishName: string;
@@ -98,6 +101,7 @@ export interface DiningMarket {
   sceneRef?: string;
 }
 export interface Pantry {
+  inventoryOperationId?: string;
   favoriteMarket?: DiningMarket;
   items: PantryItem[];
   leftovers: DiningLeftover[];
@@ -113,6 +117,7 @@ export const DINING_SLOTS: Record<string, string> = {
 };
 
 export interface DiningInteraction {
+  segments?: SpeechMoodSegment[];
   by?: 'owner' | 'companion';
   kind?: 'say' | 'action' | 'combo' | 'photo' | 'feed' | 'leftover';
   text?: string;

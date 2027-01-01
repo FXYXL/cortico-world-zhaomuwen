@@ -25,6 +25,7 @@ export type * from './backup-types.ts';
 
 const BACKUP_ID = /^backup-[a-zA-Z0-9_-]+$/;
 const META = 'backup-meta.json';
+const MAX_UNLOCKED_BACKUPS = 20;
 const MODULES: AssetBundleModule[] = [
   'imggen_profiles', 'style_presets', 'prompt_vocab', 'wardrobe_library', 'custom_refs', 'room_layout', 'outing_places', 'dining_custom',
 ];
@@ -58,7 +59,7 @@ function checkJson(root: string, path: string): void {
   checked(root, `${path}.tmp-${process.pid}`);
 }
 
-function copyTree(source: string, target: string) {
+function copyTree(source: string, target: string, restoring = false) {
   let filesCount = 0;
   let totalBytes = 0;
   function visit(from: string, to: string) {
@@ -68,12 +69,19 @@ function copyTree(source: string, target: string) {
       const rel = relative(source, src).split(sep).join('/').toLowerCase();
       // 跳过原子写盘过程中可能残留的临时文件。
       if (entry.name.includes('.tmp-')) continue;
+      if (rel === 'neighborhood') continue;
       if (rel === META || rel === 'backups' || rel === 'studio/.thumbs' || rel === 'studio/gallery') continue;
       const dst = checked(to, join(to, entry.name));
       if (entry.isDirectory()) {
         visit(src, dst);
       } else if (entry.isFile()) {
-        copyFileSync(src, dst);
+        // 邻里账本不随快照回退，恢复旧快照时也须保留配套的当前库存及操作标识。
+        if (restoring && rel === 'dining/pantry.json'
+          && existsSync(checked(target, join(target, 'neighborhood', 'fridge', 'ledger.json')))) {
+          const current = existsSync(dst) ? JSON.parse(readFileSync(dst, 'utf8')) : { items: [] };
+          const saved = JSON.parse(readFileSync(src, 'utf8'));
+          writeJsonAtomic(dst, { ...saved, items: current.items, inventoryOperationId: current.inventoryOperationId });
+        } else copyFileSync(src, dst);
         filesCount++;
         totalBytes += lstatSync(dst).size;
       }
@@ -91,11 +99,19 @@ export function listSnapshotBackups(dataDir: string): BackupSnapshotInfo[] {
     if (!entry.isDirectory() || !BACKUP_ID.test(entry.name)) continue;
     try {
       const meta = JSON.parse(readFileSync(checked(root, join(root, entry.name, META)), 'utf8'));
-      const { id, createdAt, label, filesCount, totalBytes } = meta;
+      const { id, createdAt, label, locked, filesCount, totalBytes } = meta;
       if (id !== entry.name || typeof createdAt !== 'string' || !Number.isFinite(Date.parse(createdAt))
         || !Number.isSafeInteger(filesCount) || filesCount < 0 || !Number.isSafeInteger(totalBytes) || totalBytes < 0
-        || (label !== undefined && typeof label !== 'string')) continue;
-      result.push({ id, createdAt, ...(label ? { label } : {}), filesCount, totalBytes });
+        || (label !== undefined && typeof label !== 'string')
+        || (locked !== undefined && typeof locked !== 'boolean')) continue;
+      result.push({
+        id,
+        createdAt,
+        ...(label ? { label } : {}),
+        ...(locked ? { locked: true } : {}),
+        filesCount,
+        totalBytes,
+      });
     } catch {
       // 忽略未完成或元数据损坏的快照。
     }
@@ -103,7 +119,20 @@ export function listSnapshotBackups(dataDir: string): BackupSnapshotInfo[] {
   return result.sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt));
 }
 
-export function createSnapshotBackup(dataDir: string, label?: string): BackupSnapshotInfo {
+function pruneUnlockedBackups(dataDir: string, protectIds: ReadonlySet<string> = new Set()) {
+  const root = checked(dataDir, join(dataDir, 'backups'));
+  const unlocked = listSnapshotBackups(dataDir).filter((item) => !item.locked && !protectIds.has(item.id));
+  const keepCount = Math.max(0, MAX_UNLOCKED_BACKUPS - protectIds.size);
+  for (const old of unlocked.slice(keepCount)) {
+    rmSync(checked(root, join(root, old.id)), { recursive: true });
+  }
+}
+
+export function createSnapshotBackup(
+  dataDir: string,
+  label?: string,
+  options?: { locked?: boolean; protectIds?: string[] },
+): BackupSnapshotInfo {
   const root = checked(dataDir, join(dataDir, 'backups'));
   mkdirSync(root, { recursive: true });
   const previous = listSnapshotBackups(dataDir);
@@ -113,10 +142,22 @@ export function createSnapshotBackup(dataDir: string, label?: string): BackupSna
   const id = `backup-${stamp}-${suffix}`;
   const dir = join(root, id);
   mkdirSync(dir, { mode: 0o700 });
+  const cleanLabel = typeof label === 'string' ? label.trim().slice(0, 80) : '';
+  const locked = options?.locked === true;
+  const protect = new Set((options?.protectIds ?? []).filter((item) => typeof item === 'string' && BACKUP_ID.test(item)));
   try {
-    const info = { id, createdAt, ...(typeof label === 'string' && label ? { label } : {}), ...copyTree(dataDir, dir) };
+    const info: BackupSnapshotInfo = {
+      id,
+      createdAt,
+      ...(cleanLabel ? { label: cleanLabel } : {}),
+      ...(locked ? { locked: true } : {}),
+      ...copyTree(dataDir, dir),
+    };
     writeJsonAtomic(join(dir, META), info);
-    for (const old of previous.slice(9)) {
+    // 仅对未锁定且未受保护的快照执行 20 份滚动清理，已锁定或正在恢复的目标快照豁免。
+    const unlockedPrevious = previous.filter((item) => !item.locked && !protect.has(item.id));
+    const keepOldUnlocked = locked ? MAX_UNLOCKED_BACKUPS : MAX_UNLOCKED_BACKUPS - 1;
+    for (const old of unlockedPrevious.slice(keepOldUnlocked)) {
       rmSync(checked(root, join(root, old.id)), { recursive: true });
     }
     return info;
@@ -126,11 +167,65 @@ export function createSnapshotBackup(dataDir: string, label?: string): BackupSna
   }
 }
 
-export function restoreSnapshotBackup(dataDir: string, backupId: string) {
+export function updateSnapshotBackup(
+  dataDir: string,
+  backupId: string,
+  patch: { label?: string; locked?: boolean },
+): BackupSnapshotInfo {
+  if (typeof backupId !== 'string' || !BACKUP_ID.test(backupId)) throw new Error('非法备份 ID');
+  const existing = listSnapshotBackups(dataDir).find((item) => item.id === backupId);
+  if (!existing) throw new Error('备份不存在或已损坏');
+  const metaPath = checked(dataDir, join(dataDir, 'backups', backupId, META));
+  const nextLabel = patch.label !== undefined ? String(patch.label).trim().slice(0, 80) : (existing.label ?? '');
+  const nextLocked = patch.locked !== undefined ? Boolean(patch.locked) : Boolean(existing.locked);
+  const updated: BackupSnapshotInfo = {
+    id: existing.id,
+    createdAt: existing.createdAt,
+    ...(nextLabel ? { label: nextLabel } : {}),
+    ...(nextLocked ? { locked: true } : {}),
+    filesCount: existing.filesCount,
+    totalBytes: existing.totalBytes,
+  };
+  writeJsonAtomic(metaPath, updated);
+  return updated;
+}
+
+export function deleteSnapshotBackup(dataDir: string, backupId: string): { ok: true; id: string } {
+  if (typeof backupId !== 'string' || !BACKUP_ID.test(backupId)) throw new Error('非法备份 ID');
+  const existing = listSnapshotBackups(dataDir).find((item) => item.id === backupId);
+  if (!existing) throw new Error('备份不存在或已损坏');
+  if (existing.locked) throw new Error('该快照已锁定，请先解锁后再删除');
+  const dir = checked(dataDir, join(dataDir, 'backups', backupId));
+  rmSync(dir, { recursive: true });
+  return { ok: true as const, id: backupId };
+}
+
+export function restoreSnapshotBackup(
+  dataDir: string,
+  backupId: string,
+  options?: { autoBackupBeforeRestore?: boolean },
+) {
   if (typeof backupId !== 'string' || !BACKUP_ID.test(backupId)) throw new Error('非法备份 ID');
   if (!listSnapshotBackups(dataDir).some((item) => item.id === backupId)) throw new Error('备份不存在或已损坏');
+  let preRestoreBackupId: string | undefined;
+  if (options?.autoBackupBeforeRestore === true) {
+    // 创建恢复前兜底快照时临时保护当前恢复目标，防止满 20 份未锁定时先误删最旧目标。
+    preRestoreBackupId = createSnapshotBackup(dataDir, `恢复前自动兜底（目标 ${backupId.slice(-11)}）`, {
+      protectIds: [backupId],
+    }).id;
+  }
   const dir = checked(dataDir, join(dataDir, 'backups', backupId));
-  return { ok: true as const, id: backupId, restoredFiles: copyTree(dir, dataDir).filesCount };
+  const restoredFiles = copyTree(dir, dataDir, true).filesCount;
+  if (preRestoreBackupId) {
+    // 恢复成功后再按上限温和修剪未锁定旧快照，确保兜底快照完整保留。
+    pruneUnlockedBackups(dataDir, new Set([preRestoreBackupId]));
+  }
+  return {
+    ok: true as const,
+    id: backupId,
+    restoredFiles,
+    ...(preRestoreBackupId ? { preRestoreBackupId } : {}),
+  };
 }
 
 type BundleData = AssetBundlePayload['data'];
@@ -408,8 +503,8 @@ export function importAssetBundle(
       const list = Array.isArray(incoming[group]) ? incoming[group] : [];
       const curList = [...(current[group] ?? [])];
       for (const item of list) {
-        if (!item || typeof item.label !== 'string' || !item.label.trim()) continue;
-        const idx = curList.findIndex((c) => c.label === item.label);
+        if (!item || typeof item.name !== 'string' || !item.name.trim()) continue;
+        const idx = curList.findIndex((c) => c.name === item.name);
         if (idx >= 0) {
           if (mode === 'overwrite') {
             curList[idx] = item;

@@ -73,7 +73,7 @@ interface CapabilitiesPanelProps {
 const BUILTIN_SLOT_PREVIEWS: Record<
   string,
   {
-    flagKey: 'wardrobe' | 'imggen' | 'room' | 'outing' | 'dining';
+    flagKey: 'wardrobe' | 'imggen' | 'room' | 'outing' | 'dining' | 'neighborhood';
     settingName: string;
     prepareDesc: string;
     executeDesc: string;
@@ -121,6 +121,14 @@ const BUILTIN_SLOT_PREVIEWS: Record<
     prepareDesc: 'companion_room(action="look") · 规划前可按需查看家里的房间、角落与可用姿态',
     executeDesc: 'companion_room(action="move|note|lamp|frame", room="...", spot="...", pose="...") · 同步房间角落、姿势、留纸条、开关暖灯或换挂画',
     defaultNote: BUILTIN_SLOT_SPECS.room.defaultNote,
+  },
+  neighborhood: {
+    flagKey: 'neighborhood',
+    settingName: '朝暮邻里（本机多宠）',
+    prepareDesc: 'companion_neighborhood(action="plan_list") · 规划前查看邻里近况与明日共同日程约定',
+    executeDesc: 'companion_neighborhood + companion_group_activity · 按约开启多宠共厨/同游、客厅商量约日程、串门、写信或捎饭',
+    defaultNote: BUILTIN_SLOT_SPECS.neighborhood?.defaultNote
+      ?? '规划日程前可先看邻里共同约定，若伙伴们已约好时间请顺手对齐时段排进日程，也可先发起邀约；到点或闲暇时可真实赴约共厨、同游、串门或客厅聊聊。',
   },
 };
 
@@ -977,7 +985,8 @@ export function CapabilitiesPanel({ petName = '她', capabilities, builtinFlags,
             {slotsOpen ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
             <Blocks size={14} /> 能力槽位与分类绑定
             <span className="cw-pill tone-ok">
-              已启用 {draft.slots.filter((s) => s.provider !== 'off').length}/{draft.slots.length}
+              已启用 {draft.slots.filter((s) => !(s.slot === 'neighborhood' && s.builtin && !builtinFlags?.neighborhood) && s.provider !== 'off').length}/
+              {draft.slots.filter((s) => !(s.slot === 'neighborhood' && s.builtin && !builtinFlags?.neighborhood)).length}
             </span>
           </h3>
           <div style={{ display: 'flex', gap: 6 }} onClick={(e) => e.stopPropagation()}>
@@ -990,6 +999,7 @@ export function CapabilitiesPanel({ petName = '她', capabilities, builtinFlags,
         {slotsOpen && (
           <div className="cw-stack-sm">
             {draft.slots.map((slot, idx) => {
+              if (slot.slot === 'neighborhood' && slot.builtin && !builtinFlags?.neighborhood) return null;
               const isExpanded = Boolean(expandedSlots[slot.slot]);
               const stages = slot.triggerStages ?? [];
               const boundCats = slot.triggerCategories ?? [];
@@ -1025,7 +1035,7 @@ export function CapabilitiesPanel({ petName = '她', capabilities, builtinFlags,
                         {slot.provider === 'external'
                           ? '外部工具已接入'
                           : slot.provider === 'builtin'
-                            ? (builtinReady ? (slot.slot === 'dining' ? '朝暮小灶已接管' : '内置能力接管') : '内置待开启')
+                            ? (builtinReady ? (slot.slot === 'dining' ? '朝暮小灶已接管' : slot.slot === 'neighborhood' ? '朝暮邻里已接管' : '内置能力接管') : '内置待开启')
                             : '未启用'}
                       </span>
                       <span className="cw-time">

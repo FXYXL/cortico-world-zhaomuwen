@@ -1,4 +1,5 @@
 import * as T from 'three';
+import { exteriorFrame, exteriorTheme } from '../../../../room/diorama';
 import type { RoomSceneSvgProps } from '../RoomSceneSvg';
 import type { Finish, Studio } from './kit';
 import { basic, glow, particles, sample } from './sky';
@@ -9,15 +10,13 @@ const half = Math.PI / 2;
 // 两翼共用沿墙坐标，局部负轴朝外。先留足窗洞净距，再缩放景物，窄蓝图也不挤占室内。
 export function exterior(s: Studio, props: RoomSceneSvgProps, size: { width: number; depth: number; height: number }, vector: boolean) {
   const { phase, weatherKind, theme, compact } = props;
-  const scenic = props.isoConfig?.windowScenic ?? 'auto';
-  const world = scenic === 'auto' ? theme : scenic;
+  const world = exteriorTheme(theme, props.isoConfig?.windowScenic);
   const evening = phase === 'dusk' || phase === 'night';
   const wet = weatherKind === 'rain', frost = weatherKind === 'snow', winter = world === 'aurora_snow';
   const sea = world === 'sunset_sea' || world === 'sea';
   const sky = world === 'cloud_sea' || world === 'starlight';
   const city = world === 'neon_city';
-  const w = size.width / 2, d = size.depth / 2;
-  const unit = Math.min(1.16, Math.max(.6, Math.min(w, d) / 4), size.height / 3.8);
+  const { w, d, unit, baseY, backZ, postX, postOut } = exteriorFrame(size);
   const root = s.group(s.scene);
   root.name = '屋外微缩世界';
   const base = s.group(root);
@@ -303,7 +302,7 @@ export function exterior(s: Studio, props: RoomSceneSvgProps, size: { width: num
 
   function wing(left: boolean) {
     const sign = left ? -1 : 1, span = (left ? d : w) / unit;
-    const group = s.group(root, left ? -w - .46 : 0, -.43, left ? 0 : -d - .46, left ? half : 0);
+    const group = s.group(root, left ? -w - .46 : 0, baseY, left ? 0 : backZ, left ? half : 0);
     group.scale.setScalar(unit);
     const fixed = s.group(group);
     const moving = s.group(group);
@@ -336,8 +335,17 @@ export function exterior(s: Studio, props: RoomSceneSvgProps, size: { width: num
           }
         }
       }
+      const hasPost = !left && (world === 'sakura_town' || props.neighborhoodEnabled);
+      if (hasPost) {
+        const post = at(postX, postOut);
+        drum(post, 0, .52, 0, .204, .98, '#d94740');
+        oval(post, 0, 1.01, 0, .51, .23, .51, '#f55946');
+        box(post, 0, .89, .196, .24, .072, .046, '#633b42');
+        box(post, 0, .69, .206, .18, .14, .023, milk);
+        powder(post, 0, 1.095, 0, .38, .32);
+      }
       if (world === 'cream') {
-        lamp(at(span - .52, .94), .71);
+        lamp(at(span - .52, hasPost ? 1.37 : .94), .71);
         lamp(at(span - 2.1, 2.24), 1.25);
         for (let i = 0; i < 3; i++) {
           const tree = at(span - 1.2 - i * 1.45, 2.1);
@@ -359,12 +367,6 @@ export function exterior(s: Studio, props: RoomSceneSvgProps, size: { width: num
           sakura(at(span - 2.89, 2.07, .19, true)).scale.setScalar(1.24);
         } else {
           lamp(at(span - .48, 1.37), 1.63);
-          const post = at(span - .19, .7);
-          drum(post, 0, .52, 0, .204, .98, '#d94740');
-          oval(post, 0, 1.01, 0, .51, .23, .51, '#f55946');
-          box(post, 0, .89, .196, .24, .072, .046, '#633b42');
-          box(post, 0, .69, .206, .18, .14, .023, milk);
-          powder(post, 0, 1.095, 0, .38, .32);
           sakura(at(span - 1.59, 1.84, .16, true));
           sakura(at(span - 3.93, 1.79, .07, true)).scale.setScalar(1.14);
         }

@@ -1,19 +1,21 @@
+import type { NeighborMemorySummary } from '../neighborhood/shared-types.ts';
 import { readGalleryImageDataUrl } from '../studio/imggen-store.ts';
 import type { YearBookExport, YearBookExportResult, YearBookMilestoneItem, YearBookOverview } from './bond-types.ts';
 import { selectYearJournals, selectYearMilestones, selectYearPhotos } from './year-book.ts';
+import { formatNeighborMemoryBrief } from './year-book-invite.ts';
 import { yearBookLines } from './year-book-lines.ts';
 
 const escapeHtml = (s: string) => String(s ?? '').replaceAll('&', '&amp;').replaceAll('<', '&lt;')
   .replaceAll('>', '&gt;').replaceAll('"', '&quot;').replaceAll("'", '&#39;');
 
-function renderMilestoneNotesHtml(item: YearBookMilestoneItem): string {
+function renderMilestoneNotesHtml(item: YearBookMilestoneItem, companionLabel: string): string {
   const notes = item.notes?.filter(n => n.text.trim()) ?? [];
   if (!notes.length) {
     return item.text ? `<div class="note-bubble"><p>${escapeHtml(item.text)}</p></div>` : '<p class="muted">这一页留白。</p>';
   }
   return `<div class="note-thread">${notes.map(note => {
     const isCompanion = note.author === 'companion';
-    const who = isCompanion ? '她的寄语' : '我的寄语';
+    const who = isCompanion ? `${escapeHtml(companionLabel)}的寄语` : '我的寄语';
     const mood = note.mood ? `<span class="mood-tag">${escapeHtml(note.mood)}</span>` : '';
     const dateStamp = note.at ? `<span>${escapeHtml(note.at.slice(0, 10))}</span>` : '';
     return `<div class="note-bubble ${isCompanion ? 'is-companion' : 'is-owner'}">
@@ -23,10 +25,16 @@ function renderMilestoneNotesHtml(item: YearBookMilestoneItem): string {
   }).join('')}</div>`;
 }
 
-export function exportYearBook(dir: string, book: YearBookOverview, options: YearBookExport): YearBookExportResult {
+export function exportYearBook(
+  dir: string,
+  book: YearBookOverview,
+  options: YearBookExport,
+  extra?: { neighborhoodSummaries?: NeighborMemorySummary[]; petName?: string },
+): YearBookExportResult {
   const { format, theme = 'cream' } = options;
   if (!['html', 'markdown'].includes(format) || !['cream', 'starry'].includes(theme)) throw new Error('不支持的年鉴格式或主题');
   const { key, title, from, to, outing, dining } = book;
+  const companionLabel = (extra?.petName ?? options.petName ?? '').trim() || '她';
   const { numbers, weather, outing: outingLines, dining: diningLines } = yearBookLines(book);
   const photoIndex = new Map(book.photos.map(p => [p.id, p]));
   const photos = selectYearPhotos(book, options.selectedPhotoIds ?? book.selectedPhotoIds).map(id => photoIndex.get(id)!);
@@ -41,10 +49,16 @@ export function exportYearBook(dir: string, book: YearBookOverview, options: Yea
     ? selectYearJournals(book, options.selectedJournalTs).map(ts => journalIndex.get(ts)!).filter(Boolean)
     : book.highlights.journals;
 
+  const includeNeighborhood = options.includeNeighborhood === true;
+  const neighborSummaries = includeNeighborhood ? (extra?.neighborhoodSummaries ?? []).filter(
+    s => s.activeDays > 0 || s.sharedMeals > 0 || s.sharedTrips > 0 || s.sentLetters + s.receivedLetters > 0
+      || s.verifiedGroupPhotos > 0 || s.fridgeTransfers > 0,
+  ) : [];
+
   const dates = from + ' — ' + to;
   const letters = [
     { who: 'owner', title: '我的寄语', mood: '', text: book.ownerNote || '留白，等我落笔。' },
-    { who: 'companion', title: '她的回信', mood: book.companionMood || '', text: book.companionNote || '等一封亲笔回信。' },
+    { who: 'companion', title: `${companionLabel}的回信`, mood: book.companionMood || '', text: book.companionNote || '等一封亲笔回信。' },
   ];
   const filename = 'zhaomuwen-yearbook-' + key;
 
@@ -52,12 +66,13 @@ export function exportYearBook(dir: string, book: YearBookOverview, options: Yea
     const md = (s: string) => escapeHtml(s).replace(/([\\*_\x60[\]#])/g, '\\$1').replace(/\r?\n/g, '  \n');
     const milestoneBlocks = selectedMilestones.map(m => {
       const detail = m.notes?.length
-        ? m.notes.map(n => `> **${n.author === 'companion' ? '她' : '我'}${n.mood ? `（${md(n.mood)}）` : ''}**：${md(n.text)}`).join('\n\n')
+        ? m.notes.map(n => `> **${n.author === 'companion' ? md(companionLabel) : '我'}${n.mood ? `（${md(n.mood)}）` : ''}**：${md(n.text)}`).join('\n\n')
         : md(m.text);
       return `### ${m.date} · ${md(m.title)}\n\n${detail}`;
     });
     const journalBlocks = selectedJournals.map(j => `### ${j.date}${j.kind ? ' · ' + md(j.kind) : ''}\n\n${md(j.text)}`);
     const letterBlocks = letters.map(item => `### ${md(item.title + (item.mood ? ' · ' + item.mood : ''))}\n\n${md(item.text)}`);
+    const neighborLines = formatNeighborMemoryBrief(neighborSummaries);
     const content = [
       '# ' + md(title),
       '> 朝暮温 · 夕拾温　' + dates,
@@ -74,6 +89,7 @@ export function exportYearBook(dir: string, book: YearBookOverview, options: Yea
       ...(journalBlocks.length ? journalBlocks : ['这一页留白。']),
       '## 精选相册',
       photos.length ? photos.map(p => '- ' + p.date + '　' + md(p.filename)).join('\n') : '这一页留白。',
+      ...(neighborLines.length ? ['## 朝暮邻里 · 同期共同回忆', neighborLines.map(line => '- ' + md(line)).join('\n')] : []),
       '## 给明年的我们',
       ...letterBlocks,
       '',
@@ -113,9 +129,40 @@ export function exportYearBook(dir: string, book: YearBookOverview, options: Yea
   const milestonesHtml = selectedMilestones.length
     ? `<div class="card-stack">${selectedMilestones.map(m => `<article class="story-card">
         <header class="story-head"><span class="date-tag">${escapeHtml(m.date)}</span><h3>${escapeHtml(m.title)}</h3></header>
-        ${renderMilestoneNotesHtml(m)}
+        ${renderMilestoneNotesHtml(m, companionLabel)}
       </article>`).join('')}</div>`
     : '<div class="empty-box">这一页留白，期待装进你们的下一段珍藏。</div>';
+
+  const neighborNameCounts = new Map<string, number>();
+  for (const s of neighborSummaries) neighborNameCounts.set(s.displayName, (neighborNameCounts.get(s.displayName) ?? 0) + 1);
+  const neighborChapterHtml = neighborSummaries.length
+    ? `<section class="chapter">
+    <h2 class="chapter-title">朝暮邻里 · 同期共同回忆</h2>
+    <div class="card-stack">${neighborSummaries.map(s => {
+      const displayName = (neighborNameCounts.get(s.displayName) ?? 0) > 1
+        ? `${s.displayName}#${s.peerId.slice(0, 6)}`
+        : s.displayName;
+      const pills = [
+        s.activeDays > 0 ? `共同活跃 ${s.activeDays} 天` : '',
+        s.sharedMeals > 0 ? `一起聚餐 ${s.sharedMeals} 顿` : '',
+        s.sharedTrips > 0 ? `共同漫游 ${s.sharedTrips} 次${s.commonSpots > 0 ? `（${s.commonSpots} 处角落）` : ''}` : '',
+        s.sentLetters + s.receivedLetters > 0 ? `红邮筒往来 ${s.sentLetters + s.receivedLetters} 封` : '',
+        s.fridgeTransfers > 0 ? `共享格互赠 ${s.fridgeTransfers} 次` : '',
+        s.verifiedGroupPhotos > 0 ? `留存合影 ${s.verifiedGroupPhotos} 张` : '',
+      ].filter(Boolean);
+      const hlHtml = s.highlights.length
+        ? `<ol class="rank-list" style="margin-top:12px">${s.highlights.slice(0, 6).map((h, i) =>
+          `<li><span class="rank-no">${i + 1}</span><span class="rank-name">${escapeHtml(h.title)}${h.subtitle ? ` · ${escapeHtml(h.subtitle)}` : ''}</span><b>${escapeHtml(h.date)}</b></li>`,
+        ).join('')}</ol>`
+        : '';
+      return `<article class="story-card">
+        <header class="story-head"><h3>${escapeHtml(displayName)}${s.unbound ? '（已解绑）' : ''}</h3><span class="date-tag">共同活跃 ${s.activeDays} 天</span></header>
+        <div class="kpi-strip">${pills.map(p => `<span class="badge-pill">${escapeHtml(p)}</span>`).join('')}</div>
+        ${hlHtml}
+      </article>`;
+    }).join('')}</div>
+  </section>`
+    : '';
 
   const journalsHtml = selectedJournals.length
     ? `<div class="journal-grid">${selectedJournals.map(j => `<article class="journal-card">
@@ -364,6 +411,8 @@ dialog::backdrop{background:rgba(8,10,20,.9)}
     <h2 class="chapter-title">精选相册</h2>
     ${wall ? `<div class="wall">${wall}</div>` : '<div class="empty-box">这一页留白。</div>'}
   </section>
+
+  ${neighborChapterHtml}
 
   <section class="chapter">
     <h2 class="chapter-title">给明年的我们</h2>

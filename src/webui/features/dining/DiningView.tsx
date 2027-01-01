@@ -13,6 +13,7 @@ import { MenuTab } from './MenuTab.tsx';
 import { PantryTab } from './PantryTab.tsx';
 import { Notes } from './Shared.tsx';
 import { TableTab } from './TableTab.tsx';
+import { NeighborhoodStreamBridge, type EmbeddedNeighborhoodContext } from '../neighborhood/ActivityDock.tsx';
 
 const tabs = [
   ['table', '今日餐桌', CookingPot], ['pantry', '冰箱与菜场', Refrigerator],
@@ -46,6 +47,8 @@ export interface DiningProps {
   start: (input: DiningEatInput) => Promise<boolean>;
   serve: (session: DiningSession) => Promise<boolean>;
   edit: (dish?: DiningDish) => void;
+  switchToTable?: () => void;
+  neighborhood?: EmbeddedNeighborhoodContext;
 }
 
 export function DiningView({ ctx, dashboard, initialSubTab, initialDate, targetId, petDisplayName, refreshDashboard, navigate }: ModuleRuntimeProps) {
@@ -234,37 +237,47 @@ export function DiningView({ ctx, dashboard, initialSubTab, initialDate, targetI
     }, '菜齐了，趁热吃吧。');
   }
 
-  const props: DiningProps | undefined = data && {
+  const baseProps: Omit<DiningProps, 'neighborhood'> | undefined = data && {
     ctx, data, busy, error, notice, run, start, serve, petName, navigate,
     imggen: !!dashboard?.builtins?.imggen,
     nearbyEnabled: !!dashboard?.builtins?.outingNearby,
     basket, addToBasket, removeFromBasket, clearBasket,
     seedFreeIngredients, clearSeedFree: () => setSeedFreeIngredients([]), cookUrgentIngredients, openDishInMenu,
+    switchToTable: () => switchTab('table', true),
     edit: dish => { setError(''); setNotice(''); setEditor({ dish }); },
   };
-  return <div className="cw-outing cw-dining cw-stack">
-    <div className="cw-outing-row cw-outing-tabs" ref={top}>
-      <div className="cw-subtabs">
-        {tabs.map(([key, label, Icon]) => <button key={key} className={'cw-subtab' + (tab === key ? ' is-active' : '')}
-          aria-pressed={tab === key} onClick={() => switchTab(key)}>
-          <Icon size={15} />{label}
-          {key === 'table' && basket.length > 0 && !data?.session && <span className="cw-pill tone-accent">{basket.length}</span>}
-        </button>)}
-      </div>
-      <div className="cw-chips">
-        <button className="cw-btn is-sm is-ghost" aria-label="刷新小灶" disabled={busy}
-          onClick={() => { setError(''); void load(); }}><RefreshCw size={14} /></button>
-        <button className="cw-btn is-sm is-primary" disabled={busy || !props} onClick={() => props?.edit()}><Plus size={14} />私房菜</button>
-      </div>
-    </div>
-    <Notes error={error} notice={notice} />
-    {!data && !error && <div className="cw-empty">正在铺好餐桌…</div>}
-    {props && <>
-      {tab === 'table' && <TableTab {...props} />}
-      {tab === 'pantry' && <PantryTab {...props} />}
-      {tab === 'menu' && <MenuTab key={menuSeedQuery || 'menu'} {...props} initialQuery={menuSeedQuery} />}
-      {tab === 'meals' && <MealsTab key={JSON.stringify(link)} {...props} {...link} />}
-      {editor && <DishEditor {...props} {...editor} close={() => setEditor(undefined)} />}
-    </>}
-  </div>;
+  const neighborhoodEnabled = dashboard?.builtins?.neighborhood === true;
+  return <NeighborhoodStreamBridge enabled={neighborhoodEnabled} ctx={ctx} navigate={navigate}>
+    {(neighborhood) => {
+      const props: DiningProps | undefined = baseProps && { ...baseProps, neighborhood };
+      const hasNbDining = Boolean(neighborhood?.snapshot?.dining?.active || neighborhood?.snapshot?.dining?.pending || neighborhood?.snapshot?.dining?.invites.length);
+      return <div className="cw-outing cw-dining cw-stack">
+        <div className="cw-outing-row cw-outing-tabs" ref={top}>
+          <div className="cw-subtabs">
+            {tabs.map(([key, label, Icon]) => <button key={key} className={'cw-subtab' + (tab === key ? ' is-active' : '')}
+              aria-pressed={tab === key} onClick={() => switchTab(key)}>
+              <Icon size={15} />{label}
+              {key === 'table' && basket.length > 0 && !data?.session && <span className="cw-pill tone-accent">{basket.length}</span>}
+              {key === 'table' && hasNbDining && <span className="cw-pill tone-ok">多宠</span>}
+            </button>)}
+          </div>
+          <div className="cw-chips">
+            <button className="cw-btn is-sm is-ghost" aria-label="刷新小灶" disabled={busy}
+              onClick={() => { setError(''); void load(); void neighborhood?.refresh(); }}><RefreshCw size={14} /></button>
+            <button className="cw-btn is-sm is-primary" disabled={busy || !props} onClick={() => props?.edit()}><Plus size={14} />私房菜</button>
+          </div>
+        </div>
+        <Notes error={error} notice={notice} />
+        {!data && !error && <div className="cw-empty">正在铺好餐桌…</div>}
+        {props && <>
+          {tab === 'table' && <TableTab {...props} />}
+          {tab === 'pantry' && <PantryTab {...props} refreshPantry={load} neighborhoodEnabled={neighborhoodEnabled} />}
+          {tab === 'menu' && <MenuTab key={menuSeedQuery || 'menu'} {...props} initialQuery={menuSeedQuery} />}
+          {tab === 'meals' && <MealsTab key={JSON.stringify(link)} {...props} {...link}
+            neighborhoodEnabled={neighborhoodEnabled} />}
+          {editor && <DishEditor {...props} {...editor} close={() => setEditor(undefined)} />}
+        </>}
+      </div>;
+    }}
+  </NeighborhoodStreamBridge>;
 }

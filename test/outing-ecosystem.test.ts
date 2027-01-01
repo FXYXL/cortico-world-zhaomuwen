@@ -363,7 +363,16 @@ test('普通回合捕获独行分享、同游气泡与正文，清理标签、�
   const first = readOutingState(dir).session!.interactions!;
   assert.equal(first.length, 1);
   assert.deepEqual(first[0], {
-    id: first[0].id, by: 'companion', kind: 'say', text: '你看！ 好像小伞。', spot: '水母厅', at: first[0].at,
+    id: first[0].id,
+    by: 'companion',
+    kind: 'say',
+    text: '你看！ 好像小伞。',
+    segments: [
+      { text: '你看！', mood: 'happy', moodLabel: '微笑·招手' },
+      { text: '好像小伞。', mood: 'happy', moodLabel: '开心' },
+    ],
+    spot: '水母厅',
+    at: first[0].at,
   });
   assert.ok(first[0].id && first[0].at > 0);
   for (const [name, args] of [

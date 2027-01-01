@@ -5,7 +5,7 @@ import { tasteRadars } from '../dining/taste-profile.ts';
 import { TASTE_AXES, TASTE_LABELS } from '../dining/types.ts';
 import { readOutingKeepsakes } from '../outing/store.ts';
 import { readJson, writeJsonAtomic } from '../store.ts';
-import { readGalleryRecords } from '../studio/imggen-store.ts';
+import { isNeighborhoodPhoto, neighborhoodGalleryIds, readGalleryRecords } from '../studio/imggen-store.ts';
 import { localParts } from '../time.ts';
 import { emotionScore, readBondHistory, type BondInput } from './bond-analytics.ts';
 import type {
@@ -22,6 +22,7 @@ import { readFocusState, summarizeFocusRange } from './focus.ts';
 import { isValidDateKey } from './schedule.ts';
 import type { MilestoneCard, UnifiedTodoItem } from './types.ts';
 import { readWeatherHistory } from './weather-archive.ts';
+import { normalizeYearBookInviteConfig } from './year-book-invite.ts';
 
 export function yearBookPeriod(key: string): YearBookPeriod {
   if (typeof key === 'string') {
@@ -54,12 +55,19 @@ function notesFile(dir: string, key: string) {
 
 function readNotes(dir: string, key: string, card?: MilestoneCard): YearBookNotes {
   const saved = readJson<Partial<YearBookNotes>>(notesFile(dir, key), {});
+  const inviteConfig = saved.inviteConfig ? normalizeYearBookInviteConfig(saved.inviteConfig) : undefined;
+  const includeNeighborhoodInInvite = typeof saved.includeNeighborhoodInInvite === 'boolean'
+    ? saved.includeNeighborhoodInInvite
+    : inviteConfig?.includeNeighborhood === true;
   const notes: YearBookNotes = {
     key, title: saved.title || (key.length === 4 ? key + ' · 时光年鉴' : '我们的时光年鉴'),
     ownerNote: saved.ownerNote ?? '', companionNote: saved.companionNote ?? '', companionMood: saved.companionMood ?? '',
     selectedPhotoIds: saved.selectedPhotoIds ?? [],
     ...(Array.isArray(saved.selectedMilestoneIds) ? { selectedMilestoneIds: saved.selectedMilestoneIds } : {}),
     ...(Array.isArray(saved.selectedJournalTs) ? { selectedJournalTs: saved.selectedJournalTs } : {}),
+    includeNeighborhoodInExport: saved.includeNeighborhoodInExport === true,
+    includeNeighborhoodInInvite,
+    ...(inviteConfig ? { inviteConfig: { ...inviteConfig, includeNeighborhood: includeNeighborhoodInInvite } } : {}),
     updatedAt: saved.updatedAt ?? '',
   };
   if (!card) return notes;
@@ -153,20 +161,45 @@ function collectMilestoneTimeline(card: MilestoneCard): YearBookMilestoneNote[] 
     .map(({ author, text, mood, at }) => ({ author, text, ...(mood ? { mood } : {}), ...(at ? { at } : {}) }));
 }
 
-export function saveYearBook(dir: string, current: YearBookOverview, patch: YearBookSave): YearBookNotes {
+export function saveYearBook(dir: string, current: YearBookOverview, patch: YearBookSave, allowNeighborhood = false): YearBookNotes {
   if (patch.key !== current.key) throw new Error('年鉴周期不匹配');
+  const saved = allowNeighborhood === true ? undefined : readJson<Partial<YearBookNotes>>(notesFile(dir, current.key), {});
+  const selectedPhotoIds = selectYearPhotos(current, patch.selectedPhotoIds ?? current.selectedPhotoIds);
+  const nextIncludeExport = saved
+    ? saved.includeNeighborhoodInExport === true
+    : (patch.includeNeighborhoodInExport ?? current.includeNeighborhoodInExport) === true;
+  const mergedInvite = patch.inviteConfig !== undefined
+    ? normalizeYearBookInviteConfig({ ...current.inviteConfig, ...patch.inviteConfig })
+    : current.inviteConfig ? normalizeYearBookInviteConfig(current.inviteConfig) : undefined;
+  const nextIncludeInvite = saved
+    ? (saved.includeNeighborhoodInInvite ?? saved.inviteConfig?.includeNeighborhood) === true
+    : (patch.includeNeighborhoodInInvite ?? patch.inviteConfig?.includeNeighborhood ?? current.includeNeighborhoodInInvite) === true;
+  const nextInviteConfig = mergedInvite
+    ? { ...mergedInvite, includeNeighborhood: saved?.inviteConfig?.includeNeighborhood ?? nextIncludeInvite }
+    : nextIncludeInvite ? normalizeYearBookInviteConfig({ includeNeighborhood: true }) : undefined;
   const notes: YearBookNotes = {
     key: current.key,
     title: patch.title?.trim().slice(0, 80) || current.title,
     ownerNote: patch.ownerNote?.trim() ?? current.ownerNote,
     companionNote: patch.companionNote?.trim() ?? current.companionNote,
     companionMood: patch.companionMood?.trim().slice(0, 24) ?? current.companionMood,
-    selectedPhotoIds: selectYearPhotos(current, patch.selectedPhotoIds ?? current.selectedPhotoIds),
+    selectedPhotoIds,
     selectedMilestoneIds: selectYearMilestones(current, patch.selectedMilestoneIds ?? current.selectedMilestoneIds),
     selectedJournalTs: selectYearJournals(current, patch.selectedJournalTs ?? current.selectedJournalTs),
+    includeNeighborhoodInExport: nextIncludeExport,
+    includeNeighborhoodInInvite: nextIncludeInvite,
+    ...(nextInviteConfig ? { inviteConfig: nextInviteConfig } : {}),
     updatedAt: new Date().toISOString(),
   };
-  writeJsonAtomic(notesFile(dir, patch.key), notes);
+  // 仅将磁盘上已经精选的隐藏合影合并回文件，面板仍只收到可见照片。
+  let diskNotes = notes;
+  if (saved) {
+    const hidden = new Set(neighborhoodGalleryIds(dir));
+    notes.selectedPhotoIds = selectedPhotoIds.filter(id => !hidden.has(id));
+    const preserved = Array.isArray(saved.selectedPhotoIds) ? saved.selectedPhotoIds.filter(id => hidden.has(id)) : [];
+    diskNotes = { ...notes, selectedPhotoIds: [...new Set([...notes.selectedPhotoIds, ...preserved])] };
+  }
+  writeJsonAtomic(notesFile(dir, patch.key), diskNotes);
   return notes;
 }
 
@@ -176,8 +209,16 @@ function topFive(names: string[]) {
   return [...counts].map(([name, count]) => ({ name, count })).sort((a, b) => b.count - a.count).slice(0, 5);
 }
 
-export function buildYearBookOverview(input: BondInput & { todos: UnifiedTodoItem[] }, period: YearBookPeriod): YearBookOverview {
+function isNeighborhoodKeepsake(k: { tripId?: string }) {
+  return typeof k.tripId === 'string' && k.tripId.startsWith('nb-trip-');
+}
+
+export function buildYearBookOverview(
+  input: BondInput & { todos: UnifiedTodoItem[]; neighborhoodEnabled?: boolean },
+  period: YearBookPeriod,
+): YearBookOverview {
   const { dataDir, tz } = input;
+  const neighborhoodEnabled = input.neighborhoodEnabled === true;
   const today = localParts(input.now ?? new Date(), tz).date;
   const { key, from, to } = periodBounds(period, today);
   const within = (date: string) => date >= from && date <= to;
@@ -191,11 +232,12 @@ export function buildYearBookOverview(input: BondInput & { todos: UnifiedTodoIte
   const trips = history.trips.filter(r => within(r.date)).map(r => r.trip);
   const meals = history.meals.filter(r => within(r.date)).map(r => r.meal);
   const done = input.todos.filter(t => t.status === 'done').map(t => parts(t.completedAt || t.updatedAt));
-  // 选图只需索引信息，不把本机目录、完整生图提示词和模型参数带进年鉴。
-  const gallery = readGalleryRecords(dataDir).filter(p => !p.category || p.category === 'photo')
+  // 选图只需索引信息，不把本机目录、完整生图提示词和模型参数带进年鉴；关闭邻里时严格过滤历史邻里合影。
+  const gallery = readGalleryRecords(dataDir)
+    .filter(p => isNeighborhoodPhoto(p) ? neighborhoodEnabled : !p.category || p.category === 'photo')
     .map(p => ({
       id: p.id, createdAt: p.createdAt, date: p.createdAt > 0 ? parts(p.createdAt).date : p.date,
-      filename: p.filename, scene: p.scene, starred: p.starred, profileId: p.profileId, profileName: p.profileName,
+      filename: p.filename, category: p.category, scene: p.scene, starred: p.starred, profileId: p.profileId, profileName: p.profileName,
       prompt: p.prompt?.slice(0, 100) ?? '', characters: p.characters ?? [], outfits: p.outfits ?? [],
       model: p.model, backend: p.backend, source: p.source, relPath: p.relPath, bytes: p.bytes, ext: p.ext,
       composedPrompt: '', keywords: {}, props: [], refCount: p.refCount,
@@ -203,7 +245,9 @@ export function buildYearBookOverview(input: BondInput & { todos: UnifiedTodoIte
   const years = new Set([today.slice(0, 4)]);
   const days = new Set<string>();
   let first = '';
-  for (const rows of [history.activity, history.memories, milestones, history.secrets, gallery, done, focus.history]) {
+  // 活跃日仅基于单宠自身经历计算，不因邻里合影影响年度回信与单宠统计。
+  const soloGallery = gallery.filter(p => !isNeighborhoodPhoto(p));
+  for (const rows of [history.activity, history.memories, milestones, history.secrets, soloGallery, done, focus.history]) {
     for (const { date } of rows) {
       if (!date) continue;
       years.add(date.slice(0, 4));
@@ -231,7 +275,7 @@ export function buildYearBookOverview(input: BondInput & { todos: UnifiedTodoIte
     milestoneCount: cards.length, fulfilledTodosCount: done.filter(d => within(d.date)).length, weatherSummary,
   };
   const together = trips.filter(t => t.companion?.trim()).length;
-  const keepsakes = readOutingKeepsakes(dataDir);
+  const keepsakes = readOutingKeepsakes(dataDir).filter(k => neighborhoodEnabled || !isNeighborhoodKeepsake(k));
   const collected = new Set(keepsakes.map(k => k.tripId));
   const outing = {
     total: trips.length, together, solo: trips.length - together, topPlaces: topFive(trips.map(t => t.placeName)),
@@ -356,6 +400,9 @@ export function buildYearBookOverview(input: BondInput & { todos: UnifiedTodoIte
     selectedJournalTs,
     photos,
   };
-  overview.selectedPhotoIds = notes.updatedAt ? selectYearPhotos(overview, notes.selectedPhotoIds) : photos.slice(0, 18).map(p => p.id);
+  // 未保存过自定义选图时，默认预选不自动包含邻里合影，需用户显式勾选保存后才进入精选与导出。
+  overview.selectedPhotoIds = notes.updatedAt
+    ? selectYearPhotos(overview, notes.selectedPhotoIds)
+    : photos.filter(p => !isNeighborhoodPhoto(p)).slice(0, 18).map(p => p.id);
   return overview;
 }

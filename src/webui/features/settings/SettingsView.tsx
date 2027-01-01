@@ -5,6 +5,7 @@
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Archive,
+  ArrowLeft,
   Blocks,
   Brain,
   FolderOpen,
@@ -22,11 +23,14 @@ import type { OutingNearbySecretStatus, SettingFieldItem, WebUiPanelContext } fr
 import { ThemePicker } from '../../theme/ThemePicker.tsx';
 import { useTheme } from '../../theme/useTheme.ts';
 import { MigrationSection } from './MigrationSection.tsx';
+import { NeighborhoodView } from '../neighborhood/NeighborhoodView';
 
 interface SettingSubGroup {
   id: string;
   title: string;
   hint?: string;
+  /** 仅用于设置页搜索匹配的历史同义词，不直接展示在界面文案上。 */
+  searchAliases?: string[];
   keys: string[];
 }
 
@@ -159,6 +163,13 @@ const SECTIONS: SectionDef[] = [
         title: '温馨小房间',
         hint: '3D 微缩盲盒、2.5D 同款轻画与「此刻」首页橱窗展示',
         keys: ['builtinRoomEnabled', 'roomShowInNow', 'room3dEnabled', 'room3dInNow'],
+      },
+      {
+        id: 'builtins-neighborhood',
+        title: '朝暮邻里（本机多宠）',
+        hint: '多宠邻里配对、公共客厅与自主互动 · 重启插件后生效',
+        searchAliases: ['双宠'],
+        keys: ['builtinNeighborhoodEnabled', 'neighborhoodSharedDir'],
       },
       {
         id: 'builtins-outing',
@@ -325,13 +336,18 @@ function AmapKeyRow({ ctx }: SettingsViewProps) {
   );
 }
 
-export function SettingsView({ ctx }: SettingsViewProps) {
+export function SettingsView({ ctx, initialFields, initialQuery = '', initialSection = 'quick' }: SettingsViewProps & {
+  initialFields?: SettingFieldItem[];
+  initialQuery?: string;
+  initialSection?: string;
+}) {
   const theme = useTheme(ctx.memo);
-  const [fields, setFields] = useState<Map<string, SettingFieldItem>>(new Map());
+  const [fields, setFields] = useState(() => new Map(initialFields?.map(item => [item.key, item])));
+  const [showNeighborhood, setShowNeighborhood] = useState(false);
   const [draft, setDraft] = useState<Map<string, unknown>>(new Map());
-  const [activeSectionId, setActiveSectionId] = useState<string>('quick');
-  const [query, setQuery] = useState<string>('');
-  const [loading, setLoading] = useState<boolean>(true);
+  const [activeSectionId, setActiveSectionId] = useState(initialSection);
+  const [query, setQuery] = useState(initialQuery);
+  const [loading, setLoading] = useState(!initialFields);
   const [saving, setSaving] = useState<boolean>(false);
   const [statusMsg, setStatusMsg] = useState<string>('正在读取配置…');
   const [statusBad, setStatusBad] = useState<boolean>(false);
@@ -498,7 +514,7 @@ export function SettingsView({ ctx }: SettingsViewProps) {
           if (seenKeys.has(k)) return false;
           const f = fields.get(k);
           if (!f) return false;
-          const text = `${sec.name} ${grp.title} ${grp.hint || ''} ${k} ${f.schema.title} ${f.schema.description || ''}`.toLowerCase();
+          const text = `${sec.name} ${grp.title} ${grp.hint || ''} ${(grp.searchAliases ?? []).join(' ')} ${k} ${f.schema.title} ${f.schema.description || ''}`.toLowerCase();
           return text.includes(q) || (k === 'outingNearbyEnabled' && AMAP_LABEL.toLowerCase().includes(q));
         });
         if (matched.length > 0) {
@@ -540,6 +556,11 @@ export function SettingsView({ ctx }: SettingsViewProps) {
             )}
           </label>
           {s.description && <div className="cw-setting-desc">{s.description}</div>}
+          {field.key === 'builtinNeighborhoodEnabled' && <div className="cw-setting-desc">
+            {value === true ? <button className="cw-btn is-sm" type="button" disabled={isDirty || saving}
+              onClick={() => setShowNeighborhood(true)}>打开朝暮邻里工作台</button>
+              : '默认关闭零开销；开启并重启插件后即可与本机其他实例配对串门'}
+          </div>}
         </div>
 
         <div className="cw-setting-control">
@@ -629,6 +650,21 @@ export function SettingsView({ ctx }: SettingsViewProps) {
   };
 
   const showMigration = activeSection.id === 'migration' && searchResults === null;
+
+  if (showNeighborhood && fields.get('builtinNeighborhoodEnabled')?.value === true) {
+    return <div className="cw-root" data-theme={theme.resolved} data-skin={theme.skin}>
+      <div className="cw-nb-settings">
+        <header className="cw-settings-head">
+          <button type="button" className="cw-btn is-sm" onClick={() => setShowNeighborhood(false)}>
+            <ArrowLeft size={14} />返回配置中心
+          </button>
+          <h2 className="cw-page-title">朝暮邻里</h2>
+          <ThemePicker theme={theme} compact />
+        </header>
+        <div className="cw-settings-body"><NeighborhoodView ctx={ctx} /></div>
+      </div>
+    </div>;
+  }
 
   return (
     <div className="cw-root" data-theme={theme.resolved} data-skin={theme.skin}>

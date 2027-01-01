@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Apple, ChevronDown, Flame, MapPin, Plus, Refrigerator, Search, ShoppingBag, ShoppingBasket, Snowflake, Star, Trash2, Wheat, X } from 'lucide-react';
 import { evaluateFreshness, ingredientsById } from '../../../dining/ingredients.ts';
 import { isDrinkName } from '../../../dining/types.ts';
@@ -7,6 +7,10 @@ import { toErrorMessage } from '../../api/client.ts';
 import { confirmAction } from '../../utils/hooks.ts';
 import { localDateTime, OutingDialog } from '../outing/Shared.tsx';
 import type { DiningProps } from './DiningView.tsx';
+import type { NeighborhoodSnapshot } from '../../../neighborhood/shared-types';
+import { GiftCard } from '../neighborhood/MailboxView';
+import { FridgeSection } from '../neighborhood/FridgeSection';
+import { useNeighborhoodStream } from '../neighborhood/useNeighborhoodStream';
 import { Choices, ClaimLeftoverAction, DeleteButton, DishStickerThumb, ingredientGroups, IngredientPicker, LeaveLeftoverForm, MarketPhotoStrip, Notes, SelectField } from './Shared.tsx';
 
 const zones = [
@@ -289,7 +293,40 @@ function LeftoverShelf({ ctx, data, run, busy, petName }: Pick<DiningProps, 'ctx
   </section>;
 }
 
-export function PantryTab(props: DiningProps) {
+interface ShelfProps {
+  initialSnapshot?: NeighborhoodSnapshot;
+  refreshPantry?(): Promise<void>;
+}
+
+function NeighborShelf({ ctx, data, initialSnapshot, refreshPantry }: Pick<DiningProps, 'ctx' | 'data'> & ShelfProps) {
+  const { snapshot, refresh, error } = useNeighborhoodStream(ctx, initialSnapshot);
+  const gifts = snapshot?.mails.filter(m => m.direction === 'in' && m.gift && !m.tastedAt);
+  const received = snapshot?.fridge?.transfers.find(t => t.takerPeerId === snapshot.identity.peerId && t.status === 'received')?.transferId;
+  const previous = useRef(received);
+  const stock = data.pantry.items.map(i => i.id + ':' + i.qty).join(',');
+  const lastStock = useRef(stock);
+  // 领取结果可能晚于 RPC 返回。买菜或用掉库存后也需刷新共享格的食材选择器。
+  useEffect(() => {
+    if (received && previous.current !== received) void refreshPantry?.();
+    previous.current = received;
+  }, [received, refreshPantry]);
+  useEffect(() => {
+    if (lastStock.current !== stock) void refresh();
+    lastStock.current = stock;
+  }, [stock, refresh]);
+  return <>
+    {!!gifts?.length && <section className="cw-stack-sm cw-dining-shelf">
+      <b>🎁 邻居捎来的</b>
+      {gifts.map(mail => <GiftCard key={mail.id} ctx={ctx} refresh={refresh} mail={mail} petName={snapshot?.identity.displayName} shelf />)}
+    </section>}
+    {error && <small role="alert">{error}</small>}
+    {snapshot?.fridge?.enabled && <section className="cw-stack-sm cw-dining-shelf">
+      <FridgeSection compact ctx={ctx} data={snapshot} refresh={refresh} refreshPantry={refreshPantry} />
+    </section>}
+  </>;
+}
+
+export function PantryTab(props: DiningProps & ShelfProps & { neighborhoodEnabled?: boolean }) {
   const { ctx, data, run, busy, navigate, petName = '伴侣', cookUrgentIngredients } = props;
   const [cart, setCart] = useState<string[]>([]);
   const [cartQty, setCartQty] = useState<Record<string, number>>({});
@@ -492,6 +529,8 @@ export function PantryTab(props: DiningProps) {
           </section>;
         })}
         <LeftoverShelf {...props} />
+        {props.neighborhoodEnabled === true && <NeighborShelf ctx={ctx} data={data} initialSnapshot={props.initialSnapshot}
+          refreshPantry={props.refreshPantry} />}
         <CustomIngredientsSection {...props} />
       </section>
       <section className="cw-stack cw-card cw-outing-paper">

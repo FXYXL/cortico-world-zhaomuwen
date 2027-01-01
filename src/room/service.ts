@@ -1,3 +1,4 @@
+import { isNeighborhoodPhoto, neighborhoodGalleryIds } from '../studio/imggen-store.ts';
 /**
  * 内置 2D 小房间业务引擎：
  * - 实时融合本地时间、天气、24h 日程/roomPose、衣柜穿搭、手记、相册与待办，输出 RoomSnapshot 与 RoomNowPreview；
@@ -70,7 +71,77 @@ export const ROOM_SPOT_LABELS: Record<string, string> = {
   sofa: '懒人沙发上',
   window: '落地窗边',
   away: '出门在外',
+  dining: '餐桌旁',
+  kitchen: '小灶台旁',
+  tea: '茶桌旁',
+  stargaze: '观星望远镜',
+  kotatsu: '暖被炉边',
+  engawa: '缘侧廊下',
 };
+
+const COMMON_SCHEDULE_POSE_LABELS: Record<string, string> = {
+  ...STUDIO_CHIBI_POSE_LABELS,
+  eating: '用餐',
+  reading: '看书',
+  cooking: '下厨',
+  gaming: '玩游戏',
+  working: '专注忙碌',
+  resting: '小憩',
+  walking: '散步',
+  listening: '听歌',
+  drawing: '画画',
+  chatting: '聊天',
+};
+
+/** 汇总所有房间（含主房与副房）的点位 ID 到中文名称映射，供此刻与日程界面友好展示。 */
+export function collectRoomSpotLabels(state: RoomState): Record<string, string> {
+  const map: Record<string, string> = { ...ROOM_SPOT_LABELS };
+  for (const [k, v] of Object.entries(ROOM_SPOT_LABELS)) {
+    map[`spot-${k}`] = v;
+  }
+  const put = (spots?: RoomSpotConfig[]) => {
+    if (!Array.isArray(spots)) return;
+    for (const spot of spots) {
+      const id = spot?.id?.trim();
+      const label = spot?.label?.trim();
+      if (!id || !label) continue;
+      const lower = id.toLowerCase();
+      map[id] = label;
+      map[lower] = label;
+      if (lower.startsWith('spot-') && lower.length > 5) {
+        const bare = lower.slice(5);
+        if (!map[bare] || ROOM_SPOT_LABELS[bare]) map[bare] = label;
+      } else {
+        map[`spot-${lower}`] = label;
+      }
+    }
+  };
+  for (const space of state.extraRooms ?? []) put(space.spots);
+  put(state.spots);
+  const active = state.extraRooms?.find(space => space.id === state.character.manualRoomId);
+  if (active) put(active.spots);
+  return map;
+}
+
+/** 汇总内置及人物卡自定义的 Q 版姿势 ID 到中文名称映射，供日程卡片友好展示。 */
+export function collectRoomPoseLabels(dataDir: string): Record<string, string> {
+  const map: Record<string, string> = { ...COMMON_SCHEDULE_POSE_LABELS };
+  try {
+    const lib = scanStudioLibrary(dataDir);
+    for (const char of lib.byCategory.characters) {
+      for (const pose of char.customChibiPoses ?? []) {
+        const id = pose?.id?.trim();
+        const label = pose?.label?.trim();
+        if (!id || !label) continue;
+        map[id] = label;
+        map[id.toLowerCase()] = label;
+      }
+    }
+  } catch {
+    // 素材库不可读时保留内置姿势中文映射。
+  }
+  return map;
+}
 
 function resolveSpotsList(state: RoomState): RoomSpotConfig[] {
   return Array.isArray(state.spots) && state.spots.length > 0 ? state.spots : defaultRoomSpots();
@@ -155,9 +226,12 @@ function resolveFrameRecordForSpace(
   space: RoomSpace,
   dateStr: string,
   shuffleSeed?: string,
+  includeNeighborhood = false,
 ): { mode: RoomFrameMode; record: StudioGalleryRecord | null } {
   const mode: RoomFrameMode = space.frameMode ?? (space.frameGalleryId ? 'pinned' : 'latest');
-  const gallery = readGalleryRecords(dataDir);
+  const gallery = readGalleryRecords(dataDir).filter(
+    (r) => includeNeighborhood || !isNeighborhoodPhoto(r),
+  );
   const regularPhotos = gallery.filter((r) => !r.category || r.category === 'photo');
   if (mode === 'starred_shuffle') {
     const starred = regularPhotos.filter((r) => r.starred === true);
@@ -188,7 +262,8 @@ function resolveFrameRecordForSpace(
   const latestPhoto = pool[0] ?? gallery[0] ?? null;
 
   if (mode === 'pinned') {
-    const pinned = space.frameGalleryId ? findGalleryRecord(dataDir, space.frameGalleryId) : null;
+    const rawPinned = space.frameGalleryId ? findGalleryRecord(dataDir, space.frameGalleryId) : null;
+    const pinned = rawPinned && (includeNeighborhood || !isNeighborhoodPhoto(rawPinned)) ? rawPinned : null;
     return { mode, record: pinned ?? latestPhoto };
   }
   if (mode === 'latest' || pool.length <= 1) {
@@ -218,6 +293,13 @@ export function inferRoomPresence(input: {
   nowMs?: number;
   customPoses?: StudioCustomChibiPose[];
   availablePoseIds?: Set<string>;
+  activeVisit?: {
+    visitId: string;
+    peerId: string;
+    displayName: string;
+    roomName: string;
+    enteredAt: number;
+  } | null;
 }): RoomSnapshot['presence'] {
   const nowMs = input.nowMs ?? Date.now();
   const ch = input.state.character;
@@ -252,6 +334,23 @@ export function inferRoomPresence(input: {
     ...(awayNote ? { awayNote } : {}),
     source,
   });
+
+  // 0. 正在邻居家串门做客时，隐藏本家室内贴纸并放上串门留言纸条，避免两头影分身。
+  if (input.activeVisit && !ch.outing) {
+    const awaySpot = findSpotConfig(mainSpots, 'away');
+    const v = input.activeVisit;
+    return {
+      ...makePresence(
+        mainSpace,
+        awaySpot,
+        awaySpot.defaultPose || 'idle',
+        `去${v.displayName}的「${v.roomName}」串门中`,
+        'state',
+        `去 ${v.displayName} 家（${v.roomName}）串门坐会儿，晚点回家找你～`,
+      ),
+      visiting: { ...v },
+    };
+  }
 
   // 专注只临时覆盖落位，保留原来选择的房间和姿势。
   if (ch.focus && !ch.outing && !ch.dining) {
@@ -421,6 +520,14 @@ export interface RoomContextInput {
   outingEnabled?: boolean;
   diningEnabled?: boolean;
   lettersEnabled?: boolean;
+  neighborhoodEnabled?: boolean;
+  activeVisit?: {
+    visitId: string;
+    peerId: string;
+    displayName: string;
+    roomName: string;
+    enteredAt: number;
+  } | null;
   tz: string;
   now?: Date;
   sleeping: boolean;
@@ -608,11 +715,13 @@ function roomViewState(dataDir: string, outingEnabled?: boolean, diningEnabled?:
 }
 
 /** 只读取联动所需的摘要，不触发已读、拆封或专注结算。 */
-export function buildRoomLive(input: Pick<RoomContextInput, 'dataDir' | 'diningEnabled' | 'lettersEnabled' | 'outingEnabled'>,
+export function buildRoomLive(input: Pick<RoomContextInput, 'dataDir' | 'diningEnabled' | 'lettersEnabled' | 'outingEnabled' | 'neighborhoodEnabled'>,
   now: number, keepsakes = input.outingEnabled ? readOutingKeepsakes(input.dataDir) : []): RoomLiveSync {
   const { dataDir } = input;
+  const includeNb = input.neighborhoodEnabled === true;
+  const visibleKeepsakes = includeNb ? keepsakes : keepsakes.filter(k => !k.tripId?.startsWith('nb-trip-'));
   const meal = input.diningEnabled && readActiveDiningSession(dataDir);
-  const leftovers = input.diningEnabled ? availableLeftovers(readPantry(dataDir), now) : [];
+  const leftovers = input.diningEnabled ? availableLeftovers(readPantry(dataDir), now, undefined, includeNb) : [];
   const latest = leftovers.reduce<typeof leftovers[number] | undefined>(
     (prev, item) => !prev || item.createdAt > prev.createdAt ? item : prev, undefined);
   const trip = input.outingEnabled && readOutingState(dataDir).session;
@@ -630,7 +739,7 @@ export function buildRoomLive(input: Pick<RoomContextInput, 'dataDir' | 'diningE
     } : { active: false },
     outing: {
       active: !!trip, ...(trip && { placeName: trip.placeName }),
-      unplacedKeepsakeCount: keepsakes.filter(k => !k.roomPlacement).length,
+      unplacedKeepsakeCount: visibleKeepsakes.filter(k => !k.roomPlacement).length,
     },
   };
 }
@@ -660,6 +769,7 @@ export function buildRoomSnapshot(input: RoomContextInput): RoomSnapshot {
     nowMs: now.getTime(),
     customPoses: targetChar?.customChibiPoses,
     availablePoseIds,
+    activeVisit: input.neighborhoodEnabled !== true ? null : input.activeVisit ?? null,
   });
 
   const occupiedRoomId = presence.roomId || MAIN_ROOM_ID;
@@ -693,12 +803,15 @@ export function buildRoomSnapshot(input: RoomContextInput): RoomSnapshot {
     }
   }
 
+  const includeNb = input.neighborhoodEnabled === true;
+
   // 当前查看房间的墙上相框照片（支持固定 / 最新 / 每日一换 / 推门一换 4 种模式）
   const { mode: frameMode, record: frameRec } = resolveFrameRecordForSpace(
     input.dataDir,
     viewingRoom,
     parts.date,
     input.frameShuffleSeed,
+    includeNb,
   );
   let frameDataUrl: string | undefined;
   if (frameRec) {
@@ -711,15 +824,35 @@ export function buildRoomSnapshot(input: RoomContextInput): RoomSnapshot {
     }
   }
 
-  // 预加载当前查看房间的自定义物件贴纸 dataUrl
+  const rawKeepsakes = input.outingEnabled ? readOutingKeepsakes(input.dataDir) : [];
+  const hiddenKeepsakeIds = new Set(
+    includeNb ? [] : rawKeepsakes.filter(k => k.tripId?.startsWith('nb-trip-')).map(k => k.id),
+  );
+  const hiddenGalleryIds = new Set(
+    includeNb
+      ? []
+      : neighborhoodGalleryIds(input.dataDir),
+  );
+  const keepsakes = includeNb ? rawKeepsakes : rawKeepsakes.filter(k => !k.tripId?.startsWith('nb-trip-'));
+  const visibleSpace = <T extends Pick<RoomSpace, 'objects' | 'frameGalleryId'>>(space: T): T => includeNb ? space : {
+    ...space,
+    frameGalleryId: space.frameGalleryId && hiddenGalleryIds.has(space.frameGalleryId) ? undefined : space.frameGalleryId,
+    objects: space.objects.filter(o =>
+      !(o.action.type === 'souvenir' && hiddenKeepsakeIds.has(o.action.keepsakeId))
+      && !(o.image?.kind === 'gallery' && hiddenGalleryIds.has(o.image.ref))),
+  };
+  const visibleViewingRoom = visibleSpace(viewingRoom);
+
+  // 预加载当前查看房间的自定义物件贴纸 dataUrl（基于过滤后的可见物件，绝不加载隐藏邻里合影）
   const customAssetDataUrls: Record<string, string> = {};
-  for (const obj of viewingRoom.objects) {
+  for (const obj of visibleViewingRoom.objects) {
     if (!obj.visible || !obj.image) continue;
     if (obj.image.kind === 'room_asset' && !customAssetDataUrls[obj.image.ref]) {
       const url = readRoomAssetDataUrl(input.dataDir, obj.image.ref);
       if (url) customAssetDataUrls[obj.image.ref] = url;
     } else if (obj.image.kind === 'gallery' && !customAssetDataUrls[`gal:${obj.image.ref}`]) {
       const gRec = findGalleryRecord(input.dataDir, obj.image.ref);
+      if (!includeNb && gRec && isNeighborhoodPhoto(gRec)) continue;
       const thumb = gRec ? readGalleryThumbSyncIfCached(input.dataDir, gRec, 420) : null;
       if (thumb) {
         customAssetDataUrls[`gal:${obj.image.ref}`] = thumb;
@@ -729,26 +862,31 @@ export function buildRoomSnapshot(input: RoomContextInput): RoomSnapshot {
       }
     }
   }
-
-  const souvenirIds = new Set(viewingRoom.objects.flatMap((obj) =>
+  const souvenirIds = new Set(visibleViewingRoom.objects.flatMap((obj) =>
     obj.visible && obj.action.type === 'souvenir' ? [obj.action.keepsakeId] : []));
-  const keepsakes = input.outingEnabled ? readOutingKeepsakes(input.dataDir) : [];
   const souvenirIcons = input.outingEnabled && souvenirIds.size
     ? Object.fromEntries(keepsakes.filter((k) => souvenirIds.has(k.id)).map((k) => [k.id, k.icon]))
     : undefined;
   const latestJournal = input.journal[input.journal.length - 1] ?? null;
-  const roomsSummary = summarizeRooms(spaces, occupiedRoomId);
+  const roomsSummary = summarizeRooms(spaces.map(visibleSpace), occupiedRoomId);
+
+  const visibleNotes = includeNb
+    ? state.notes
+    : state.notes.filter((note) => note.source !== 'neighborhood_visit');
+  const visibleState = includeNb ? state : {
+    ...visibleSpace(state), notes: visibleNotes, extraRooms: state.extraRooms?.map(visibleSpace),
+  };
 
   return {
     live: buildRoomLive(input, now.getTime(), keepsakes),
-    state,
+    state: visibleState,
     character: {
       spritePose: sprite.pose,
       ...(sprite.source === 'library' && sprite.pose === sticker?.pose ? { matchedOutfitSticker: sticker.marker } : {}),
     },
-    stats: { unreadCompanionNotesCount: countUnreadCompanionNotes(state) },
-    viewingRoomId: viewingRoom.id,
-    viewingRoom,
+    stats: { unreadCompanionNotesCount: countUnreadCompanionNotes(visibleState, includeNb) },
+    viewingRoomId: visibleViewingRoom.id,
+    viewingRoom: visibleViewingRoom,
     occupiedRoomId,
     roomsSummary,
     env: {
@@ -780,7 +918,7 @@ export function buildRoomSnapshot(input: RoomContextInput): RoomSnapshot {
       latestJournalDate: latestJournal ? localDate(latestJournal.ts, input.tz) : '',
       openTodosCount: input.openTodosCount,
       openPromisesCount: input.openPromisesCount,
-      unreadOwnerNotesCount: state.notes.filter((n) => n.by === 'owner').length,
+      unreadOwnerNotesCount: visibleState.notes.filter((n) => n.by === 'owner').length,
       customAssetDataUrls,
       ...(souvenirIcons && { souvenirIcons }),
     },
@@ -878,8 +1016,11 @@ export function buildRoomNowPreview(input: RoomContextInput): RoomNowPreview {
     pose: snap.presence.pose,
     statusText: snap.presence.statusText,
     awayNote: snap.presence.awayNote,
+    ...(snap.presence.visiting ? { visiting: snap.presence.visiting } : {}),
     latestNoteText: latestNote?.text,
     latestNoteBy: latestNote?.by,
+    ...(latestNote?.source ? { latestNoteSource: latestNote.source } : {}),
+    ...(latestNote?.guestName ? { latestNoteGuestName: latestNote.guestName } : {}),
     spriteDataUrl: snap.sprite.dataUrl || undefined,
     frameDataUrl: snap.frame.dataUrl || undefined,
     backgroundDataUrl: snap.backgroundDataUrl || undefined,
@@ -924,6 +1065,8 @@ export function handleRoomTool(
   ctx: {
     outingEnabled?: boolean;
     diningEnabled?: boolean;
+    neighborhoodEnabled?: boolean;
+    activeVisit?: RoomContextInput['activeVisit'];
     tz: string;
     sleeping: boolean;
     activity: string;
@@ -938,6 +1081,8 @@ export function handleRoomTool(
     const snap = buildRoomSnapshot({
       dataDir,
       outingEnabled: ctx.outingEnabled, diningEnabled: ctx.diningEnabled,
+      neighborhoodEnabled: ctx.neighborhoodEnabled,
+      activeVisit: ctx.activeVisit,
       tz: ctx.tz,
       sleeping: ctx.sleeping,
       activity: ctx.activity,
@@ -950,7 +1095,12 @@ export function handleRoomTool(
     });
     const spaces = listRoomSpaces(snap.state);
     const notesText = snap.state.notes.length
-      ? snap.state.notes.slice(0, 4).map((n) => `${n.by === 'owner' ? '主人' : '你'}：「${n.text}」`).join('；')
+      ? snap.state.notes.slice(0, 4).map((n) => {
+          const author = n.source === 'neighborhood_visit'
+            ? `访客(${n.guestName || '邻居'})`
+            : (n.by === 'owner' ? '主人' : '你');
+          return `${author}：「${n.text}」`;
+        }).join('；')
       : '暂无纸条';
     const frameText = snap.frame.filename ? `${snap.frame.filename}（${snap.frame.prompt?.slice(0, 30) || ''}）` : '暂未挂画';
     const posesText = snap.activeCharacterPoses
@@ -1090,10 +1240,9 @@ export function handleRoomTool(
     const spaces = listRoomSpaces(prevState);
     const targetSpace = (rawRoom ? findRoomSpaceByQuery(spaces, rawRoom) : undefined)
       ?? getRoomSpace(prevState, prevState.character.manualRoomId);
-    let nextMode: 'on' | 'off' | 'auto' = 'auto';
+    const nextMode = raw === 'on' ? 'on' : raw === 'off' ? 'off' : raw === 'auto' ? 'auto' : (targetSpace.lampMode === 'on' ? 'off' : 'on');
     updateRoomState(dataDir, (prev) =>
       applySpacePatch(prev, targetSpace.id, (sp) => {
-        nextMode = raw === 'on' ? 'on' : raw === 'off' ? 'off' : raw === 'auto' ? 'auto' : (sp.lampMode === 'on' ? 'off' : 'on');
         return { ...sp, lampMode: nextMode };
       }),
     );
@@ -1108,10 +1257,14 @@ export function handleRoomTool(
     const spaces = listRoomSpaces(prevState);
     const targetSpace = (rawRoom ? findRoomSpaceByQuery(spaces, rawRoom) : undefined)
       ?? getRoomSpace(prevState, prevState.character.manualRoomId);
-    const allGallery = readGalleryRecords(dataDir);
-    const hit = file
+    const includeNb = ctx.neighborhoodEnabled === true;
+    const allGallery = readGalleryRecords(dataDir).filter(
+      (r) => includeNb || !isNeighborhoodPhoto(r),
+    );
+    const rawHit = file
       ? findGalleryRecord(dataDir, file)
       : (allGallery.find((r) => !r.category || r.category === 'photo') ?? allGallery[0]);
+    const hit = rawHit && (includeNb || !isNeighborhoodPhoto(rawHit)) ? rawHit : null;
     if (!hit) return '相册里还没有找到可以挂进相框的照片。';
     updateRoomState(dataDir, (prev) =>
       applySpacePatch(prev, targetSpace.id, (sp) => ({

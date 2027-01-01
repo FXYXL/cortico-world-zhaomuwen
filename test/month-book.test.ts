@@ -31,8 +31,9 @@ test('月度回忆册导出：聚合手记、双人纪念卡时间线与常规�
     source: 'panel',
     category: 'photo',
   });
-  // 手动把记录日期固定在 2026-12-05，并造一张需被过滤掉的 chibi 贴纸
-  const photoRec = { ...savedPhoto.record, date: '2026-12-05' };
+  // 手动把记录日期与时间戳固定在 2026-12-05，并造一张需被过滤掉的 chibi 贴纸
+  const fixedTs = Date.parse('2026-12-05T08:00:00Z');
+  const photoRec = { ...savedPhoto.record, date: '2026-12-05', createdAt: fixedTs };
   const chibiRec = {
     ...saveGalleryImage(dir, TINY_PNG, 'png', {
       profileId: 'p1',
@@ -51,6 +52,7 @@ test('月度回忆册导出：聚合手记、双人纪念卡时间线与常规�
       category: 'chibi',
     }).record,
     date: '2026-12-05',
+    createdAt: fixedTs,
   };
 
   const milestones: MilestoneCard[] = [
@@ -86,8 +88,8 @@ test('月度回忆册导出：聚合手记、双人纪念卡时间线与常规�
     month: '2026-12',
     tz: 'Asia/Shanghai',
     format: 'markdown',
-    petName: '雅汐',
-    userName: '老大',
+    petName: '小雪',
+    userName: '阿暖',
     journal,
     milestones,
     gallery: [photoRec, chibiRec],
@@ -109,8 +111,8 @@ test('月度回忆册导出：聚合手记、双人纪念卡时间线与常规�
     month: '2026-12',
     tz: 'Asia/Shanghai',
     format: 'html',
-    petName: '雅汐',
-    userName: '老大',
+    petName: '小雪',
+    userName: '阿暖',
     journal,
     milestones,
     gallery: [photoRec, chibiRec],
@@ -130,8 +132,8 @@ test('月度回忆册导出：聚合手记、双人纪念卡时间线与常规�
     month: '2026-12',
     tz: 'Asia/Shanghai',
     format: 'html',
-    petName: '雅汐',
-    userName: '老大',
+    petName: '小雪',
+    userName: '阿暖',
     journal,
     milestones,
     gallery: [photoRec, chibiRec],

@@ -4,7 +4,7 @@ import * as THREE from 'three';
 import { Camera } from 'lucide-react';
 import { hoverTip, placeTooltip } from './diorama/interaction';
 import { liveSceneKey } from './diorama/live';
-import { capturePhoto } from './diorama/photo';
+import { capturePhoto, type PhotoOptions } from './diorama/photo';
 import { backdropOffset, backdropScale, drawBackdrop, makeBackdrop } from './diorama/backdrop';
 import { BackdropSvg } from './dioramaSvg/Backdrop';
 import { companionHead, launchBurst } from './diorama/effects';
@@ -129,11 +129,11 @@ export function createStage(host: HTMLDivElement, renderer: THREE.WebGLRenderer,
     studio.renderWindow?.(renderer, view);
     renderer.render(studio.scene, camera);
   }
-  function capture() {
+  function capture(options?: PhotoOptions) {
     if (!active() || !studio || props.aiming) throw new Error('请等房间准备好后再拍照');
     const time = backdrop?.current?.getCurrentTime?.() ?? 0;
     return capturePhoto(host, renderer, sky, render, props.isoConfig?.exteriorMode === 'minimal' ? undefined :
-      (ctx, w, h) => drawBackdrop(ctx, w, h, makeBackdrop(props), backdropOffset(view, props), time));
+      (ctx, w, h) => drawBackdrop(ctx, w, h, makeBackdrop(props), backdropOffset(view, props), time), options);
   }
   function alignBackdrop() {
     const svg = backdrop?.current;
@@ -276,6 +276,7 @@ export function createStage(host: HTMLDivElement, renderer: THREE.WebGLRenderer,
       if (failed) return;
       window.clearTimeout(timeout);
       lost = false;
+      if (props.captureRef) props.captureRef.current = capture;
       renderer.shadowMap.needsUpdate = true;
       cameraDirty = true;
       measure();
@@ -373,6 +374,7 @@ export function createStage(host: HTMLDivElement, renderer: THREE.WebGLRenderer,
       invalidate();
     }
     if (studio && sameObjects && liveSceneKey(old.live) === liveSceneKey(next.live)
+      && old.neighborhoodEnabled === next.neighborhoodEnabled
       && old.compact === next.compact && old.roomDate === next.roomDate && key === configKey && old.theme === next.theme && old.layoutPreset === next.layoutPreset
       && old.weatherKind === next.weatherKind && old.phase === next.phase && old.lampOn === next.lampOn
       && old.frameDataUrl === next.frameDataUrl) {
@@ -403,7 +405,7 @@ export function createStage(host: HTMLDivElement, renderer: THREE.WebGLRenderer,
   }
   function dispose() {
     if (props.spotRay) props.spotRay.current = null;
-    if (props.captureRef) props.captureRef.current = null;
+    if (props.captureRef?.current === capture) props.captureRef.current = null;
     burst?.dispose();
     listeners.abort();
     stop();

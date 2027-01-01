@@ -29,6 +29,7 @@ import {
   type StudioLibraryCategory,
   type StudioLibraryEntry,
   type StudioLibrarySnapshot,
+  type StudioLoraArchBinding,
   type StudioLoraBinding,
 } from './types.ts';
 
@@ -146,25 +147,65 @@ function cleanOutfitByContext(raw: unknown): Record<string, string> {
   return out;
 }
 
-function cleanLoras(raw: unknown): Record<string, StudioLoraBinding> {
-  const out: Record<string, StudioLoraBinding> = {};
+function cleanSingleLora(val: unknown): StudioLoraBinding | null {
+  if (!val || typeof val !== 'object' || Array.isArray(val)) return null;
+  const obj = val as Record<string, unknown>;
+  const file = cleanStr(obj.file, 160);
+  const trigger = cleanPromptText(obj.trigger);
+  // 允许留空文件名、仅保存纯触发词（用于复用角色 LoRA 的特定服装/造型激活词）
+  if (!file && !trigger) return null;
+  const binding: StudioLoraBinding = { file };
+  if (file && typeof obj.strength === 'number' && Number.isFinite(obj.strength)) {
+    binding.strength = Math.max(-2, Math.min(3, Math.round(obj.strength * 100) / 100));
+  }
+  if (trigger) binding.trigger = trigger;
+  return binding;
+}
+
+function cleanLoras(raw: unknown): Record<string, StudioLoraArchBinding> {
+  const out: Record<string, StudioLoraArchBinding> = {};
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return out;
   for (const [archRaw, val] of Object.entries(raw as Record<string, unknown>)) {
     const arch = cleanStr(archRaw, 32).replace(/[^\w-]/g, '').toLowerCase();
-    if (!arch || !val || typeof val !== 'object') continue;
-    const obj = val as Record<string, unknown>;
-    const file = cleanStr(obj.file, 160);
-    const trigger = cleanPromptText(obj.trigger);
-    // 允许留空文件名、仅保存纯触发词（用于复用角色 LoRA 的特定服装/造型激活词）
-    if (!file && !trigger) continue;
-    const binding: StudioLoraBinding = { file };
-    if (file && typeof obj.strength === 'number' && Number.isFinite(obj.strength)) {
-      binding.strength = Math.max(-2, Math.min(3, Math.round(obj.strength * 100) / 100));
+    if (!arch || !val) continue;
+    const rawItems = Array.isArray(val) ? val : [val];
+    const items: StudioLoraBinding[] = [];
+    const seenFiles = new Map<string, number>();
+    const seenTriggers = new Set<string>();
+    for (const rawItem of rawItems) {
+      const cleaned = cleanSingleLora(rawItem);
+      if (!cleaned) continue;
+      if (cleaned.file) {
+        const key = cleaned.file.toLowerCase();
+        const prevIdx = seenFiles.get(key);
+        if (prevIdx !== undefined) {
+          items[prevIdx] = cleaned;
+        } else {
+          seenFiles.set(key, items.length);
+          items.push(cleaned);
+        }
+      } else if (cleaned.trigger) {
+        const trigKey = cleaned.trigger.toLowerCase();
+        if (seenTriggers.has(trigKey)) continue;
+        seenTriggers.add(trigKey);
+        items.push(cleaned);
+      }
+      if (items.length >= 16) break;
     }
-    if (trigger) binding.trigger = trigger;
-    out[arch] = binding;
+    if (items.length === 1) {
+      out[arch] = items[0];
+    } else if (items.length > 1) {
+      out[arch] = items;
+    }
   }
   return out;
+}
+
+function cleanMemberCharacters(raw: unknown, selfId?: string, selfName?: string): string[] {
+  const list = cleanList(raw, 12, 48);
+  const selfKeys = new Set([selfId, selfName].map((s) => normKey(s ?? '')).filter(Boolean));
+  if (selfKeys.size === 0) return list;
+  return list.filter((item) => !selfKeys.has(normKey(item)));
 }
 
 function listImagesInDir(dir: string): string[] {
@@ -350,10 +391,14 @@ export function scanStudioLibrary(dataDir: string): StudioLibrarySnapshot {
         const chibiOutfitBindings = category === 'characters' ? cleanChibiOutfitBindings(meta.chibiOutfitBindings) : undefined;
         const customChibiPoses = category === 'characters' ? cleanCustomChibiPoses(meta.customChibiPoses) : [];
         const chibiRef = category === 'characters' ? findChibiRefInDir(full) : undefined;
+        const entryName = cleanStr(meta.name, 48) || itemName;
+        const memberCharacters = category === 'characters'
+          ? cleanMemberCharacters(meta.memberCharacters, itemName, entryName)
+          : [];
         byCategory[category].push({
           id: itemName,
           category,
-          name: cleanStr(meta.name, 48) || itemName,
+          name: entryName,
           aliases: cleanList(meta.aliases, 16, 32),
           tags: cleanList(meta.tags, 20, 24),
           seasons: cleanList(meta.seasons, 6, 12),
@@ -364,6 +409,7 @@ export function scanStudioLibrary(dataDir: string): StudioLibrarySnapshot {
           defaultOutfit: cleanStr(meta.defaultOutfit, 48),
           outfitByContext: cleanOutfitByContext(meta.outfitByContext),
           loras: cleanLoras(meta.loras),
+          ...(memberCharacters.length > 0 ? { memberCharacters } : {}),
           cover: ordered[0] ?? '',
           images: ordered,
           ...(chibiSprites && Object.keys(chibiSprites).length > 0 ? { chibiSprites } : {}),
@@ -520,7 +566,8 @@ export interface UpsertStudioEntryInput {
   defaultOutfit?: string;
   outfitByContext?: Record<string, string> | string;
   chibiOutfitBindings?: Record<string, string>;
-  loras?: Record<string, StudioLoraBinding>;
+  loras?: Record<string, StudioLoraArchBinding>;
+  memberCharacters?: string[] | string;
   cover?: string;
 }
 
@@ -575,6 +622,15 @@ export function upsertStudioEntry(
 
   // 人物卡表单全量保存（replace）时必须保留已配置的自定义 Q 版姿态定义，避免被覆盖丢失
   if (input.category === 'characters') {
+    const resolvedName = String(nextMeta.name ?? targetId);
+    if (mode === 'replace' || input.memberCharacters !== undefined) {
+      const members = cleanMemberCharacters(input.memberCharacters, targetId, resolvedName);
+      if (members.length > 0) {
+        nextMeta.memberCharacters = members;
+      } else {
+        delete nextMeta.memberCharacters;
+      }
+    }
     nextMeta.chibiOutfitBindings = cleanChibiOutfitBindings(
       input.chibiOutfitBindings === undefined ? existing.chibiOutfitBindings : input.chibiOutfitBindings,
     );

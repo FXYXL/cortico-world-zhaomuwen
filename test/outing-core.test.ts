@@ -12,7 +12,7 @@ import {
 import {
   addOutingWish, bindOutingPhotoGalleryId, clearKeepsakeRoomPlacement, deleteCustomOutingPlace,
   deleteOutingTrip, findOutingPlace, listOutingPlaces, markOutingWishDone, readOutingKeepsakes,
-  readOutingPlacesFile, readOutingState, readOutingWishes, recordOutingKeepsakes,
+  readOutingPlacesFile, readOutingState, readOutingWishes, recordOutingKeepsakes, recordOutingSpeech,
   resetAllPlaceOverrides, resetBuiltinPlaceOverride, saveBuiltinPlaceOverride, saveCustomOutingPlace,
   setKeepsakeRoomPlacement, toggleOutingTripStar, writeOutingState,
 } from '../src/outing/store.ts';
@@ -34,6 +34,19 @@ function setup(t: TestContext) {
   const call = (action: string, args = {}) => handleCompanionOutingTool(ctx, { action, ...args });
   return { dataDir, ctx, call };
 }
+
+test('漫游只收出发后的气泡，乱序回执按一分钟窗口去重', async t => {
+  const { dataDir, call } = setup(t);
+  await call('go', { place: '猫咖', companion: '阿温' });
+  const start = readOutingState(dataDir).session!.startedAt;
+  const input = start + 20 * 60_000;
+  recordOutingSpeech(dataDir, ['出发前'], start - 1, input);
+  recordOutingSpeech(dataDir, ['小猫'], input, input);
+  recordOutingSpeech(dataDir, ['【笑】小猫'], input - 1, input);
+  recordOutingSpeech(dataDir, ['小猫'], input - 60_000, input);
+  recordOutingSpeech(dataDir, ['窗外'], input + 12 * 60_000 + 1, input);
+  assert.deepEqual(readOutingState(dataDir).session!.interactions!.map(i => i.text), ['小猫', '小猫']);
+});
 
 test('五个主题恰有 26 处原创漫游地标及 3 处内置买菜市集，各处时段、角落、取景与拾物齐全', (t) => {
   const { dataDir } = setup(t);

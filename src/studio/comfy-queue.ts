@@ -12,6 +12,21 @@ export interface ComfyQueueJobMeta {
   prompt: string;
   source: 'tool' | 'panel';
   isRedraw?: boolean;
+  /** 本任务使用的本地 ComfyUI 地址，供队列空闲后自动卸载模型使用。 */
+  comfyUrl?: string;
+}
+
+export type ComfyIdleFreeResult = 'freed' | 'busy' | 'unreachable' | 'failed';
+
+export interface ComfyQueueIdleFreeHooks {
+  /** 返回当前配置的空闲自动卸载分钟数（<= 0 表示关闭）。 */
+  getIdleFreeMinutes: () => number;
+  /** 仅在 ComfyUI 全局空闲时执行卸载模型与释放内存。 */
+  freeIfIdle: (comfyUrl: string) => Promise<ComfyIdleFreeResult>;
+  /** 可选：每分钟对应的毫秒数，默认 60_000（仅供测试缩短等待时间）。 */
+  idleMsPerMinute?: number;
+  /** 可选：输出轻量运行日志。 */
+  onLog?: (message: string) => void;
 }
 
 export interface ComfyQueueJobResult {
@@ -37,6 +52,14 @@ export class StudioComfyQueue {
   private running: InternalQueueEntry | null = null;
   private queued: InternalQueueEntry[] = [];
   private recent: ComfyQueueJobView[] = [];
+  private readonly idleHooks?: ComfyQueueIdleFreeHooks;
+  private idleTimer: ReturnType<typeof setTimeout> | null = null;
+  private lastComfyUrl = '';
+  private idleFreePending = false;
+
+  constructor(idleHooks?: ComfyQueueIdleFreeHooks) {
+    this.idleHooks = idleHooks;
+  }
 
   enqueue(
     meta: ComfyQueueJobMeta,
@@ -47,6 +70,10 @@ export class StudioComfyQueue {
     position: number;
     wait: Promise<{ ok: true; result: ComfyQueueJobResult } | { ok: false; error: string }>;
   } {
+    this.cancelIdleFreeTimer();
+    const url = typeof meta.comfyUrl === 'string' ? meta.comfyUrl.trim() : '';
+    if (url) this.lastComfyUrl = url;
+    this.idleFreePending = Boolean(this.lastComfyUrl);
     const id = `job-${Date.now().toString(36)}-${randomUUID().slice(0, 5)}`;
     const view: ComfyQueueJobView = {
       id,
@@ -129,9 +156,71 @@ export class StudioComfyQueue {
         }
       } finally {
         this.running = null;
-        this.pump();
+        if (this.queued.length > 0) {
+          this.pump();
+        } else {
+          this.scheduleIdleFree();
+        }
       }
     })();
+  }
+
+  /** 取消挂起的空闲自动卸载定时器；manualFreed 为 true 时同时清除待卸载标记。 */
+  cancelIdleFreeTimer(manualFreed = false): void {
+    if (this.idleTimer) {
+      clearTimeout(this.idleTimer);
+      this.idleTimer = null;
+    }
+    if (manualFreed) {
+      this.idleFreePending = false;
+    }
+  }
+
+  /** 设置变更后刷新空闲自动卸载定时器（改为 0 时立即取消，开启且当前空闲时按新时长重排）。 */
+  refreshIdleFreeTimer(): void {
+    this.cancelIdleFreeTimer(false);
+    if (!this.running && this.queued.length === 0 && this.idleFreePending && this.lastComfyUrl) {
+      this.scheduleIdleFree();
+    }
+  }
+
+  private scheduleIdleFree(): void {
+    if (!this.idleHooks || !this.idleFreePending || !this.lastComfyUrl) return;
+    this.cancelIdleFreeTimer(false);
+    const minutes = Math.round(Number(this.idleHooks.getIdleFreeMinutes()) || 0);
+    if (minutes <= 0) return;
+    const unitMs = Math.max(1, this.idleHooks.idleMsPerMinute ?? 60_000);
+    const delayMs = minutes * unitMs;
+    const targetUrl = this.lastComfyUrl;
+    const timer = setTimeout(() => {
+      if (this.idleTimer !== timer) return;
+      this.idleTimer = null;
+      if (this.running || this.queued.length > 0 || !this.idleFreePending) return;
+      const latestMinutes = Math.round(Number(this.idleHooks?.getIdleFreeMinutes()) || 0);
+      if (latestMinutes <= 0) return;
+      void this.runIdleFree(targetUrl, latestMinutes);
+    }, delayMs);
+    timer.unref?.();
+    this.idleTimer = timer;
+  }
+
+  private async runIdleFree(targetUrl: string, minutes: number): Promise<void> {
+    if (!this.idleHooks) return;
+    try {
+      const result = await this.idleHooks.freeIfIdle(targetUrl);
+      if (this.running || this.queued.length > 0) return;
+      if (result === 'freed') {
+        this.idleFreePending = false;
+        this.idleHooks.onLog?.(`ComfyUI 空闲满 ${minutes} 分钟，已自动卸载模型并释放显存/内存（${targetUrl}）`);
+      } else if (result === 'busy') {
+        this.idleHooks.onLog?.(`ComfyUI 当前有其他任务正在运行，暂不卸载模型，顺延 ${minutes} 分钟后再检测`);
+        this.scheduleIdleFree();
+      } else {
+        this.idleFreePending = false;
+      }
+    } catch {
+      this.idleFreePending = false;
+    }
   }
 
   /** 取消指定任务；未传 jobId 时优先中断当前运行中的任务，否则取消队尾排队任务。 */
@@ -175,6 +264,7 @@ export class StudioComfyQueue {
 
   /** 停止世界时清空所有未开始任务并中断运行中任务。 */
   clearAll(): void {
+    this.cancelIdleFreeTimer(true);
     while (this.queued.length > 0) {
       const item = this.queued.shift()!;
       item.view.status = 'cancelled';

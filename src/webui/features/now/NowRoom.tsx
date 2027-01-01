@@ -1,12 +1,17 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { ArrowRight, Coffee, HandHeart, Home, LampDesk, StickyNote } from 'lucide-react';
+import type { NeighborhoodSnapshot } from '../../../neighborhood/shared-types';
 import { toErrorMessage } from '../../api/client';
 import type { RoomInteractionResult, RoomNowPreview, RoomObject, RoomSnapshot } from '../../api/types';
 import type { ModuleRuntimeProps } from '../../shell/types';
 import { getViewCache, setViewCache } from '../../utils/viewCache';
+import { useNeighborhoodStream } from '../neighborhood/useNeighborhoodStream';
+import { GuestLayer } from '../room/GuestLayer';
+import type { SpriteCache } from '../room/GuestStand';
 import { RoomPropSvg } from '../room/RoomPropCatalog';
 import { RoomSceneSvg } from '../room/RoomSceneSvg';
 import { isDiorama, isIso } from '../../../room/diorama.ts';
+import '../room/visits.css';
 
 const MINI_SPOT_POS: Record<string, { x: number; y: number }> = {
   desk: { x: 24, y: 74 },
@@ -76,18 +81,65 @@ function QuickActions({ ctx, refreshDashboard, navigate, roomId }: Actions & { r
   </>;
 }
 
-export function NowRoom({ preview: rp, name, enable3d, unread, ...actions }: Actions & {
-  preview: RoomNowPreview; name: string; enable3d: boolean; unread?: number;
+type NowRoomProps = Actions & {
+  preview: RoomNowPreview;
+  name: string;
+  enable3d: boolean;
+  unread?: number;
+  neighborhoodEnabled?: boolean;
+  initialNeighborhood?: NeighborhoodSnapshot | null;
+};
+
+/** 仅在开启朝暮邻里时挂载，订阅实时来客与外出串门态；单宠关闭态零挂载、零订阅、零请求。 */
+function NowRoomNeighborhoodBridge({
+  ctx,
+  initialNeighborhood,
+  children,
+}: {
+  ctx: ModuleRuntimeProps['ctx'];
+  initialNeighborhood?: NeighborhoodSnapshot | null;
+  children: (snap: NeighborhoodSnapshot | null) => React.ReactNode;
+}) {
+  const { snapshot } = useNeighborhoodStream(ctx);
+  return <>{children(snapshot ?? initialNeighborhood ?? null)}</>;
+}
+
+function NowRoomBody({
+  preview: rp,
+  name,
+  enable3d,
+  unread,
+  neighborhoodSnap,
+  ...actions
+}: Actions & {
+  preview: RoomNowPreview;
+  name: string;
+  enable3d: boolean;
+  unread?: number;
+  neighborhoodSnap: NeighborhoodSnapshot | null;
 }) {
   const isoScene = !rp.backgroundDataUrl && isIso(rp.layoutPreset);
   const diorama = isoScene && isDiorama(rp.layoutPreset);
   const roomSnap = getViewCache<RoomSnapshot>('room_snapshot');
+  const spriteCache = useRef<SpriteCache>(new Map());
   const unreadNotes = roomSnap?.stats.unreadCompanionNotesCount ?? unread ?? 0;
-  const isAway = rp.isAway ?? rp.spot === 'away';
+  const activeVisiting = neighborhoodSnap?.visiting && !neighborhoodSnap.visiting.offline
+    ? neighborhoodSnap.visiting
+    : undefined;
+  const visitingInfo = activeVisiting
+    ? { displayName: activeVisiting.displayName, roomName: activeVisiting.roomName }
+    : rp.visiting;
+  const isAway = (rp.isAway ?? rp.spot === 'away') || Boolean(visitingInfo);
   const fallbackPos = MINI_SPOT_POS[rp.spot] ?? { x: 49, y: 76 };
   const spot = !isAway
     ? { pos3d: rp.pos3d, x: rp.spotX ?? fallbackPos.x, y: rp.spotY ?? fallbackPos.y, scale: rp.spotScale ?? 1 }
     : null;
+  const roomId = rp.roomId || 'main';
+  const layoutPreset = rp.layoutPreset || 'iso_bedroom';
+  const roomGuests = useMemo(
+    () => (neighborhoodSnap?.guests ?? []).filter(g => g.hostRoomId === roomId),
+    [neighborhoodSnap?.guests, roomId],
+  );
   // 将带 3D 摆放坐标的贴纸与实体摆件交给 3D 引擎直接渲染到墙面、桌面与展示柜上
   const spatial = useMemo(() => {
     const objects3d: RoomObject[] = [];
@@ -118,6 +170,11 @@ export function NowRoom({ preview: rp, name, enable3d, unread, ...actions }: Act
   return <section className="cw-card cw-now-room">
     <div className="cw-now-room-heading">
       <h3><Home size={15} />{name}的小房间</h3>
+      {roomGuests.length > 0 && (
+        <span className="cw-pill tone-accent">
+          🏠 {roomGuests.map(g => g.displayName).join('、')}来串门
+        </span>
+      )}
       {unreadNotes > 0 && <span className="cw-pill tone-warn">新纸条 ×{unreadNotes}</span>}
       <span><LampDesk size={13} />{rp.ceilingLightOn ? '顶灯亮着' : rp.lampOn ? '暖灯亮着' : '自然光'}</span>
     </div>
@@ -209,9 +266,28 @@ export function NowRoom({ preview: rp, name, enable3d, unread, ...actions }: Act
                   boxShadow: 'var(--cw-shadow-md)',
                 }}
               >
-                ✉️ 出门在外 · 留了张纸条
+                {visitingInfo
+                  ? `🐾 正在 ${visitingInfo.displayName} 的『${visitingInfo.roomName}』串门做客`
+                  : '✉️ 出门在外 · 留了张纸条'}
               </div>
             ) : null}
+            {neighborhoodSnap && roomGuests.length > 0 && (
+              <GuestLayer
+                key={roomId}
+                ctx={actions.ctx}
+                data={neighborhoodSnap}
+                cache={spriteCache.current}
+                roomId={roomId}
+                layout={layoutPreset}
+                config={rp.isoConfig}
+                main={spot}
+                spot={rp.spot}
+                spatial={isoScene}
+                motion={rp.isoConfig?.ambientMotion !== false}
+                project={project}
+                messages={[]}
+              />
+            )}
           </>;
         }}
       </RoomSceneSvg>
@@ -220,7 +296,26 @@ export function NowRoom({ preview: rp, name, enable3d, unread, ...actions }: Act
     <div className="cw-now-caption">
       {rp.statusText}
       {rp.awayNote && <div>{rp.awayNote}</div>}
-      {rp.latestNoteText && <div><StickyNote size={12} /> {rp.latestNoteBy === 'companion' ? name : '你'}留的纸条：{rp.latestNoteText}</div>}
+      {rp.latestNoteText && (
+        <div>
+          <StickyNote size={12} />{' '}
+          {rp.latestNoteSource === 'neighborhood_visit' && rp.latestNoteGuestName
+            ? `访客 · ${rp.latestNoteGuestName}留的告别纸条`
+            : `${rp.latestNoteBy === 'companion' ? name : '你'}留的纸条`}
+          ：{rp.latestNoteText}
+        </div>
+      )}
     </div>
   </section>;
+}
+
+export function NowRoom({ neighborhoodEnabled = false, initialNeighborhood, ...rest }: NowRoomProps) {
+  if (!neighborhoodEnabled) {
+    return <NowRoomBody {...rest} neighborhoodSnap={null} />;
+  }
+  return (
+    <NowRoomNeighborhoodBridge ctx={rest.ctx} initialNeighborhood={initialNeighborhood}>
+      {snap => <NowRoomBody {...rest} neighborhoodSnap={snap} />}
+    </NowRoomNeighborhoodBridge>
+  );
 }

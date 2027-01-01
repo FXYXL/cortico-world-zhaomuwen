@@ -130,7 +130,7 @@ test('用户模型不再把日期叙事截成「他是2026-12-08 晚」，且不
     kind: 'person',
     ts: '2026-12-08T14:00:00.000Z',
     importance: 0.8,
-    text: '2026-12-08 晚他看完我画的婚纱照求婚：「雅汐愿意，愿意嫁给我吗」。我答了愿意。',
+    text: '2026-12-08 晚他看完一起拍的雪景纪念照说：「下个冬天还要一起来看雪」。我点头答应了。',
   });
   // 模拟 15 条凌晨 03:30 夜间整理写入的 episode（source=consolidate）
   const nightConsolidate = Array.from({ length: 15 }, (_, i) => makeRec({
@@ -160,7 +160,7 @@ test('用户模型不再把日期叙事截成「他是2026-12-08 晚」，且不
   const identity = model.items.find((i) => i.key === 'identity');
   assert.ok(identity);
   assert.doesNotMatch(identity.text, /^他是2026-12-08/);
-  assert.match(identity.text, /婚纱照求婚/);
+  assert.match(identity.text, /雪景纪念照/);
 
   const routine = model.items.find((i) => i.key === 'routine');
   assert.ok(routine);

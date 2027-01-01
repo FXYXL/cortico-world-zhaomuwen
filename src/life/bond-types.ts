@@ -1,5 +1,13 @@
 import type { StudioGalleryRecord } from '../studio/imggen-types.ts';
 
+export interface BondProfile {
+  name: string;
+  relation: string;
+  birthday: string;
+  notes: string[];
+  updatedAt: string;
+}
+
 export type BondRange = '30d' | '90d' | '365d' | 'all';
 export interface EmotionPoint {
   date: string;
@@ -33,6 +41,18 @@ export interface YearBookPeriod {
   to?: string;
 }
 
+export interface YearBookInviteConfig {
+  intro?: string;
+  guidance?: string;
+  closing?: string;
+  includeStats?: boolean;
+  includeOuting?: boolean;
+  includeDining?: boolean;
+  includeMilestones?: boolean;
+  includeOwnerNote?: boolean;
+  includeNeighborhood?: boolean;
+}
+
 export interface YearBookSave {
   key: string;
   title?: string;
@@ -42,6 +62,9 @@ export interface YearBookSave {
   selectedPhotoIds?: string[];
   selectedMilestoneIds?: string[];
   selectedJournalTs?: string[];
+  includeNeighborhoodInExport?: boolean;
+  includeNeighborhoodInInvite?: boolean;
+  inviteConfig?: YearBookInviteConfig;
 }
 
 export interface YearBookNotes {
@@ -53,6 +76,9 @@ export interface YearBookNotes {
   selectedPhotoIds: string[];
   selectedMilestoneIds?: string[];
   selectedJournalTs?: string[];
+  includeNeighborhoodInExport?: boolean;
+  includeNeighborhoodInInvite?: boolean;
+  inviteConfig?: YearBookInviteConfig;
   updatedAt: string;
 }
 
@@ -135,6 +161,17 @@ export interface YearBookExport extends YearBookPeriod {
   selectedPhotoIds?: string[];
   selectedMilestoneIds?: string[];
   selectedJournalTs?: string[];
+  includeNeighborhood?: boolean;
+  petName?: string;
+}
+
+export interface YearBookInviteRequest {
+  key: string;
+  prompt?: string;
+  inviteConfig?: YearBookInviteConfig;
+  includeNeighborhoodInInvite?: boolean;
+  ownerNote?: string;
+  selectedMilestoneIds?: string[];
 }
 
 export interface YearBookExportResult {
@@ -146,10 +183,14 @@ export interface YearBookExportResult {
   pendingImageIds?: string[];
 }
 
+export type BondProfileSave = Partial<Pick<BondProfile, 'name' | 'relation' | 'birthday' | 'notes'>>;
+
 export interface BondPanelMethods {
+  bond_profile_save: [BondProfileSave, { ok: true; profile: BondProfile }];
   bond_analytics: [{ range?: BondRange }, BondAnalytics];
   life_year_book_overview: [YearBookPeriod, YearBookOverview];
   life_year_book_save: [YearBookSave, { ok: true; notes: YearBookNotes }];
-  life_year_book_invite: [{ key: string; prompt?: string }, { ok: boolean; delivered: boolean; cardId: string; invitedAt: number }];
+  life_year_book_invite_preview: [YearBookInviteRequest, { text: string; defaultConfig: Required<YearBookInviteConfig> }];
+  life_year_book_invite: [YearBookInviteRequest, { ok: boolean; delivered: boolean; cardId: string; invitedAt: number }];
   life_year_book_export: [YearBookExport, YearBookExportResult];
 }

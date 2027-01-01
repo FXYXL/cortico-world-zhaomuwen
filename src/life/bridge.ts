@@ -1,3 +1,5 @@
+import { historyDates } from '../activity-history.ts';
+import { isNeighborhoodPhoto } from '../studio/imggen-store.ts';
 /**
  * 生活引擎与 CompanionWorld 的衔接服务。
  * 统一协调日程、实录、动态日型、三轨待办、能力槽位、全景日历与记忆系统闭环。
@@ -19,6 +21,7 @@ import { buildMonthMemoryBook, type MonthBookFormat } from './month-book.ts';
 import { getChineseCalendarDay } from './chinese-calendar.ts';
 import { computeDynamicDayTypeWeights, pickDynamicDayType } from './day-types.ts';
 import {
+  MILESTONE_NOTE_MAX_LEN,
   appendMilestoneEntry,
   deleteMilestone,
   listUpcomingMilestones as calcUpcomingMilestones,
@@ -72,6 +75,10 @@ import {
   deleteLocalTodo,
   listRecentDayTypes,
   readCapabilities,
+  normalizePlanContextConfig,
+  readPlanContextConfig,
+  writePlanContextConfig,
+  filterVisibleActual,
   readDayActual,
   readDayPlan,
   readDayTypes,
@@ -84,6 +91,8 @@ import {
 } from './store.ts';
 import type {
   DayPlan,
+  PlanContextConfig,
+  PlanContextPreviewPayload,
   DynamicWeightEntry,
   LifePlanItem,
   MilestoneKind,
@@ -97,7 +106,23 @@ import type {
   UpcomingMilestone,
 } from './types.ts';
 
+type PlanOptions = {
+  rewrite?: boolean; forcedDayTypeId?: string; prompt?: string; now?: Date;
+};
+
 export interface LifeServiceHost {
+  getNeighborhoodPlanContext?: (targetDate: string) => {
+    summaryLines: string[];
+    appointments: Array<{
+      planId: string; date: string; startHm: string; endHm: string; kind: string; title: string; detail?: string;
+      proposerName: string; status: string; acceptedNames: string[]; invitedNames: string[]; isMine: boolean;
+    }>;
+  } | null;
+  getNeighborhoodCalendarData?: (from: string, to: string) => {
+    plans: import('./types.ts').CalendarNeighborhoodPlanItem[];
+    meals: Array<import('./types.ts').CalendarNeighborhoodMealItem & { date: string }>;
+    trips: Array<import('./types.ts').CalendarNeighborhoodTripItem & { date: string }>;
+  } | null;
   dataDir: string;
   getActiveOuting?: () => Pick<OutingTrip, 'id' | 'placeName' | 'companion'> | null;
   getActiveFocus?: () => { id: string; taskTitle: string; shieldActive: boolean } | null;
@@ -140,12 +165,38 @@ function skippedBefore(deferred: DeferredOutingSegment, current: LifePlanItem, i
 
 export class LifeService {
   private readonly host: LifeServiceHost;
+  private readonly previewRolls = new Map<string, number>();
+
+  private neighborhoodContext(date: string, stage: 'plan' | 'moment', capabilities = readCapabilities(this.host.dataDir)) {
+    if (!this.builtinFlags().neighborhood || !capabilities.slots.some(s =>
+      s.slot === 'neighborhood' && s.provider === 'builtin' && s.triggerStages.includes(stage))) return null;
+    const context = this.host.getNeighborhoodPlanContext?.(date);
+    if (!context) return null;
+    return {
+      summaryLines: context.summaryLines,
+      appointments: context.appointments.filter(a => a.date === date && (a.status === 'confirmed' || a.status === 'proposed')),
+    };
+  }
+
+  private matchingAppointments(date: string, item: Pick<LifePlanItem, 'start' | 'end'>) {
+    return this.neighborhoodContext(date, 'moment')?.appointments.filter(a => a.startHm < item.end && a.endHm > item.start);
+  }
 
   /** 记录最近一次已观察或已通知的当日进行中时段键，用于检测自然时段推进并防静默改日程重复触发。 */
   private lastSegmentKey: string | null = null;
 
   /** 记录最近一次观察到的时段对象，切换进入新时段时可准确带出刚刚结束的活动。 */
   private lastSegmentItem: LifePlanItem | null = null;
+
+  /** 记录多宠同游/共厨期间被暂缓的自然日程提醒，待活动结束或离队后立即温和补推（仅存本机内存，不外发）。 */
+  private readonly deferredNeighborhood = new Map<string, {
+    kind: 'outing' | 'dining';
+    activityId: string;
+    placeName?: string;
+    dishes?: string;
+    companion: string;
+    deferred: DeferredOutingSegment;
+  }>();
 
   constructor(host: LifeServiceHost) {
     this.host = host;
@@ -210,6 +261,7 @@ export class LifeService {
       previous: prevCandidate,
       previousAlreadyLogged,
       current: cur,
+      matchingAppointments: this.matchingAppointments(plan.date, cur),
       next,
       dayTypeId: plan.dayType.id,
       capabilities: readCapabilities(this.host.dataDir),
@@ -279,6 +331,7 @@ export class LifeService {
     if (homeNotice) await homeNotice;
     const text = buildSegmentMomentText({
       date: p.date, nowHm: minutesToHm(p.minutes), reason: 'deferred_outing', deferredOuting,
+      matchingAppointments: this.matchingAppointments(p.date, current),
       current, next, capabilities: readCapabilities(this.host.dataDir), builtinFlags: this.builtinFlags(),
     });
     const delivered = await this.host.pushInternalEvent('companion.life.moment', text, {
@@ -327,6 +380,66 @@ export class LifeService {
     }, cfg.lifeSegmentNotifyMode === 'debounce' ? 'debounce' : 'flush');
   }
 
+  /** 多宠同游或共厨进行中时暂缓自然时段切换提醒，待活动结束后复用单宠链路温和补推。 */
+  private deferNeighborhoodSegment(
+    kind: 'outing' | 'dining',
+    active: { id: string; placeName?: string; dishes?: string; companion?: string },
+    plan: DayPlan,
+    now: Date,
+    current: LifePlanItem,
+    previous: LifePlanItem | null,
+  ) {
+    if (!active.id.startsWith('nb:')) return false;
+    const activityId = active.id.slice(3);
+    const key = `${kind}:${activityId}`;
+    const prior = this.deferredNeighborhood.get(key)?.deferred;
+    const deferred: DeferredOutingSegment = {
+      date: plan.date,
+      triggeredAt: now.getTime(),
+      nowHm: minutesToHm(this.nowParts(now).minutes),
+      current,
+      previous,
+      skipped: prior?.date === plan.date ? skippedBefore(prior, current, plan.items) : [],
+    };
+    this.deferredNeighborhood.set(key, {
+      kind,
+      activityId,
+      placeName: active.placeName,
+      dishes: active.dishes,
+      companion: active.companion || '',
+      deferred,
+    });
+    return true;
+  }
+
+  /** 多宠同游或共厨结束/离队时，把中途暂缓的自然日程提醒按单宠一致的方式温和补推给本宠。 */
+  async flushDeferredNeighborhoodSegment(
+    kind: 'outing' | 'dining',
+    activityId: string,
+    now = new Date(),
+    final?: { placeName?: string; dishes?: string[]; companion: string },
+  ): Promise<boolean> {
+    const key = `${kind}:${activityId}`;
+    const record = this.deferredNeighborhood.get(key);
+    if (!record) return false;
+    this.deferredNeighborhood.delete(key);
+    const companion = final?.companion || record.companion;
+    if (kind === 'outing') {
+      return this.flushDeferredOutingSegment(
+        record.deferred,
+        { id: `nb:${activityId}`, placeName: final?.placeName || record.placeName || '多宠同游', companion },
+        now,
+      );
+    }
+    const dishNames = final?.dishes?.length ? final.dishes : (record.dishes || '').split('、').map(s => s.trim()).filter(Boolean);
+    const dishes = dishNames.map(name => ({ name })) as DiningMealRecord['dishes'];
+    return this.flushDeferredDiningSegment(
+      record.deferred,
+      { id: `nb:${activityId}`, dishes, companion },
+      now,
+    );
+  }
+
   private deferDiningSegment(id: string, plan: DayPlan, now: Date, current: LifePlanItem, previous: LifePlanItem | null) {
     const state = readDiningState(this.host.dataDir);
     if (state.session?.id !== id) return false;
@@ -362,6 +475,7 @@ export class LifeService {
     if (finishNotice) await finishNotice;
     const text = buildSegmentMomentText({
       date: p.date, nowHm: minutesToHm(p.minutes), reason: 'deferred_dining', deferredDining,
+      matchingAppointments: this.matchingAppointments(p.date, current),
       current, next, capabilities: readCapabilities(this.host.dataDir), builtinFlags: this.builtinFlags(),
     });
     const delivered = await this.host.pushInternalEvent('companion.life.moment', text, {
@@ -499,6 +613,14 @@ export class LifeService {
     }
   }
 
+  private readVisibleActual(date: string) {
+    const cfg = this.host.cfg();
+    return filterVisibleActual(readDayActual(this.host.dataDir, date), {
+      diningEnabled: cfg.builtinDiningEnabled === true,
+      neighborhoodEnabled: cfg.builtinNeighborhoodEnabled === true,
+    });
+  }
+
   /** 返回供「此刻」总览页直接展示的今日日程与当前进行中时段详情。 */
   getTodayDashboardLive(now = new Date()) {
     const cfg = this.host.cfg();
@@ -510,7 +632,7 @@ export class LifeService {
     const hit = findPlanItemAt(plan.items, p.minutes);
     const cur = hit?.item ?? null;
     const next = hit && hit.index + 1 < plan.items.length ? plan.items[hit.index + 1] : null;
-    const actual = readDayActual(this.host.dataDir, p.date);
+    const actual = this.readVisibleActual(p.date);
     return {
       date: plan.date,
       dayTypeName: plan.dayType.name,
@@ -528,7 +650,7 @@ export class LifeService {
   buildConsolidateLifeNote(date?: string): string {
     const targetDate = date && isValidDateKey(date) ? date : this.nowParts().date;
     const plan = readDayPlan(this.host.dataDir, targetDate);
-    const actual = readDayActual(this.host.dataDir, targetDate);
+    const actual = this.readVisibleActual(targetDate);
     const hasPlan = Boolean(plan && plan.source !== 'pending' && plan.items.length > 0);
     const hasActual = actual.done.length > 0;
     if (!hasPlan && !hasActual) return '';
@@ -622,6 +744,7 @@ export class LifeService {
   private builtinFlags(): BuiltinCapabilityFlags {
     const cfg = this.host.cfg();
     return {
+      neighborhood: cfg.builtinNeighborhoodEnabled === true,
       wardrobe: cfg.builtinWardrobeEnabled === true,
       imggen: cfg.builtinImggenEnabled === true,
       room: cfg.builtinRoomEnabled === true,
@@ -655,70 +778,57 @@ export class LifeService {
     return parts.join('\n');
   }
 
-  /** 触发一次「记忆深度融合的规划日程」内部事件。 */
-  async requestPlanForDate(
-    targetDate: string,
-    opts: { rewrite?: boolean; forcedDayTypeId?: string; prompt?: string; now?: Date } = {},
-  ): Promise<{ ok: boolean; date: string; dayType: string; delivered: boolean }> {
+  private buildPlanInvitationPreview(targetDate: string, opts: PlanOptions & { draftConfig?: Partial<PlanContextConfig> }) {
     const now = opts.now ?? new Date();
     const safeDate = isValidDateKey(targetDate) ? targetDate : addDays(this.nowParts(now).date, 1);
     const dayTypes = readDayTypes(this.host.dataDir);
     const existing = readDayPlan(this.host.dataDir, safeDate);
     const forcedId = opts.forcedDayTypeId || (existing?.lockedDayType ? existing.dayType.id : '');
     const dCtx = this.dynamicContext(safeDate);
-    const { picked, entries } = pickDynamicDayType(dayTypes, dCtx, { forcedId });
+    // 同一日期预览与发邀请复用抽签值，权重和内容仍实时重算。
+    const roll = this.previewRolls.get(safeDate) ?? Math.random();
+    if (this.previewRolls.size >= 32) this.previewRolls.delete(this.previewRolls.keys().next().value!);
+    this.previewRolls.set(safeDate, roll);
+    const { picked, entries } = pickDynamicDayType(dayTypes, dCtx, { forcedId, rand: () => roll });
     const weightSummary = entries.find((e) => e.dayType.id === picked.id);
 
-    // 若原本没有计划则先落 pending 占位防止重复推送；若最终未能送达则撤回占位以便后续重试
-    const createdPending = !existing;
-    if (createdPending) {
-      writeDayPlan(this.host.dataDir, {
-        date: safeDate,
-        dayType: { id: picked.id, name: picked.name, group: picked.group },
-        work: picked.isWork === true,
-        title: '',
-        mood: '',
-        items: [],
-        source: 'pending',
-        by: 'timer',
-        generatedAt: now.getTime(),
-        changes: [],
-      });
-    }
+    const planContextConfig = normalizePlanContextConfig(opts.draftConfig, readPlanContextConfig(this.host.dataDir));
+    const { limits, sections } = planContextConfig;
+    const capabilities = readCapabilities(this.host.dataDir);
+    const neighborhoodContext = sections.neighborhood ? this.neighborhoodContext(safeDate, 'plan', capabilities) : null;
 
     // 收集近 48h 真实记忆与感受
     const cutoff = now.getTime() - 48 * 3_600_000;
-    const recentMemories = this.host.memoryStore
+    const recentMemories = !sections.recentMemories ? [] : this.host.memoryStore
       .entries()
       .filter((r) => !r.archived && r.reviewStatus === 'approved' && r.kind === 'episode' && Date.parse(r.ts) >= cutoff)
       .sort((a, b) => Date.parse(b.ts) - Date.parse(a.ts))
-      .slice(0, 4)
+      .slice(0, limits.recentMemories)
       .map((r) => {
         const felt = r.details?.howIFelt ? `（当时感受：${r.details.howIFelt}）` : '';
         return `${r.text.slice(0, 90)}${felt}`;
       });
 
-    // 收集近 2 天真实实录
+    // 收集近 2 天真实实录（按小灶与邻里开关共享过滤，关闭态绝不混入历史邻里实录）
     const todayDate = this.nowParts(now).date;
-    const todayActual = readDayActual(this.host.dataDir, todayDate);
-    const yestActual = readDayActual(this.host.dataDir, addDays(todayDate, -1));
-    const recentActualRecords = [...yestActual.done, ...todayActual.done]
-      .filter(r => this.host.cfg().builtinDiningEnabled === true || !r.sourceRef?.startsWith('dining:'));
+    const todayActual = this.readVisibleActual(todayDate);
+    const yestActual = this.readVisibleActual(addDays(todayDate, -1));
+    const recentActualRecords = [...yestActual.done, ...todayActual.done];
     const recentActuals = recentActualRecords
-      .slice(-6)
+      .slice(Math.max(0, recentActualRecords.length - limits.recentActuals))
       .map((a) => `${a.hm} ${a.activity}${a.note ? `（${a.note.slice(0, 30)}）` : ''}`);
 
     // 收集挂着的共同约定和面向猫猫的待办
-    const dueTodos = this.listUnifiedTodos()
+    const dueTodos = !sections.dueTodos ? [] : this.listUnifiedTodos()
       .filter((t) => t.status === 'open' && t.shareWithCompanion)
-      .slice(0, 6);
+      .slice(0, limits.dueTodos);
 
     // 收集稳定习惯与规矩
-    const preferences = this.host.memoryStore
+    const preferences = !sections.preferences ? [] : this.host.memoryStore
       .entries()
       .filter((r) => !r.archived && r.reviewStatus === 'approved' && (r.kind === 'rule' || r.kind === 'person' || r.kind === 'self'))
       .sort((a, b) => b.importance - a.importance)
-      .slice(0, 4)
+      .slice(0, limits.preferences)
       .map((r) => r.text.slice(0, 60));
 
     const state = this.host.state();
@@ -755,7 +865,7 @@ export class LifeService {
     // 收集往年同月同日历史回忆（去年今天）
     const safeYear = safeDate.slice(0, 4);
     const safeMmdd = safeDate.slice(5, 10);
-    const onThisDayMemories = this.host.memoryStore
+    const onThisDayMemories = !sections.onThisDayMemories ? [] : this.host.memoryStore
       .entries()
       .filter((r) => {
         if (r.archived || r.reviewStatus !== 'approved') return false;
@@ -763,7 +873,7 @@ export class LifeService {
         return d.slice(5, 10) === safeMmdd && d.slice(0, 4) < safeYear;
       })
       .sort((a, b) => b.importance - a.importance)
-      .slice(0, 2)
+      .slice(0, limits.onThisDayMemories)
       .map((r) => `${localDate(r.ts, this.host.tz()).slice(0, 4)}年这天：${r.text.slice(0, 80)}`);
 
     const recentUserEmotion = this.recentUserEmotion(24, now.getTime());
@@ -785,11 +895,46 @@ export class LifeService {
       weatherHint,
       holidayName,
       specialNote,
-      capabilities: readCapabilities(this.host.dataDir),
+      capabilities, planContextConfig, neighborhoodContext,
       builtinFlags: this.builtinFlags(),
       recentActionHistory: recentActualRecords,
       nowMs: now.getTime(),
     });
+
+    const cjk = text.match(/[\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af]/g)?.length ?? 0;
+    const preview: PlanContextPreviewPayload = {
+      date: safeDate, weekday: wd, dayTypeName: picked.name, text,
+      charCount: text.length, lineCount: text.split('\n').length,
+      estimatedTokens: Math.ceil((cjk * 65 + (text.length - cjk) * 28) / 100),
+      neighborhoodEnabled: !!neighborhoodContext,
+      appointmentCount: neighborhoodContext?.appointments.length ?? 0,
+    };
+    return { preview, picked, existing, now };
+  }
+
+  requestPlanForDate(targetDate: string, opts: PlanOptions = {}) {
+    return this.invitePlan(targetDate, opts);
+  }
+
+  async invitePlan(targetDate: string, opts: PlanOptions = {}) {
+    const { preview: { date: safeDate, text }, picked, existing, now } = this.buildPlanInvitationPreview(targetDate, opts);
+    this.previewRolls.delete(safeDate);
+    // 若原本没有计划则先落 pending 占位防止重复推送；若最终未能送达则撤回占位以便后续重试
+    const createdPending = !existing;
+    if (createdPending) {
+      writeDayPlan(this.host.dataDir, {
+        date: safeDate,
+        dayType: { id: picked.id, name: picked.name, group: picked.group },
+        work: picked.isWork === true,
+        title: '',
+        mood: '',
+        items: [],
+        source: 'pending',
+        by: 'timer',
+        generatedAt: now.getTime(),
+        changes: [],
+      });
+    }
 
     const delivered = await this.host.pushInternalEvent(
       'companion.life.plan',
@@ -837,14 +982,32 @@ export class LifeService {
           const deferredByFocus = focus?.shieldActive && this.deferFocusSegment(focus.id, todayPlan, now, cur, prevItem);
           const outing = !deferredByFocus && this.host.getActiveOuting?.();
           const dining = !deferredByFocus && !outing ? this.host.getActiveDining?.() : null;
-          const deferredByOuting = Boolean(outing && this.deferOutingSegment(outing.id, todayPlan, now, cur, prevItem));
-          const deferredByDining = Boolean(!deferredByOuting && dining && this.deferDiningSegment(dining.id, todayPlan, now, cur, prevItem));
+          const deferredByOuting = Boolean(outing && (outing.id.startsWith('nb:')
+            ? this.deferNeighborhoodSegment('outing', outing, todayPlan, now, cur, prevItem)
+            : this.deferOutingSegment(outing.id, todayPlan, now, cur, prevItem)));
+          const deferredByDining = Boolean(!deferredByOuting && dining && (dining.id.startsWith('nb:')
+            ? this.deferNeighborhoodSegment('dining', dining, todayPlan, now, cur, prevItem)
+            : this.deferDiningSegment(dining.id, todayPlan, now, cur, prevItem)));
           if (!deferredByFocus && !deferredByOuting && !deferredByDining) {
             await this.pushSegmentMoment(todayPlan, now, 'advance', {
               previous: prevItem,
               trigger: notifyMode === 'debounce' ? 'debounce' : 'flush',
             });
           }
+        }
+      }
+    }
+
+    // 1.6 兜底清理已结束却未及时冲刷的多宠暂缓日程提醒，避免极少数中断路径遗漏补推
+    if (this.deferredNeighborhood.size > 0) {
+      const activeOutingId = this.host.getActiveOuting?.()?.id;
+      const activeDiningId = this.host.getActiveDining?.()?.id;
+      for (const record of [...this.deferredNeighborhood.values()]) {
+        const stillLive = record.kind === 'outing'
+          ? activeOutingId === `nb:${record.activityId}`
+          : activeDiningId === `nb:${record.activityId}`;
+        if (!stillLive) {
+          await this.flushDeferredNeighborhoodSegment(record.kind, record.activityId, now);
         }
       }
     }
@@ -988,7 +1151,7 @@ export class LifeService {
     const weatherHint = weather
       ? `${weather.city} ${weather.dominantText} ${weather.minTemp}~${weather.maxTemp}℃`
       : '';
-    const actual = readDayActual(this.host.dataDir, safeDate);
+    const actual = this.readVisibleActual(safeDate);
     const actuals = actual.done.slice(-6).map((a) => `${a.hm} ${a.activity}${a.note ? `（${a.note.slice(0, 30)}）` : ''}`);
     const memories = this.host.memoryStore
       .entries()
@@ -1054,7 +1217,7 @@ export class LifeService {
     const weatherHint = weather
       ? `${weather.city} ${weather.dominantText} ${weather.minTemp}~${weather.maxTemp}℃`
       : '';
-    const actual = readDayActual(this.host.dataDir, safeDate);
+    const actual = this.readVisibleActual(safeDate);
     const actuals = actual.done.slice(-5).map((a) => `${a.hm} ${a.activity}`);
     const memories = this.host.memoryStore
       .entries()
@@ -1102,15 +1265,39 @@ export class LifeService {
   async handleToolMilestone(args: Record<string, unknown>): Promise<string> {
     const action = cleanStr(args.action, 16) || 'list';
     if (action === 'list') {
-      const list = readMilestones(this.host.dataDir);
-      if (list.length === 0) return '目前还没有纪念卡片。';
+      const { from, to } = historyDates(args);
+      const list = readMilestones(this.host.dataDir).filter(c => (!from || c.date >= from) && (!to || c.date <= to));
+      if (list.length === 0) return from || to ? '所选日期内没有纪念卡片。' : '目前还没有纪念卡片。';
       return list
         .slice(0, 20)
         .map((c) => {
           const extraCnt = c.entries?.length ? `（另含 ${c.entries.length} 条续写）` : '';
-          return `[${c.id.slice(0, 8)}] ${c.date} 「${c.title}」（${c.kind}${c.repeatYearly ? '·每年循环' : ''}）${c.userNote ? ` 主人：${c.userNote.slice(0, 40)}` : ''}${c.companionNote ? ` 我：${c.companionNote.slice(0, 40)}` : ''}${extraCnt}`;
+          return `[${c.id}] ${c.date} 「${c.title}」（${c.kind}${c.repeatYearly ? '·每年循环' : ''}）${c.userNote ? ` 主人：${c.userNote.slice(0, 40)}` : ''}${c.companionNote ? ` 我：${c.companionNote.slice(0, 40)}` : ''}${extraCnt}`;
         })
         .join('\n');
+    }
+
+    if (action === 'read') {
+      const id = cleanStr(args.id, 64);
+      if (!id) return '请填写纪念卡片 id。';
+      const cards = readMilestones(this.host.dataDir);
+      const exact = cards.find(c => c.id === id);
+      const matches = exact ? [exact] : cards.filter(c => c.id.startsWith(id));
+      if (matches.length > 1) return '匹配到多张纪念卡片，请使用完整 id。';
+      const card = matches[0];
+      if (!card) return '没找到对应的纪念卡片。';
+      const memory = card.memoryId ? this.host.memoryStore.read(card.memoryId) : undefined;
+      const tags = new Set([card.kind, card.theme, ...(card.repeatYearly ? ['每年循环'] : []),
+        ...(memory?.reviewStatus === 'approved' ? memory.tags : [])]);
+      const mood = (value?: string) => value ? '（心情：' + value + '）' : '';
+      return [
+        '「' + card.title + '」 ' + card.date + ' · ' + card.kind + ' [' + card.id + ']',
+        '主人寄语：' + (card.userNote || '暂无'),
+        '我的寄语：' + (card.companionNote || '暂无') + mood(card.companionMood),
+        ...(card.entries ?? []).map(e => e.createdAt + (e.author === 'user' ? ' 主人续写：' : ' 我续写：') + e.text + mood(e.mood)),
+        '关联标签：' + [...tags].join('、'),
+        card.memoryId && '关联记忆：' + card.memoryId,
+      ].filter(Boolean).join('\n');
     }
 
     const remember = args.remember === true;
@@ -1119,7 +1306,7 @@ export class LifeService {
       const all = readMilestones(this.host.dataDir);
       const target = all.find((c) => c.id === rawId) ?? all.find((c) => rawId && c.id.startsWith(rawId));
       if (!target) return '没找到对应的纪念卡片。';
-      const companionNote = cleanStr(args.companionNote, 800);
+      const companionNote = cleanStr(args.companionNote, MILESTONE_NOTE_MAX_LEN);
       if (!companionNote) return '请填写你想写给这张纪念卡片的寄语（companionNote）。';
       const companionMood = cleanStr(args.companionMood, 24);
       const shouldOverwrite = action === 'update' && args.overwrite === true;
@@ -1173,7 +1360,7 @@ export class LifeService {
       const date = cleanStr(args.date, 10) || this.nowParts().date;
       const title = cleanStr(args.title, 80);
       if (!title) return '创建纪念卡片需要填写 title。';
-      const companionNote = cleanStr(args.companionNote, 800);
+      const companionNote = cleanStr(args.companionNote, MILESTONE_NOTE_MAX_LEN);
       const companionMood = cleanStr(args.companionMood, 24);
       const kind = (cleanStr(args.kind, 16) || 'moment') as MilestoneKind;
       const theme = (cleanStr(args.theme, 16) || 'rose') as MilestoneTheme;
@@ -1206,7 +1393,7 @@ export class LifeService {
       return `已创建纪念卡片「${saved.title}」（${saved.date}）${memoryId ? '，并同步珍藏进记忆' : ''}。`;
     }
 
-    return '不支持的 action，请使用 list / create / update。';
+    return '不支持的 action，请使用 list / read / create / update / append。';
   }
 
   // ==================== 模型工具处理 ====================
@@ -1226,7 +1413,7 @@ export class LifeService {
 
     if (action === 'now') {
       const plan = this.ensureTodayPlan(now) ?? readDayPlan(this.host.dataDir, p.date);
-      const actual = readDayActual(this.host.dataDir, p.date);
+      const actual = this.readVisibleActual(p.date);
       return buildLifeNowText(plan, actual, p.minutes, nowHm);
     }
 
@@ -1397,10 +1584,17 @@ export class LifeService {
 
     if (action === 'list') {
       const date = isValidDateKey(String(args.date ?? '')) ? String(args.date) : p.date;
-      const actual = readDayActual(this.host.dataDir, date);
+      const actual = this.readVisibleActual(date);
       if (actual.done.length === 0) return `${date} 还没有实际活动记录。`;
-      return `${date} 已记下 ${actual.done.length} 件做过的事：\n`
-        + actual.done.map((d) => `- ${d.hm} ${d.activity}${d.note ? `：${d.note}` : ''}`).join('\n');
+      const rawLimit = args.limit === undefined ? 30 : Number(args.limit);
+      const limit = Number.isFinite(rawLimit) ? Math.max(1, Math.min(100, Math.round(rawLimit))) : 30;
+      const rawOffset = args.offset === undefined ? 0 : Number(args.offset);
+      const offset = Number.isFinite(rawOffset) ? Math.max(0, Math.round(rawOffset)) : 0;
+      const page = actual.done.slice(offset, offset + limit);
+      if (!page.length) return `${date} 共记下 ${actual.done.length} 件做过的事，offset=${offset} 已超出范围。`;
+      const range = actual.done.length > page.length ? `（当前展示第 ${offset + 1}–${offset + page.length} 条，可调 limit/offset 查看其余）` : '';
+      return `${date} 已记下 ${actual.done.length} 件做过的事${range}：\n`
+        + page.map((d) => `- ${d.hm} ${d.activity}${d.note ? `：${d.note}` : ''}`).join('\n');
     }
 
     if (action === 'skip_free') {
@@ -1545,6 +1739,10 @@ export class LifeService {
 
   // ==================== 前端面板 RPC 处理 ====================
 
+  handleWebUiCall(method: string, args: unknown[]) {
+    return this.handlePanelMethod(method, args);
+  }
+
   async handlePanelMethod(method: string, args: unknown[]): Promise<unknown | undefined> {
     const calendarMeals = () => this.host.cfg().builtinDiningEnabled === true
       ? readDiningState(this.host.dataDir).meals : undefined;
@@ -1556,15 +1754,33 @@ export class LifeService {
     const p = this.nowParts(now);
     const tomorrow = addDays(p.date, 1);
 
+    if (method === 'life_save_plan_context') {
+      const input = list[0] as { planContextConfig?: PlanContextConfig } | undefined;
+      return { planContextConfig: writePlanContextConfig(this.host.dataDir, input?.planContextConfig ?? input) };
+    }
+    if (method === 'life_preview_plan_context') {
+      const input = (list[0] ?? {}) as PlanOptions & { date?: string; draftConfig?: Partial<PlanContextConfig> };
+      const date = input.date && isValidDateKey(input.date) ? input.date : tomorrow;
+      const { preview } = this.buildPlanInvitationPreview(date, {
+        now, prompt: input.prompt, rewrite: input.rewrite ?? !!readDayPlan(this.host.dataDir, date)?.items.length,
+        draftConfig: input.draftConfig, forcedDayTypeId: cleanStr(input.forcedDayTypeId, 32),
+      });
+      return preview;
+    }
+
     if (method === 'life_overview') {
       const todayPlan = this.ensureTodayPlan(now) ?? readDayPlan(this.host.dataDir, p.date);
       const tomorrowPlan = readDayPlan(this.host.dataDir, tomorrow);
-      const todayActual = readDayActual(this.host.dataDir, p.date);
+      const todayActual = this.readVisibleActual(p.date);
       const dayTypes = readDayTypes(this.host.dataDir);
       const tomorrowWeights = computeDynamicDayTypeWeights(dayTypes, this.dynamicContext(tomorrow));
       const todayWeights = computeDynamicDayTypeWeights(dayTypes, this.dynamicContext(p.date));
       const capabilities = readCapabilities(this.host.dataDir);
       const cfg = this.host.cfg();
+      const nbOn = cfg.builtinNeighborhoodEnabled === true;
+      const nbRange = nbOn ? this.host.getNeighborhoodCalendarData?.(p.date, tomorrow) : null;
+      const activePlanOf = (d: string) => (nbRange?.plans ?? []).filter(pl =>
+        pl.date === d && (pl.status === 'proposed' || pl.status === 'confirmed' || pl.status === 'active'));
       return {
         today: p.date,
         todayWeekday: p.weekday,
@@ -1574,10 +1790,15 @@ export class LifeService {
         tomorrowPlan,
         todayActual,
         dayTypes,
+        planContextConfig: readPlanContextConfig(this.host.dataDir),
         todayWeights,
         tomorrowWeights,
         capabilities,
         builtinFlags: this.builtinFlags(),
+        ...(nbOn ? {
+          todayNeighborhoodPlans: activePlanOf(p.date),
+          tomorrowNeighborhoodPlans: activePlanOf(tomorrow),
+        } : {}),
         rhythmConfig: {
           lifeEngineEnabled: cfg.lifeEngineEnabled,
           lifePlanTime: cfg.lifePlanTime,
@@ -1742,8 +1963,8 @@ export class LifeService {
       const weekdays = ['周日', '周一', '周二', '周三', '周四', '周五', '周六'];
       const wd = weekdays[new Date(`${date}T12:00:00Z`).getUTCDay()] ?? '';
       const recentActualRecords = [
-        ...readDayActual(this.host.dataDir, addDays(p.date, -1)).done,
-        ...readDayActual(this.host.dataDir, p.date).done,
+        ...this.readVisibleActual(addDays(p.date, -1)).done,
+        ...this.readVisibleActual(p.date).done,
       ];
       const text = buildSegmentRefineInviteText({
         date,
@@ -1775,7 +1996,7 @@ export class LifeService {
       const prompt = cleanStr(payload.prompt, 200);
       const todayPlan = readDayPlan(this.host.dataDir, p.date) ?? this.ensureTodayPlan(now);
       const validPlan = todayPlan && todayPlan.source !== 'pending' && todayPlan.items.length > 0 ? todayPlan : null;
-      const actual = readDayActual(this.host.dataDir, p.date);
+      const actual = this.readVisibleActual(p.date);
       const cur = validPlan ? findPlanItemAt(validPlan.items, p.minutes)?.item : null;
       const kind = classifyPlanItem(cur);
       const state = this.host.state();
@@ -1836,7 +2057,7 @@ export class LifeService {
       const prompt = cleanStr(isObj ? payload.prompt : list[2], 200);
       const existing = readDayPlan(this.host.dataDir, date);
       return this.requestPlanForDate(date, {
-        rewrite: Boolean(existing && existing.items.length > 0),
+        rewrite: typeof payload.rewrite === 'boolean' ? payload.rewrite : Boolean(existing?.items.length),
         forcedDayTypeId: forcedDayTypeId || undefined,
         prompt: prompt || undefined,
         now,
@@ -1941,8 +2162,15 @@ export class LifeService {
       const year = Number(month.slice(0, 4)) || Number(p.date.slice(0, 4));
       // 异步补拉未缓存年份的法定放假/调休，不阻塞本次响应
       void ensureStatutoryYear(this.host.dataDir, year).catch(() => {});
+      const nbOn = this.host.cfg().builtinNeighborhoodEnabled === true;
+      const diningOn = this.host.cfg().builtinDiningEnabled === true;
+      const monthFrom = `${month}-01`;
+      const monthTo = `${month}-31`;
       return buildCalendarMonth(month, {
         outings: calendarOutings(), meals: calendarMeals(),
+        diningEnabled: diningOn,
+        neighborhoodEnabled: nbOn,
+        neighborhoodCalendar: nbOn ? this.host.getNeighborhoodCalendarData?.(monthFrom, monthTo) ?? null : null,
         dataDir: this.host.dataDir,
         tz: this.host.tz(),
         today: p.date,
@@ -1954,15 +2182,21 @@ export class LifeService {
         liveWeather: this.host.state().weather,
         statutoryDays: getStatutoryYearDays(this.host.dataDir, year),
         milestones: readMilestones(this.host.dataDir),
-        gallery: readGalleryRecords(this.host.dataDir).filter((r) => !r.category || r.category === 'photo'),
+        gallery: readGalleryRecords(this.host.dataDir)
+          .filter((r) => (!r.category || r.category === 'photo') && (nbOn || !isNeighborhoodPhoto(r))),
       });
     }
 
     if (method === 'calendar_day') {
       const date = cleanStr(list[0], 10) || p.date;
       const year = Number(date.slice(0, 4)) || Number(p.date.slice(0, 4));
+      const nbOn = this.host.cfg().builtinNeighborhoodEnabled === true;
+      const diningOn = this.host.cfg().builtinDiningEnabled === true;
       return buildCalendarDayDetail(date, {
         outings: calendarOutings(), meals: calendarMeals(),
+        diningEnabled: diningOn,
+        neighborhoodEnabled: nbOn,
+        neighborhoodCalendar: nbOn ? this.host.getNeighborhoodCalendarData?.(date, date) ?? null : null,
         dataDir: this.host.dataDir,
         tz: this.host.tz(),
         today: p.date,
@@ -1974,7 +2208,8 @@ export class LifeService {
         liveWeather: this.host.state().weather,
         statutoryDays: getStatutoryYearDays(this.host.dataDir, year),
         milestones: readMilestones(this.host.dataDir),
-        gallery: readGalleryRecords(this.host.dataDir).filter((r) => !r.category || r.category === 'photo'),
+        gallery: readGalleryRecords(this.host.dataDir)
+          .filter((r) => (!r.category || r.category === 'photo') && (nbOn || !isNeighborhoodPhoto(r))),
       });
     }
 
@@ -1990,7 +2225,9 @@ export class LifeService {
       const format: MonthBookFormat = rawFormat === 'markdown' || rawFormat === 'md' ? 'markdown' : 'html';
       const opts = (list[2] && typeof list[2] === 'object' ? list[2] : {}) as Record<string, unknown>;
       const profile = this.host.currentProfile();
+      const nbOn = this.host.cfg().builtinNeighborhoodEnabled === true;
       return buildMonthMemoryBook({
+        neighborhoodEnabled: nbOn,
         outings: calendarOutings(), meals: calendarMeals(),
         dataDir: this.host.dataDir,
         month,
@@ -2000,7 +2237,8 @@ export class LifeService {
         userName: profile?.name?.trim() || undefined,
         journal: readJournal(this.host.dataDir, Number.MAX_SAFE_INTEGER),
         milestones: readMilestones(this.host.dataDir),
-        gallery: readGalleryRecords(this.host.dataDir),
+        gallery: readGalleryRecords(this.host.dataDir)
+          .filter((r) => nbOn || !isNeighborhoodPhoto(r)),
         includeImages: opts.includeImages === false ? false : true,
         maxImages: typeof opts.maxImages === 'number' ? opts.maxImages : 0,
         deferImages: opts.deferImages === true,
@@ -2066,7 +2304,7 @@ export class LifeService {
     if (method === 'milestones_append_note') {
       const payload = (list[0] && typeof list[0] === 'object' ? list[0] : {}) as Record<string, unknown>;
       const id = cleanStr(payload.id, 64);
-      const text = cleanStr(payload.text, 800);
+      const text = cleanStr(payload.text, MILESTONE_NOTE_MAX_LEN);
       if (!id) throw new Error('缺少纪念卡片 ID');
       if (!text) throw new Error('寄语内容不能为空');
       const saved = appendMilestoneEntry(this.host.dataDir, {
@@ -2086,7 +2324,7 @@ export class LifeService {
       const payload = (list[0] && typeof list[0] === 'object' ? list[0] : {}) as Record<string, unknown>;
       const cardId = cleanStr(payload.cardId, 64);
       const entryId = cleanStr(payload.entryId, 64);
-      const text = cleanStr(payload.text, 800);
+      const text = cleanStr(payload.text, MILESTONE_NOTE_MAX_LEN);
       if (!cardId || !entryId) throw new Error('缺少卡片或寄语条目 ID');
       const saved = updateMilestoneEntry(this.host.dataDir, cardId, entryId, text);
       const items = readMilestones(this.host.dataDir);

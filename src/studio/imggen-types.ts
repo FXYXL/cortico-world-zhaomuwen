@@ -218,6 +218,8 @@ export interface StudioImggenSettings {
   cloudAsyncTool: boolean;
   /** 本地跨架构切换前是否自动调用 ComfyUI POST /free 温和释放显存（默认开启）。 */
   comfyFreeBeforeArchSwitch: boolean;
+  /** 本地生图队列清空后空闲多少分钟自动调用 POST /free 卸载模型并释放显存/内存（0 表示关闭，范围 0–1440）。 */
+  comfyIdleFreeMinutes: number;
   /** 跨架构切换时是否使用配置的启动命令重启 ComfyUI（默认关闭；留空启动命令时不生效）。 */
   comfyRestartOnArchSwitch: boolean;
   /** 本机拒绝连接时，是否按已保存的命令自动启动服务。 */
@@ -270,7 +272,7 @@ export interface StudioPresetItem {
 export type StudioPresets = Record<PresetGroup, StudioPresetItem[]>;
 
 /** 相册图片用途分类：photo=工坊出图/常规照片（老记录缺省值），chibi=Q版人物现画，room_object=物件摆件现画，room_bg=房间底图现画。 */
-export const STUDIO_GALLERY_CATEGORIES = ['photo', 'chibi', 'room_object', 'room_bg'] as const;
+export const STUDIO_GALLERY_CATEGORIES = ['photo', 'chibi', 'room_object', 'room_bg', 'neighborhood'] as const;
 export type StudioGalleryCategory = (typeof STUDIO_GALLERY_CATEGORIES)[number];
 
 /** 自定义参考图与单次附加参考图的用途类型（决定拼词映射与动态纪律词）。 */
@@ -322,6 +324,9 @@ export interface StudioExtraRefInput {
 }
 
 export interface StudioGalleryRecord {
+  neighborhoodMediaId?: string;
+  sourcePeerName?: string;
+  original?: boolean;
   ownerNote?: string;
   ownerNoteAt?: number;
   companionNote?: string;

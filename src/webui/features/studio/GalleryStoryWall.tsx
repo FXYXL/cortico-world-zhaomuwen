@@ -10,10 +10,11 @@ const sources = {
   outing: '🗺️ 漫游旅拍',
   dining: '🍳 小灶美食',
   studio: '🎨 工坊生图',
+  neighborhood: '🏠 邻里珍藏',
 };
 type Source = keyof typeof sources;
 const purposes = {
-  all: '全部用途', photo: '常规照片', character: '角色参考', outfit: '服装', scene: '场景',
+  all: '全部用途', photo: '常规照片', neighborhood: '邻里珍藏', character: '角色参考', outfit: '服装', scene: '场景',
   chibi: 'Q 版贴纸', room_object: '物件贴纸', room_bg: '房间底图',
 };
 type Purpose = keyof typeof purposes;
@@ -27,6 +28,7 @@ function matchesPurpose(photo: Photo, purpose: Purpose) {
 }
 
 function sourceOf(data: Overview, photo: Photo): Source {
+  if (normalizeGalleryCategory(photo) === 'neighborhood' || photo.profileName === '邻里同框拍立得') return 'neighborhood';
   return data.gallerySources?.[photo.id] ?? (photo.profileId === 'room-capture' ? 'diorama' : 'studio');
 }
 
@@ -41,7 +43,7 @@ function profileId(photo: Photo) {
 
 export function useGalleryWall(data: Overview | null) {
   const [filters, setFilters] = useState({
-    source: 'all' as Source | 'all', purpose: 'photo' as Purpose,
+    source: 'all' as Source | 'all', purpose: 'all' as Purpose,
     starred: false, notes: false, profile: 'all', query: '',
   });
   const [compact, setCompact] = useState(false);
@@ -99,10 +101,17 @@ interface WallProps {
   open: (photo: Photo) => void;
   star: (photo: Photo) => ReactNode;
   actions: (photo: Photo) => ReactNode;
+  neighborhoodEnabled?: boolean;
 }
 
-export function GalleryStoryWall({ wall, data, images, scanning, scan, open, star, actions }: WallProps) {
+export function GalleryStoryWall({ wall, data, images, scanning, scan, open, star, actions, neighborhoodEnabled = false }: WallProps) {
   const { filters, filter, counts, profiles, profile, compact, setCompact, paged, months } = wall;
+  const visiblePurposes = (Object.keys(purposes) as Purpose[]).filter(
+    key => key !== 'neighborhood' || neighborhoodEnabled || (counts.get('neighborhood') ?? 0) > 0,
+  );
+  const visibleSources = (Object.keys(sources) as Source[]).filter(
+    key => key !== 'neighborhood' || neighborhoodEnabled || (counts.get('neighborhood') ?? 0) > 0,
+  );
   const groups = new Map<string, Photo[]>();
   for (const p of paged) {
     const key = compact ? '' : p.date.slice(0, 7);
@@ -125,9 +134,12 @@ export function GalleryStoryWall({ wall, data, images, scanning, scan, open, sta
         </div>
         <div className="cw-chips" role="group" aria-label="来源和批注">
           {chip(filters.source === 'all' && !filters.notes, '全部来源', () => filter({ source: 'all', notes: false }))}
-          {(Object.keys(sources) as Source[]).map(key =>
+          {visibleSources.map(key =>
             chip(filters.source === key, key === 'diorama' ? '📸 3D 拍立得' : sources[key], () =>
-              filter({ source: filters.source === key ? 'all' : key }), key))}
+              filter({
+                source: filters.source === key ? 'all' : key,
+                ...(key === 'neighborhood' && filters.source !== 'neighborhood' ? { purpose: 'all' } : {}),
+              }), key))}
           {chip(filters.notes, '💬 有双人批注', () => filter({ notes: !filters.notes }))}
           {chip(filters.starred, <><Star size={13} fill={filters.starred ? 'currentColor' : 'none'} /> 只看收藏</>,
             () => filter({ starred: !filters.starred }))}
@@ -135,7 +147,7 @@ export function GalleryStoryWall({ wall, data, images, scanning, scan, open, sta
         <div className="cw-story-filters">
           <select className="cw-input" aria-label="按用途筛选" value={filters.purpose}
             onChange={e => filter({ purpose: e.target.value as Purpose, profile: 'all' })}>
-            {(Object.keys(purposes) as Purpose[]).map(key => (
+            {visiblePurposes.map(key => (
               <option key={key} value={key}>{purposes[key]}（{counts.get(key) ?? 0}）</option>
             ))}
           </select>

@@ -36,12 +36,29 @@ export function captureRoomGallery(dataDir: string, payload: unknown, fallbackCa
   const roomName = typeof input.roomName === 'string' ? input.roomName.trim().slice(0, 80) : '';
   if (!roomName) throw new Error('请指定拍照的房间');
   const bytes = readCapture(input.dataUrl);
-  const caption = typeof input.caption === 'string' && input.caption.trim().slice(0, 200);
-  const prompt = '「' + roomName + '」 · ' + (caption || fallbackCaption);
+  const caption = typeof input.caption === 'string' ? input.caption.trim().slice(0, 200) : '';
+  const weather = typeof input.weather === 'string' ? input.weather.trim().slice(0, 40) : '';
+  const quote = typeof input.quote === 'string' ? input.quote.replace(/\s+/g, ' ').trim().slice(0, 120) : '';
+  const characters = Array.isArray(input.characters)
+    ? [...new Set(input.characters
+      .filter((item): item is string => typeof item === 'string')
+      .map((item) => item.trim().slice(0, 32))
+      .filter(Boolean))].slice(0, 8)
+    : [];
+  const isGroupPhoto = input.isGroupPhoto === true || characters.length >= 2;
+  const parts = ['「' + roomName + '」'];
+  if (weather) parts.push(weather);
+  if (isGroupPhoto && characters.length) parts.push(characters.join(' × ') + ' 同框纪念');
+  if (caption) parts.push(caption);
+  else if (!isGroupPhoto) parts.push(fallbackCaption);
+  if (quote) parts.push('“' + quote + '”');
+  const prompt = parts.join(' · ');
   const { record } = saveGalleryImage(dataDir, bytes, 'png', {
-    profileId: 'room-capture', profileName: '3D 盲盒拍立得', backend: 'local', model: '',
+    profileId: 'room-capture',
+    profileName: isGroupPhoto ? '邻里同框拍立得' : '3D 盲盒拍立得',
+    backend: 'local', model: '',
     source: 'panel', category: 'photo', prompt, composedPrompt: prompt, scene: roomName,
-    characters: [], outfits: [], props: [], keywords: {}, refCount: 0,
+    characters, outfits: [], props: [], keywords: {}, refCount: 0,
   }, readImggenSettings(dataDir).galleryDir);
   return { ok: true, record };
 }

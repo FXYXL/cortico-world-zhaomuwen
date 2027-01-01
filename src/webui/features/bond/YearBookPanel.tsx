@@ -10,6 +10,7 @@ import {
   FileText,
   Mail,
   Printer,
+  RotateCcw,
   Search,
   Send,
   SlidersHorizontal,
@@ -17,11 +18,14 @@ import {
   Utensils,
   X,
 } from 'lucide-react';
+import { buildYearBookInviteText, DEFAULT_YEARBOOK_INVITE_CONFIG, normalizeYearBookInviteConfig } from '../../../life/year-book-invite';
 import { yearBookLines } from '../../../life/year-book-lines';
+import type { NeighborhoodMemoriesResult } from '../../../neighborhood/shared-types';
 import { toErrorMessage } from '../../api/client';
 import type {
   MilestonesListPayload,
   WebUiPanelContext,
+  YearBookInviteConfig,
   YearBookJournalItem,
   YearBookMilestoneItem,
   YearBookOverview,
@@ -34,19 +38,29 @@ import { PaginationBar } from '../../components/PaginationBar';
 import { bindBookImages } from '../../utils/bookImages';
 import { useEscapeClose } from '../../utils/hooks';
 import { fetchFullGalleryImage, getThumbCache, runWithConcurrency, setThumbCache } from '../../utils/viewCache';
+import { NeighborMemoriesSection } from './NeighborMemoriesSection';
 import './bond.css';
 
-interface Props { ctx: WebUiPanelContext; petName: string }
+interface Props { ctx: WebUiPanelContext; petName: string; neighborhoodEnabled?: boolean }
 
-function ExpandableText({ text, threshold = 160 }: { text: string; threshold?: number }) {
+function ExpandableText({
+  text,
+  threshold = 160,
+  lines = 4,
+}: {
+  text: string;
+  threshold?: number;
+  lines?: 4 | 7;
+}) {
   const [open, setOpen] = useState(false);
-  const long = text.length > threshold || text.split('\n').length > 4;
+  const long = text.length > threshold || text.split('\n').length > lines;
+  const clampClass = lines === 7 ? ' is-clamped-letter' : ' is-clamped';
   return (
     <div className="cw-year-text-wrap">
-      <div className={`cw-year-text${long && !open ? ' is-clamped' : ''}`}>{text}</div>
+      <div className={`cw-year-text${long && !open ? clampClass : ''}`}>{text}</div>
       {long && (
         <button type="button" className="cw-btn is-sm is-ghost cw-year-expand-btn" onClick={() => setOpen(v => !v)}>
-          {open ? '收起' : '展开全文'}
+          {open ? '收起' : `展开全文（共 ${text.length} 字）`}
         </button>
       )}
     </div>
@@ -317,9 +331,10 @@ function PhotoWall({ ctx, book, change }: {
   );
 }
 
-function YearEditor({ ctx, petName, initial, switchPeriod }: Props & {
+function YearEditor({ ctx, petName, neighborhoodEnabled, initial, switchPeriod }: Props & {
   initial: YearBookOverview; switchPeriod: (period: YearBookPeriod) => void;
 }) {
+  const displayPet = petName?.trim() || '她';
   const [book, setBook] = useState(initial);
   const [custom, setCustom] = useState(initial.key.includes('_'));
   const [from, setFrom] = useState(initial.from);
@@ -327,17 +342,58 @@ function YearEditor({ ctx, petName, initial, switchPeriod }: Props & {
   const [prompt, setPrompt] = useState('');
   const [theme, setTheme] = useState<YearBookTheme>('cream');
   const [busy, setBusy] = useState(false);
+  const [autoSaving, setAutoSaving] = useState(false);
   const [dirty, setDirty] = useState(false);
   const [status, setStatus] = useState('');
+  const autoSaveSeq = useRef(0);
   const [waiting, setWaiting] = useState<number>();
   const [pickingKind, setPickingKind] = useState<'milestones' | 'journals' | null>(null);
   const [msPage, setMsPage] = useState(1);
   const [jnPage, setJnPage] = useState(1);
   const [previewModal, setPreviewModal] = useState<{ html: string; filename: string; theme: YearBookTheme } | null>(null);
+  const [neighborResult, setNeighborResult] = useState<NeighborhoodMemoriesResult>();
+  const [loadingNeighborPreview, setLoadingNeighborPreview] = useState(false);
 
   const { key, title, ownerNote, selectedPhotoIds, selectedMilestoneIds, selectedJournalTs } = book;
+  const includeNeighborhoodInExport = book.includeNeighborhoodInExport === true;
+  const inviteConfig = useMemo<Required<YearBookInviteConfig>>(
+    () => normalizeYearBookInviteConfig({
+      ...book.inviteConfig,
+      includeNeighborhood: book.includeNeighborhoodInInvite === true || book.inviteConfig?.includeNeighborhood === true,
+    }),
+    [book.inviteConfig, book.includeNeighborhoodInInvite],
+  );
   const period: YearBookPeriod = key.includes('_') ? { from: book.from, to: book.to } : { year: key };
   const { numbers, weather } = useMemo(() => yearBookLines(book), [book]);
+
+  // 当勾选「邀请附带同期邻里回忆」且尚未加载过邻里摘要时，按需拉取一次以支撑实时完整预览；单宠关闭态零请求。
+  useEffect(() => {
+    if (neighborhoodEnabled !== true || !inviteConfig.includeNeighborhood || neighborResult) return;
+    let alive = true;
+    setLoadingNeighborPreview(true);
+    ctx.invoke<NeighborhoodMemoriesResult>('neighborhood_memories', [{ from: book.from, to: book.to }])
+      .then(res => {
+        if (alive && !ctx.signal.aborted) setNeighborResult(res);
+      })
+      .catch(() => {
+        // 预览拉取失败不影响主表单，点击发送时由服务端兜底拉取。
+      })
+      .finally(() => {
+        if (alive && !ctx.signal.aborted) setLoadingNeighborPreview(false);
+      });
+    return () => { alive = false; };
+  }, [ctx, neighborhoodEnabled, inviteConfig.includeNeighborhood, neighborResult, book.from, book.to]);
+
+  const invitePreviewText = useMemo(() => buildYearBookInviteText({
+    book,
+    cardId: 'yearbook:' + key,
+    prompt,
+    config: inviteConfig,
+    ownerNote,
+    selectedMilestoneIds,
+    neighborhoodEnabled: neighborhoodEnabled === true,
+    neighborhoodSummaries: neighborResult?.summaries,
+  }), [book, key, prompt, inviteConfig, ownerNote, selectedMilestoneIds, neighborhoodEnabled, neighborResult]);
 
   const selectedMilestones = useMemo(() => {
     const set = new Set(selectedMilestoneIds);
@@ -395,10 +451,71 @@ function YearEditor({ ctx, petName, initial, switchPeriod }: Props & {
     setStatus('');
   }
 
+  /** 轻量开关切换（如邻里回忆纳入、邀请附带模块）直接即时落盘，不逼用户到处找保存按钮。 */
+  async function persistPreferencesNow(nextBook: YearBookOverview, nextInviteCfg: Required<YearBookInviteConfig>) {
+    const seq = ++autoSaveSeq.current;
+    setAutoSaving(true);
+    try {
+      const { notes } = await ctx.invoke('life_year_book_save', [{
+        key: nextBook.key,
+        title: nextBook.title,
+        ownerNote: nextBook.ownerNote,
+        selectedPhotoIds: nextBook.selectedPhotoIds,
+        selectedMilestoneIds: nextBook.selectedMilestoneIds,
+        selectedJournalTs: nextBook.selectedJournalTs,
+        includeNeighborhoodInExport: nextBook.includeNeighborhoodInExport === true,
+        includeNeighborhoodInInvite: nextInviteCfg.includeNeighborhood === true,
+        inviteConfig: nextInviteCfg,
+      }]);
+      if (seq === autoSaveSeq.current && !ctx.signal.aborted) {
+        setBook(old => ({ ...old, ...notes }));
+        setDirty(false);
+        setStatus('偏好设置已自动保存。');
+      }
+    } catch (e) {
+      if (seq === autoSaveSeq.current && !ctx.signal.aborted) {
+        setDirty(true);
+        setStatus('自动保存失败，请点「保存年鉴」重试：' + toErrorMessage(e));
+      }
+    } finally {
+      if (seq === autoSaveSeq.current && !ctx.signal.aborted) setAutoSaving(false);
+    }
+  }
+
+  function editInviteConfig(patch: Partial<YearBookInviteConfig>, autoSave = false) {
+    const nextConfig = { ...inviteConfig, ...patch };
+    const nextBook: YearBookOverview = {
+      ...book,
+      inviteConfig: nextConfig,
+      includeNeighborhoodInInvite: nextConfig.includeNeighborhood === true,
+    };
+    setBook(nextBook);
+    if (autoSave) {
+      void persistPreferencesNow(nextBook, nextConfig);
+    } else {
+      setDirty(true);
+      setStatus('');
+    }
+  }
+
+  function toggleNeighborhoodExport(next: boolean) {
+    const nextBook: YearBookOverview = { ...book, includeNeighborhoodInExport: next };
+    setBook(nextBook);
+    void persistPreferencesNow(nextBook, inviteConfig);
+  }
+
   async function save() {
     if (!dirty) return;
     const { notes } = await ctx.invoke('life_year_book_save', [{
-      key, title, ownerNote, selectedPhotoIds, selectedMilestoneIds, selectedJournalTs,
+      key,
+      title,
+      ownerNote,
+      selectedPhotoIds,
+      selectedMilestoneIds,
+      selectedJournalTs,
+      includeNeighborhoodInExport,
+      includeNeighborhoodInInvite: inviteConfig.includeNeighborhood,
+      inviteConfig,
     }]);
     setBook(old => ({ ...old, ...notes }));
     setDirty(false);
@@ -412,6 +529,8 @@ function YearEditor({ ctx, petName, initial, switchPeriod }: Props & {
       selectedPhotoIds,
       selectedMilestoneIds,
       selectedJournalTs,
+      includeNeighborhood: neighborhoodEnabled === true && includeNeighborhoodInExport,
+      petName: displayPet,
       includeImages: true,
       deferImages: true,
     }]);
@@ -437,11 +556,18 @@ function YearEditor({ ctx, petName, initial, switchPeriod }: Props & {
     try {
       await save();
       if (action === 'save') {
-        setStatus('年鉴标题、寄语与收录清单已保存。');
+        setStatus('年鉴标题、寄语、邀请配置与收录清单已保存。');
       } else if (action === 'invite') {
-        const result = await ctx.invoke('life_year_book_invite', [{ key, prompt }]);
+        const result = await ctx.invoke('life_year_book_invite', [{
+          key,
+          prompt,
+          inviteConfig,
+          includeNeighborhoodInInvite: neighborhoodEnabled === true && inviteConfig.includeNeighborhood,
+          ownerNote,
+          selectedMilestoneIds,
+        }]);
         setWaiting(result.delivered ? result.invitedAt : undefined);
-        setStatus(result.delivered ? '邀请已送达，你的寄语也已同步至纪念墙，正在等她落笔…' : '邀请未送达，请稍后重试。');
+        setStatus(result.delivered ? `邀请已送达，你的寄语也已同步至纪念墙，正在等${displayPet}落笔…` : '邀请未送达，请稍后重试。');
       } else if (action === 'markdown') {
         const res = await ctx.invoke('life_year_book_export', [{
           ...period,
@@ -450,6 +576,8 @@ function YearEditor({ ctx, petName, initial, switchPeriod }: Props & {
           selectedPhotoIds,
           selectedMilestoneIds,
           selectedJournalTs,
+          includeNeighborhood: neighborhoodEnabled === true && includeNeighborhoodInExport,
+          petName: displayPet,
           includeImages: false,
         }]);
         triggerDownload(res.content, res.mime, res.filename);
@@ -473,7 +601,7 @@ function YearEditor({ ctx, petName, initial, switchPeriod }: Props & {
 
   return (
     <fieldset className="cw-stack cw-bond cw-year" disabled={busy}>
-      {/* 周期切换 */}
+      {/* 周期切换与全局保存入口 */}
       <div className="cw-card cw-stack-sm" style={{ padding: '14px 16px' }}>
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
           <div className="cw-chips">
@@ -487,7 +615,17 @@ function YearEditor({ ctx, petName, initial, switchPeriod }: Props & {
               自定义周期
             </button>
           </div>
-          <span style={{ fontSize: 12.5, color: 'var(--cw-ink-3)' }}>{book.from} — {book.to}</span>
+          <div className="cw-chips" style={{ gap: 8 }}>
+            <span style={{ fontSize: 12.5, color: 'var(--cw-ink-3)' }}>{book.from} — {book.to}</span>
+            <button
+              type="button"
+              className={`cw-btn is-sm${dirty ? ' is-primary' : ''}`}
+              disabled={!dirty || autoSaving}
+              onClick={() => void run('save')}
+            >
+              {autoSaving ? '自动保存中…' : dirty ? '保存全部更改' : '已保存'}
+            </button>
+          </div>
         </div>
         {custom && (
           <div className="cw-chips">
@@ -682,6 +820,21 @@ function YearEditor({ ctx, petName, initial, switchPeriod }: Props & {
       {/* 精选相册（折叠 + 分页） */}
       <PhotoWall ctx={ctx} book={book} change={ids => edit({ selectedPhotoIds: ids })} />
 
+      {/* 朝暮邻里 · 同期共同回忆（可自由开关是否纳入导出或发给本宠的年度回信邀请） */}
+      <NeighborMemoriesSection
+        ctx={ctx}
+        neighborhoodEnabled={neighborhoodEnabled === true}
+        mode="yearbook"
+        petName={displayPet}
+        from={book.from}
+        to={book.to}
+        includeInExport={includeNeighborhoodInExport}
+        onToggleIncludeInExport={toggleNeighborhoodExport}
+        includeInInvite={inviteConfig.includeNeighborhood}
+        onToggleIncludeInInvite={next => editInviteConfig({ includeNeighborhood: next }, true)}
+        onLoaded={setNeighborResult}
+      />
+
       {/* 给明年的我们（双人信笺，默认展开） */}
       <CollapsibleSection title="给明年的我们 · 双人年度信笺" icon={<Mail size={15} />} defaultOpen>
         <div className="cw-stack-sm">
@@ -692,28 +845,142 @@ function YearEditor({ ctx, petName, initial, switchPeriod }: Props & {
           <div className="cw-grid-2">
             <label className="cw-stack-sm" style={{ gap: 4 }}>
               <span style={{ fontSize: 12.5, fontWeight: 600 }}>我的寄语（同步保存进纪念墙）</span>
-              <textarea className="cw-input" rows={6} value={ownerNote} placeholder="明年这个时候，我们会在哪里？写下想对她说的话…"
+              <textarea className="cw-input" rows={6} value={ownerNote} placeholder={`明年这个时候，我们会在哪里？写下想对${displayPet}说的话…`}
                 onChange={e => edit({ ownerNote: e.target.value })} />
             </label>
             <div className="cw-stack-sm" style={{ gap: 4 }}>
               <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                <span style={{ fontSize: 12.5, fontWeight: 600 }}>{petName || '她'}的回信</span>
+                <span style={{ fontSize: 12.5, fontWeight: 600 }}>{displayPet}的回信</span>
                 {book.companionMood && <span className="cw-pill tone-accent">{book.companionMood}</span>}
               </div>
-              <div className="cw-year-letter">{book.companionNote || '给她留一页空白，邀请她结合整段时光写一封亲笔回信。'}</div>
+              <div className="cw-year-letter">
+                {book.companionNote ? (
+                  <ExpandableText text={book.companionNote} threshold={260} lines={7} />
+                ) : (
+                  `给${displayPet}留一页空白，邀请${displayPet}结合整段时光写一封亲笔回信。`
+                )}
+              </div>
             </div>
           </div>
           <input className="cw-input" aria-label="寄语引子" placeholder="可选引子：比如「还记得我们第一次去海洋馆那天吗？」"
-            value={prompt} maxLength={500} onChange={e => setPrompt(e.target.value)} />
+            value={prompt} maxLength={2000} onChange={e => setPrompt(e.target.value)} />
+
+          <CollapsibleSection
+            compact
+            title={`自定义发给${displayPet}的邀请正文与预览`}
+            icon={<SlidersHorizontal size={13} />}
+            defaultOpen={false}
+            actions={
+              <button
+                type="button"
+                className="cw-btn is-sm is-ghost"
+                onClick={() => editInviteConfig({ ...DEFAULT_YEARBOOK_INVITE_CONFIG })}
+              >
+                <RotateCcw size={12} /> 恢复默认
+              </button>
+            }
+          >
+            <div className="cw-stack-sm">
+              <div className="cw-chips" style={{ gap: 8 }}>
+                {([
+                  ['includeStats', '时光坐标统计'],
+                  ['includeOuting', '漫游年度榜'],
+                  ['includeDining', '小灶年度榜'],
+                  ['includeMilestones', '已勾选纪念线索'],
+                  ['includeOwnerNote', '我的寄语'],
+                  ...(neighborhoodEnabled === true ? [['includeNeighborhood', '同期朝暮邻里回忆'] as const] : []),
+                ] as const).map(([field, label]) => {
+                  const on = inviteConfig[field] === true;
+                  return (
+                    <button
+                      key={field}
+                      type="button"
+                      role="checkbox"
+                      aria-checked={on}
+                      className={`cw-year-toggle${on ? ' is-checked' : ''}`}
+                      onClick={() => editInviteConfig({ [field]: !on }, true)}
+                    >
+                      <span className="cw-year-toggle-box" aria-hidden="true">
+                        {on && <Check size={11} strokeWidth={3} />}
+                      </span>
+                      <span>{label}</span>
+                    </button>
+                  );
+                })}
+              </div>
+
+              <label className="cw-stack-sm" style={{ gap: 4 }}>
+                <span style={{ fontSize: 12, fontWeight: 600 }}>开头邀请语</span>
+                <textarea
+                  className="cw-input"
+                  rows={2}
+                  maxLength={2000}
+                  value={inviteConfig.intro}
+                  onChange={e => editInviteConfig({ intro: e.target.value })}
+                />
+              </label>
+
+              <label className="cw-stack-sm" style={{ gap: 4 }}>
+                <span style={{ fontSize: 12, fontWeight: 600 }}>回忆与写作引导（留空则不附带）</span>
+                <textarea
+                  className="cw-input"
+                  rows={3}
+                  maxLength={4000}
+                  value={inviteConfig.guidance}
+                  onChange={e => editInviteConfig({ guidance: e.target.value })}
+                />
+              </label>
+
+              <label className="cw-stack-sm" style={{ gap: 4 }}>
+                <span style={{ fontSize: 12, fontWeight: 600 }}>额外叮嘱（选填，例如跨年特别想聊的话题或语气要求）</span>
+                <textarea
+                  className="cw-input"
+                  rows={2}
+                  maxLength={2000}
+                  placeholder={`比如：跨年倒计时快到了，可以多写点你对明年的小期待，别太拘谨～`}
+                  value={inviteConfig.closing}
+                  onChange={e => editInviteConfig({ closing: e.target.value })}
+                />
+              </label>
+
+              <div className="cw-stack-sm" style={{ gap: 4 }}>
+                <div className="cw-outing-row">
+                  <span style={{ fontSize: 12, fontWeight: 600 }}>
+                    最终发给{displayPet}的完整邀请正文预览（共 {invitePreviewText.length} 字）
+                  </span>
+                  {loadingNeighborPreview && <small>正在加载同期邻里共同回忆摘要…</small>}
+                </div>
+                <pre
+                  className="cw-card"
+                  style={{
+                    margin: 0,
+                    padding: '10px 12px',
+                    whiteSpace: 'pre-wrap',
+                    wordBreak: 'break-word',
+                    fontSize: 12,
+                    lineHeight: 1.65,
+                    fontFamily: 'inherit',
+                    background: 'var(--cw-surface-muted)',
+                    maxHeight: 280,
+                    overflow: 'auto',
+                  }}
+                >
+                  {invitePreviewText}
+                </pre>
+                <small>预览内容与点击「邀请{displayPet}写年度回信」后实际投递的正文完全一致；末尾回写纪念卡编号由系统自动保留，确保回信不会写丢。</small>
+              </div>
+            </div>
+          </CollapsibleSection>
+
           <div className="cw-chips">
             <button type="button" className="cw-btn is-primary" disabled={!dirty} onClick={() => void run('save')}>
               保存年鉴
             </button>
             <button type="button" className="cw-btn" disabled={!!waiting} onClick={() => void run('invite')}>
-              <Send size={14} /> {waiting ? '正在等她落笔…' : '邀请她写年度回信'}
+              <Send size={14} /> {waiting ? `正在等${displayPet}落笔…` : `邀请${displayPet}写年度回信`}
             </button>
           </div>
-          <small>邀请会把你挑出的年度线索与寄语交给她，并引导她按需翻查早期关键记忆；你的寄语与她的回信都会双向保存在纪念墙里。</small>
+          <small>邀请会把上方预览的完整正文交给{displayPet}；你的寄语与{displayPet}的回信都会双向保存在纪念墙里。</small>
         </div>
       </CollapsibleSection>
 
@@ -743,9 +1010,18 @@ function YearEditor({ ctx, petName, initial, switchPeriod }: Props & {
         </div>
       </CollapsibleSection>
 
-      {(status || dirty) && (
-        <div className="cw-year-status" role="status">
-          {status || '有尚未保存的更改；保存、邀请、预览或导出时都会自动落盘。'}
+      {(status || dirty || autoSaving) && (
+        <div className={`cw-year-savebar${dirty ? ' is-dirty' : ''}`} role="status">
+          <span>
+            {autoSaving
+              ? '正在自动保存年鉴偏好…'
+              : status || '有尚未保存的年鉴修改（标题、寄语、勾选清单或邀请文案），点右侧按钮一键保存。'}
+          </span>
+          {dirty && (
+            <button type="button" className="cw-btn is-sm is-primary" disabled={busy || autoSaving} onClick={() => void run('save')}>
+              保存全部修改
+            </button>
+          )}
         </div>
       )}
 

@@ -410,7 +410,7 @@ export function MilestoneDetailModal({
                             <textarea
                               className="cw-textarea"
                               rows={3}
-                              maxLength={800}
+                              maxLength={20000}
                               value={editingText}
                               onChange={(e) => setEditingText(e.target.value)}
                             />
@@ -453,7 +453,7 @@ export function MilestoneDetailModal({
                   <textarea
                     className="cw-textarea"
                     rows={3}
-                    maxLength={800}
+                    maxLength={20000}
                     autoFocus
                     placeholder="追加一条此刻的新感受（不会覆盖以前的寄语）..."
                     value={draftText}
@@ -504,6 +504,38 @@ export function MilestoneDetailModal({
           </div>
         )}
       </div>
+    </div>
+  );
+}
+
+/** 卡片预览态的单条长寄语折叠展示（点开时光册弹窗后仍保持完整全文不折叠）。 */
+export function CollapsibleMilestoneText({
+  text,
+  compact = false,
+}: {
+  text: string;
+  compact?: boolean;
+}) {
+  const [expanded, setExpanded] = useState(false);
+  const maxLines = compact ? 3 : 4;
+  const threshold = compact ? 120 : 160;
+  const isLong = text.length > threshold || text.split('\n').length > maxLines;
+  return (
+    <div className="cw-milestone-note-body">
+      <p
+        className={`cw-prose cw-milestone-note-text${compact ? ' is-compact' : ''}${isLong && !expanded ? ' is-clamped' : ''}`}
+      >
+        {text}
+      </p>
+      {isLong && (
+        <button
+          type="button"
+          className="cw-milestone-note-toggle"
+          onClick={() => setExpanded((v) => !v)}
+        >
+          {expanded ? '收起全文' : `展开全文（共 ${text.length} 字）`}
+        </button>
+      )}
     </div>
   );
 }

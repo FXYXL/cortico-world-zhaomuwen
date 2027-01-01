@@ -1,11 +1,13 @@
 import { useEffect, useReducer, useRef, useState } from 'react';
-import { Check, ChevronDown, Cookie, Dices, Handshake, Pencil, Plus, Refrigerator, Send, Sparkles, UtensilsCrossed, X } from 'lucide-react';
+import { Check, ChevronDown, Cookie, Dices, Handshake, Pencil, Plus, Refrigerator, Send, Sparkles, Users, UtensilsCrossed, X } from 'lucide-react';
 import { DINING_MODES, DINING_SLOTS, STEPS } from '../../../dining/types.ts';
 import type { CookRole, DiningInteraction, DiningRollResult, DiningSession, ForWho, Ingredient } from '../../api/types.ts';
 import { toErrorMessage } from '../../api/client.ts';
 import { useAutoStickBottom } from '../../utils/hooks.ts';
 import { actionBasketReducer, initialActionBasket } from '../outing/presentation.ts';
 import { localDateTime, TripPhoto } from '../outing/Shared.tsx';
+import { SharedDiningSection } from '../neighborhood/SharedDiningSection.tsx';
+import { Avatar } from '../neighborhood/shared.tsx';
 import type { DiningProps } from './DiningView.tsx';
 import { useMenu } from './MenuTab.tsx';
 import { Choices, ClaimLeftoverAction, ConversationLine, DishStickerThumb, IngredientPicker, LeaveLeftoverForm, PhotoActions, roles, SelectField } from './Shared.tsx';
@@ -217,7 +219,7 @@ export function FreeCookFields({ available, selected, setIds, name, setName }: {
 }
 
 function QuickStart(props: DiningProps) {
-  const { busy, data, start, basket = [], addToBasket, removeFromBasket, clearBasket, seedFreeIngredients, clearSeedFree } = props;
+  const { ctx, busy, data, start, basket = [], addToBasket, removeFromBasket, clearBasket, seedFreeIngredients, clearSeedFree, neighborhood } = props;
   const [mode, setMode] = useState<keyof typeof ways>('cook');
   const [free, setFree] = useState(false);
   const [customDishName, setCustomDishName] = useState('');
@@ -228,6 +230,15 @@ function QuickStart(props: DiningProps) {
   const [note, setNote] = useState('');
   const [place, setPlace] = useState('');
   const [ids, setIds] = useState<string[]>([]);
+  const [nbPeers, setNbPeers] = useState<string[]>([]);
+  const [nbTitle, setNbTitle] = useState('');
+  const [nbBusy, setNbBusy] = useState(false);
+  const [nbError, setNbError] = useState('');
+  const nbSnapshot = neighborhood?.snapshot;
+  const sharedPeers = nbSnapshot?.dining?.sharedPeers ?? [];
+  const nbDiningBusy = Boolean(nbSnapshot?.dining?.active || nbSnapshot?.dining?.pending || nbSnapshot?.paused || nbSnapshot?.conflict);
+  const activeNbPeers = nbPeers.filter(id => sharedPeers.some(p => p.peerId === id));
+  const inviteNeighbors = activeNbPeers.length > 0 && !nbDiningBusy;
   useEffect(() => {
     if (!seedFreeIngredients?.length) return;
     setMode('cook');
@@ -281,6 +292,61 @@ function QuickStart(props: DiningProps) {
 
   async function launchMeal() {
     const allFree = [...activeFree.map(({ dish: d, ingredients }) => ({ dish: d, ingredients })), ...pendingFree];
+    if (inviteNeighbors) {
+      setNbBusy(true);
+      setNbError('');
+      try {
+        const freeIngredientsAll: string[] = [];
+        const dishRows = [
+          ...finalDishes.map(name => {
+            const matched = data.dishes.find(d => d.name === name) ?? data.seasonal?.dishes.find(d => d.name === name);
+            const flavor = matched?.flavors?.slice(0, 3).join('、').slice(0, 24);
+            return { name: name.slice(0, 24), ...(flavor ? { flavor } : {}) };
+          }),
+          ...allFree.map(item => {
+            const ingNames = item.ingredients
+              .map(id => data.ingredients.find(i => i.id === id)?.name)
+              .filter((s): s is string => !!s);
+            for (const n of ingNames) {
+              if (!freeIngredientsAll.includes(n) && freeIngredientsAll.length < 12) freeIngredientsAll.push(n);
+            }
+            const label = freeLabel(item).slice(0, 24);
+            const flavor = ('自由乱炖 · ' + ingNames.slice(0, 3).join('、')).slice(0, 24);
+            return { name: label, flavor, ...(ingNames.length ? { ingredients: ingNames.slice(0, 12) } : {}) };
+          }),
+        ].slice(0, 6);
+        const autoTitle = nbTitle.trim()
+          || (mode === 'delivery'
+            ? `一起点外卖 · ${dishRows[0]?.name || '好菜'}`
+            : mode === 'dine_out'
+              ? `一起探店 · ${place.trim() || dishRows[0]?.name || '聚餐'}`
+              : `一起下厨 · ${dishRows[0]?.name || '小灶'}`);
+        await ctx.invoke('neighborhood_dining_create', [{
+          peerIds: activeNbPeers,
+          title: autoTitle.slice(0, 60),
+          dishes: dishRows,
+          mode,
+          ownerJoined: together,
+          ...(mode === 'dine_out' && place.trim() ? { placeName: place.trim().slice(0, 60) } : {}),
+          ...(mode === 'delivery' && note.trim() ? { deliveryNote: note.trim().slice(0, 200) } : {}),
+          ...(freeIngredientsAll.length ? { freeCookIngredients: freeIngredientsAll } : {}),
+        }]);
+        clearBasket();
+        setFreeBasket([]);
+        setCustomDishName('');
+        setIds([]);
+        setDish('');
+        setNbPeers([]);
+        setNbTitle('');
+        await neighborhood?.refresh();
+      } catch (err) {
+        setNbError(toErrorMessage(err));
+      } finally {
+        setNbBusy(false);
+      }
+      return;
+    }
+
     let ok = false;
     if (cook && finalDishes.length > 0) {
       ok = await start({
@@ -381,19 +447,59 @@ function QuickStart(props: DiningProps) {
         {mode === 'dine_out' && <input className="cw-input" aria-label="店名" placeholder="店名或地点（选填）" maxLength={80} value={place} onChange={e => setPlace(e.target.value)} />}
       </div>
       <div className="cw-stack-sm cw-dining-shelf">
-        <Choices label="同行" options={{ pair: cook ? '一起做' : '一起吃', solo: cook ? '独自做' : '独自吃' }}
-          value={together ? 'pair' : 'solo'} change={v => {
-            setTogether(v === 'pair');
-            if (v === 'solo' && role === 'together') setRole('companion_chef');
-          }} />
-        {cook && <>
-          <Choices label="掌勺分工" options={together ? roles : { owner_chef: roles.owner_chef, companion_chef: roles.companion_chef }}
-            value={role} change={setRole} />
-          <small>{data.cookPace === 'guided' ? '分步下厨 · 从洗切到装盘' : '轻快下厨 · 随时端上桌'}</small>
+        {!inviteNeighbors && <>
+          <Choices label="同行" options={{ pair: cook ? '一起做' : '一起吃', solo: cook ? '独自做' : '独自吃' }}
+            value={together ? 'pair' : 'solo'} change={v => {
+              setTogether(v === 'pair');
+              if (v === 'solo' && role === 'together') setRole('companion_chef');
+            }} />
+          {cook && <>
+            <Choices label="掌勺分工" options={together ? roles : { owner_chef: roles.owner_chef, companion_chef: roles.companion_chef }}
+              value={role} change={setRole} />
+            <small>{data.cookPace === 'guided' ? '分步下厨 · 从洗切到装盘' : '轻快下厨 · 随时端上桌'}</small>
+          </>}
         </>}
-        <button className="cw-btn is-primary" disabled={busy || !canStart}
+        {sharedPeers.length > 0 && !nbDiningBusy && <div className="cw-stack-sm" style={{ paddingTop: 4, borderTop: '1px dashed var(--cw-border)' }}>
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
+            <small style={{ display: 'inline-flex', alignItems: 'center', gap: 4, fontWeight: 600 }}>
+              <Users size={13} />邀邻居一起（多宠）
+            </small>
+            {sharedPeers.length > 1 && <button type="button" className="cw-btn is-sm is-ghost"
+              onClick={() => setNbPeers(activeNbPeers.length === sharedPeers.length ? [] : sharedPeers.map(p => p.peerId))}>
+              {activeNbPeers.length === sharedPeers.length ? '取消全选' : '全选'}
+            </button>}
+          </div>
+          <div className="cw-chips">
+            {sharedPeers.map(p => {
+              const checked = activeNbPeers.includes(p.peerId);
+              return <button key={p.peerId} type="button" className="cw-chip" aria-pressed={checked}
+                onClick={() => setNbPeers(checked ? activeNbPeers.filter(id => id !== p.peerId) : [...activeNbPeers, p.peerId])}>
+                <Avatar pet={p} />{checked ? '✓ ' : '＋ '}{p.displayName}
+              </button>;
+            })}
+          </div>
+          {inviteNeighbors && <>
+            <label className="cw-chip" style={{ cursor: 'pointer', alignSelf: 'flex-start' }}>
+              <input type="checkbox" checked={together} onChange={e => setTogether(e.target.checked)} />
+              {cook ? '我也一起下厨吃饭' : '我也一起聚餐'}
+            </label>
+            <input className="cw-input" maxLength={60} placeholder="聚餐主题（选填，留空按菜名生成）"
+              value={nbTitle} onChange={e => setNbTitle(e.target.value)} />
+            <small>
+              {cook
+                ? (data.cookPace === 'guided'
+                  ? '当前为四步下厨模式（洗切→翻炒→调味→装盘），支持菜谱与自由乱炖混搭，不扣私人冰箱。'
+                  : '当前为轻快下厨模式，入席后一步端上桌开吃（可在配置切换四步下厨），不扣私人冰箱。')
+                : '伙伴入席后跳过炒菜，直接进入多宠共餐开吃。'}
+            </small>
+          </>}
+        </div>}
+        {nbError && <small role="alert" style={{ color: 'var(--cw-danger)' }}>{nbError}</small>}
+        <button className="cw-btn is-primary" disabled={busy || nbBusy || !canStart}
           onClick={() => void launchMeal()}>
-          {verbs[mode]}{plannedCount > 1 ? `（${plannedCount} 道菜）` : ''}
+          {inviteNeighbors
+            ? `邀 ${sharedPeers.filter(p => activeNbPeers.includes(p.peerId)).map(p => p.displayName).join('、')} ${ways[mode]}${plannedCount > 1 ? `（${plannedCount} 道）` : ''}`
+            : `${verbs[mode]}${plannedCount > 1 ? `（${plannedCount} 道菜）` : ''}`}
         </button>
       </div>
     </div>
@@ -686,7 +792,10 @@ function LiveTable(props: Live) {
 }
 
 export function TableTab(props: DiningProps) {
-  const { data, busy, run } = props;
+  const { ctx, data, busy, run, neighborhood } = props;
+  const nbData = neighborhood?.snapshot;
+  const nbLive = Boolean(nbData?.dining?.active || nbData?.dining?.pending);
+  const nbHasBanner = Boolean(nbLive || nbData?.dining?.invites?.length);
   return <>
     {data.pantry.leftovers.filter(item => item.target !== 'companion' && item.eatenAt === undefined).map(item =>
       <section className="cw-card cw-stack-sm cw-dining-note" key={item.id}>
@@ -695,7 +804,20 @@ export function TableTab(props: DiningProps) {
         <ClaimLeftoverAction leftoverId={item.id} dishName={item.dishName} busy={busy} run={run} />
       </section>)}
     <SeasonalBanner {...props} />
+    {nbData && nbHasBanner && (
+      <div className="cw-nb cw-stack-sm">
+        <SharedDiningSection
+          ctx={ctx}
+          data={nbData}
+          refresh={neighborhood!.refresh}
+          embeddedInDining
+          localDiningData={data}
+          goToNeighborhood={neighborhood?.goToNeighborhood}
+        />
+      </div>
+    )}
     {data.session ? <LiveTable key={data.session.id} {...props} session={data.session} />
-      : <><Roll {...props} /><QuickStart {...props} /><QuickBiteBox {...props} /><LeaveLeftoverBox {...props} /></>}
+      : !nbLive ? <><Roll {...props} /><QuickStart {...props} /><QuickBiteBox {...props} /><LeaveLeftoverBox {...props} /></>
+        : <><QuickBiteBox {...props} /><LeaveLeftoverBox {...props} /></>}
   </>;
 }

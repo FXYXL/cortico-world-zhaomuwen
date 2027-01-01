@@ -1,3 +1,4 @@
+import { cleanActivitySpeech, type SpeechBubble } from '../speech-mood.ts';
 import { randomUUID } from 'node:crypto';
 import { renameSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
@@ -265,8 +266,8 @@ export function syncActiveSessionOutfit(dataDir: string, outfit: string): void {
 }
 
 /** 只用主人和漫游活动开启记录窗口，伴侣自己的回话不会续期。 */
-export function recordOutingSpeech(dataDir: string, speech: string[], at: number, lastInputAt: number, lastOutingEventAt = 0): void {
-  const lines = speech.map((s) => s.replace(/【[^】]*】/g, '').replace(/\s+/g, ' ').trim()).filter(Boolean);
+export function recordOutingSpeech(dataDir: string, speech: readonly (string | SpeechBubble)[], at: number, lastInputAt: number, lastOutingEventAt = 0): void {
+  const lines = cleanActivitySpeech(speech);
   if (!lines.length) return;
   const state = readOutingState(dataDir);
   const { session } = state;
@@ -276,12 +277,12 @@ export function recordOutingSpeech(dataDir: string, speech: string[], at: number
   const latest = session.companion
     ? Math.max(lastStop, lastInputAt, interactions.findLast((i) => i.by === 'owner')?.at ?? 0)
     : Math.max(lastStop, lastOutingEventAt, session.lastPulseAt ?? 0, ...session.photos.map((p) => p.at));
-  if (at - latest > (session.companion ? 12 : 10) * 60_000) return;
+  if (at < session.startedAt || at - latest > (session.companion ? 12 : 10) * 60_000) return;
   const spot = session.currentSpot || session.visited.at(-1)?.spot || '';
   const before = interactions.length;
-  for (const text of lines) {
-    if (interactions.some((i) => i.by === 'companion' && i.text === text && at - i.at < 60_000)) continue;
-    interactions.push({ id: randomUUID(), by: 'companion', kind: 'say', text, spot, at });
+  for (const { text, segments } of lines) {
+    if (interactions.some((i) => i.by === 'companion' && i.text === text && Math.abs(at - i.at) < 60_000)) continue;
+    interactions.push({ id: randomUUID(), by: 'companion', kind: 'say', text, ...(segments && { segments }), spot, at });
   }
   if (interactions.length !== before) writeOutingState(dataDir, state);
 }

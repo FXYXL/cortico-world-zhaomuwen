@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
 /**
  * 生图工坊磁盘存储层（位于 <dataDir>/studio/ 下）：
  * - imggen-settings.json：后端档案（不含密钥）、QQ 选项与行为开关；
@@ -5,7 +6,7 @@
  * - gallery/YYYY-MM-DD/img-*.ext 与 gallery/index.json：本地相册图片与元数据索引。
  */
 import { createHash, randomUUID } from 'node:crypto';
-import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { basename, join, resolve, sep } from 'node:path';
 import { ensureDir, writeJsonAtomic } from '../store.ts';
 import { sniffStudioImage, studioRootDir } from './library.ts';
@@ -152,6 +153,7 @@ export function defaultStudioImggenSettings(): StudioImggenSettings {
     comfyAsyncTool: true,
     cloudAsyncTool: true,
     comfyFreeBeforeArchSwitch: true,
+    comfyIdleFreeMinutes: 0,
     comfyRestartOnArchSwitch: false,
     comfyAutoStart: false,
     comfyLaunchCommand: '',
@@ -404,6 +406,7 @@ export function normalizeImggenSettings(raw: unknown): StudioImggenSettings {
     comfyAsyncTool: o.comfyAsyncTool !== false,
     cloudAsyncTool: o.cloudAsyncTool !== false,
     comfyFreeBeforeArchSwitch: o.comfyFreeBeforeArchSwitch !== false,
+    comfyIdleFreeMinutes: Math.max(0, Math.min(1440, Math.round(Number(o.comfyIdleFreeMinutes ?? 0)) || 0)),
     comfyRestartOnArchSwitch: o.comfyRestartOnArchSwitch === true,
     comfyAutoStart: o.comfyAutoStart === true,
     comfyLaunchCommand: cleanStr(o.comfyLaunchCommand, 500),
@@ -565,7 +568,39 @@ export function probeImageDimensions(buf: Buffer): { width: number; height: numb
 
 const galleryIndexCache = new Map<string, { mtimeMs: number; size: number; records: StudioGalleryRecord[] }>();
 
-export function readGalleryRecords(dataDir: string): StudioGalleryRecord[] {
+export function isNeighborhoodPhoto(row: { category?: string; profileName?: string }) {
+  return row.category === 'neighborhood' || row.profileName === '邻里同框拍立得';
+}
+
+const galleryVisibility = new AsyncLocalStorage<boolean>();
+
+export function withGalleryVisibility<T>(enabled: boolean, work: () => T): T {
+  return galleryVisibility.run(enabled === true, work);
+}
+
+function visibleGallery(rows: StudioGalleryRecord[]) {
+  return galleryVisibility.getStore() === false ? rows.filter(row => !isNeighborhoodPhoto(row)) : rows;
+}
+
+export function readGalleryRecords(dataDir: string) {
+  return visibleGallery(readGalleryIndex(dataDir));
+}
+
+export function hiddenGalleryPath(dataDir: string, path: string) {
+  if (galleryVisibility.getStore() !== false) return false;
+  const target = realpathSync.native(path);
+  return readGalleryIndex(dataDir).some(row => {
+    const abs = isNeighborhoodPhoto(row) && resolveGalleryImagePath(dataDir, row);
+    return abs && realpathSync.native(abs) === target;
+  });
+}
+
+export function neighborhoodGalleryIds(dataDir: string) {
+  return readGalleryIndex(dataDir).filter(isNeighborhoodPhoto).map(row => row.id);
+}
+
+// 所有索引写入均基于磁盘全量数据，关闭邻里只影响视图。
+function readGalleryIndex(dataDir: string): StudioGalleryRecord[] {
   const indexPath = studioGalleryIndexPath(dataDir);
   if (!existsSync(indexPath)) {
     galleryIndexCache.delete(indexPath);
@@ -604,7 +639,7 @@ export function reconcileGalleryRecords(
   dataDir: string,
   customGalleryDir?: string,
 ): { added: number; total: number; gallery: StudioGalleryRecord[] } {
-  const existing = readGalleryRecords(dataDir);
+  const existing = readGalleryIndex(dataDir);
   const knownAbs = new Set<string>();
   for (const rec of existing) {
     const abs = resolveGalleryImagePath(dataDir, rec);
@@ -741,7 +776,7 @@ export function saveGalleryImage(
     ...(dims ? { width: dims.width, height: dims.height } : {}),
   };
 
-  const existing = readGalleryRecords(dataDir);
+  const existing = readGalleryIndex(dataDir);
   writeGalleryRecords(dataDir, [record, ...existing]);
   return { record, absPath };
 }
@@ -782,7 +817,7 @@ export function readGalleryImageDataUrl(
 }
 
 export function updateGalleryQqNote(dataDir: string, recordId: string, qqNote: string): void {
-  const records = readGalleryRecords(dataDir);
+  const records = readGalleryIndex(dataDir);
   const next = records.map((r) => (r.id === recordId ? { ...r, qqNote } : r));
   writeGalleryRecords(dataDir, next);
 }
@@ -793,8 +828,8 @@ export function updateGalleryNote(
   id: string,
   patch: Pick<StudioGalleryRecord, 'ownerNote' | 'companionNote' | 'companionMood'>,
 ): StudioGalleryRecord | null {
-  const records = readGalleryRecords(dataDir);
-  const index = records.findIndex(record => record.id === id);
+  const records = readGalleryIndex(dataDir);
+  const index = records.findIndex(record => record.id === id && visibleGallery([record]).length > 0);
   if (index < 0) return null;
   const updated = { ...records[index] };
   const now = Date.now();
@@ -817,8 +852,8 @@ export function updateGalleryNote(
 }
 
 export function setGalleryRecordStarred(dataDir: string, id: string, starred: boolean): StudioGalleryRecord | null {
-  const records = readGalleryRecords(dataDir);
-  const index = records.findIndex((record) => record.id === id);
+  const records = readGalleryIndex(dataDir);
+  const index = records.findIndex(record => record.id === id && visibleGallery([record]).length > 0);
   if (index < 0) return null;
   const updated = { ...records[index], starred };
   records[index] = updated;
@@ -827,11 +862,14 @@ export function setGalleryRecordStarred(dataDir: string, id: string, starred: bo
 }
 
 export function deleteGalleryRecord(dataDir: string, recordId: string): boolean {
-  const records = readGalleryRecords(dataDir);
-  const hit = records.find((r) => r.id === recordId);
+  const records = readGalleryIndex(dataDir);
+  const hit = visibleGallery(records).find((r) => r.id === recordId);
   if (!hit) return false;
   const abs = resolveGalleryImagePath(dataDir, hit);
-  if (abs) {
+  // 可见记录与隐藏合影可能共用底图，只有最后一个索引引用可以删除文件。
+  const shared = records.some(r => r.id !== recordId && (r.filename === hit.filename || r.relPath === hit.relPath
+    || (abs && typeof r.relPath === 'string' && resolve(r.dir || studioGalleryDir(dataDir), r.relPath) === abs)));
+  if (abs && !shared) {
     try {
       unlinkSync(abs);
     } catch {

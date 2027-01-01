@@ -1,0 +1,74 @@
+@scope (.cw-root) {
+  .cw-nb-mail .cw-chip[aria-pressed="true"] {
+    color: var(--cw-accent-strong);
+    border-color: var(--cw-accent);
+    background: var(--cw-accent-soft);
+  }
+  .cw-nb-paper {
+    --cw-mail-tint: var(--cw-note);
+    --cw-mail-edge: var(--cw-amber);
+    padding: clamp(12px, 3cqi, 22px);
+    background: linear-gradient(120deg, var(--cw-mail-tint), var(--cw-surface));
+    border: 1px solid var(--cw-border);
+    border-inline-start: 4px solid var(--cw-mail-edge);
+    border-radius: var(--cw-radius-md);
+    overflow-wrap: anywhere;
+  }
+  .cw-nb-paper[data-paper="sakura"] { --cw-mail-tint: var(--cw-danger-soft); --cw-mail-edge: var(--cw-danger); }
+  .cw-nb-paper[data-paper="starry"] { --cw-mail-tint: var(--cw-slate-soft); --cw-mail-edge: var(--cw-slate); }
+  .cw-nb-paper[data-paper="kraft"] { --cw-mail-tint: color-mix(in srgb, var(--cw-amber) 24%, var(--cw-surface)); }
+  .cw-nb-paper fieldset { min-width: 0; margin: 0; padding: 0; border: 0; }
+  .cw-nb-mail-options { display: grid; gap: 10px; grid-template-columns: repeat(auto-fit, minmax(min(132px, 100%), 1fr)); }
+  .cw-nb-paper label { display: grid; gap: 4px; color: var(--cw-ink-2); font-size: 13px; }
+  .cw-nb-envelope {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 10px;
+    color: var(--cw-ink);
+    background: transparent;
+    border: none;
+    text-align: start;
+    padding: 0;
+    cursor: pointer;
+    font: inherit;
+  }
+  .cw-nb-envelope:hover b { color: var(--cw-accent-strong); }
+  .cw-nb-envelope > span:nth-child(2) { flex: 1 1 150px; }
+  .cw-nb-stamp {
+    padding: 6px;
+    border: 1px dashed var(--cw-mail-edge);
+    border-radius: 50%;
+    background: var(--cw-surface);
+    transform: rotate(-10deg);
+    font-size: 18px;
+  }
+  .cw-nb-letter {
+    white-space: pre-wrap;
+    font: 16px/2 var(--cw-font-serif);
+    background: repeating-linear-gradient(transparent 0 calc(2em - 1px), var(--cw-border) calc(2em - 1px) 2em);
+  }
+  .cw-nb-gift {
+    padding: 12px;
+    border-radius: var(--cw-radius-md);
+    border: 1px dashed var(--cw-border);
+    background: var(--cw-accent-soft);
+    overflow-wrap: anywhere;
+  }
+  .cw-nb-gift .cw-btn { align-self: flex-start; }
+  .cw-nb-recipe-card {
+    padding: 12px 14px;
+    border-radius: var(--cw-radius-md);
+    border: 1px solid color-mix(in srgb, var(--cw-amber) 42%, var(--cw-border));
+    background: color-mix(in srgb, var(--cw-amber) 8%, var(--cw-surface));
+    overflow-wrap: anywhere;
+  }
+  .cw-nb-recipe-steps {
+    margin: 0;
+    padding-inline-start: 18px;
+    display: grid;
+    gap: 4px;
+    font-size: 13px;
+    color: var(--cw-ink-2);
+  }
+}

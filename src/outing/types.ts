@@ -1,3 +1,5 @@
+import type { PublicSpeechSegment as SpeechMoodSegment } from '../neighborhood/shared-types.ts';
+export type { PublicSpeechSegment as SpeechMoodSegment } from '../neighborhood/shared-types.ts';
 import type { LifePlanItem } from '../life/types.ts';
 import type { RoomSpaceSummary } from '../room/types.ts';
 
@@ -126,6 +128,7 @@ export interface OutingVisitStep {
 }
 
 export interface OutingInteraction {
+  segments?: SpeechMoodSegment[];
   id: string;
   by: 'owner' | 'companion';
   kind: 'say' | 'action' | 'combo' | 'photo';

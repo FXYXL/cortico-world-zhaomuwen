@@ -52,29 +52,53 @@ export function stock(pantry: Pantry, ids: string[], now: number, market: string
   }
 }
 
+function takeOldest(oldest: Pantry['items'], id: string, quantity: number) {
+  for (const item of oldest) {
+    if (item.ingredientId !== id || item.qty <= 0) continue;
+    const used = Math.min(item.qty, quantity);
+    item.qty -= used;
+    quantity -= used;
+    if (!quantity) break;
+  }
+  return quantity;
+}
+
+export function consumeQuantity(pantry: Pantry, id: string, quantity: number) {
+  const oldest = [...pantry.items].sort((a, b) => a.boughtAt - b.boughtAt);
+  if (oldest.reduce((sum, i) => i.ingredientId === id ? sum + i.qty : sum, 0) < quantity) {
+    throw new Error('私人冰箱里的食材不够了，请刷新后再试。');
+  }
+  takeOldest(oldest, id, quantity);
+  pantry.items = pantry.items.filter(i => i.qty > 0);
+}
+
 export function consume(pantry: Pantry, ids: string[]) {
   const short: string[] = [];
   const oldest = [...pantry.items].sort((a, b) => a.boughtAt - b.boughtAt);
   for (const id of ids) {
-    const i = oldest.find(item => item.ingredientId === id && item.qty > 0);
-    if (i) i.qty--;
-    else short.push(id);
+    if (takeOldest(oldest, id, 1)) short.push(id);
   }
   pantry.items = pantry.items.filter(i => i.qty > 0);
   return short;
 }
 
-export function availableLeftovers(pantry: Pantry, now: number, forCompanion?: boolean) {
+export function isNeighborhoodLeftover(item: { id: string; dishId?: string; source?: string }) {
+  return item.id.startsWith('nb-meal-') || Boolean(item.dishId?.startsWith('nb-meal-'))
+    || item.source === 'neighborhood' || item.source === 'neighborhood_meal';
+}
+
+export function availableLeftovers(pantry: Pantry, now: number, forCompanion?: boolean, includeNeighborhood = true) {
   return pantry.leftovers.filter(i => i.eatenAt === undefined && (i.expiresAt === undefined || i.expiresAt > now)
+    && (includeNeighborhood || !isNeighborhoodLeftover(i))
     && (forCompanion === undefined || (i.target === 'companion') === forCompanion));
 }
 
-export function remainingLeftovers(pantry: Pantry, now: number, forCompanion: boolean) {
-  const dishes = availableLeftovers(pantry, now, forCompanion).map(i => i.dishName);
+export function remainingLeftovers(pantry: Pantry, now: number, forCompanion: boolean, includeNeighborhood = true) {
+  const dishes = availableLeftovers(pantry, now, forCompanion, includeNeighborhood).map(i => i.dishName);
   return dishes.length ? '冰箱暖心格里还留着：' + dishes.join('、') + '（下次可传 dish="菜名" 指定热哪一份）' : '';
 }
 
-export function fridgeText(pantry: Pantry, now: number, index: IngredientIndex = ingredientsById) {
+export function fridgeText(pantry: Pantry, now: number, index: IngredientIndex = ingredientsById, includeNeighborhood = true) {
   const zones: Record<Zone, string[]> = { fridge: [], freezer: [], pantry: [] };
   const urgent: string[] = [];
   for (const i of pantry.items) {
@@ -84,7 +108,7 @@ export function fridgeText(pantry: Pantry, now: number, index: IngredientIndex =
     zones[i.zone].push(i.name + '×' + i.qty + '（' + tip + '）');
   }
   const cache = pantry.marketCache!;
-  const portions = (forCompanion: boolean) => availableLeftovers(pantry, now, forCompanion)
+  const portions = (forCompanion: boolean) => availableLeftovers(pantry, now, forCompanion, includeNeighborhood)
     .map(i => i.dishName + '「' + i.note + '」').join('、') || '暂无';
   return [
     '冷藏：' + (zones.fridge.join('、') || '空着'), '冷冻：' + (zones.freezer.join('、') || '空着'),

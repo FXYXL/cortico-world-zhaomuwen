@@ -1,3 +1,5 @@
+import type { LocalNeighborhoodTrip } from '../neighborhood/shared-types.ts';
+import { groupHistory, readHistory } from '../activity-history.ts';
 import { randomUUID } from 'node:crypto';
 import { readPantry } from '../dining/store.ts';
 import { POSTCARD_GUIDE } from '../life/postcard.ts';
@@ -32,6 +34,8 @@ export function isNextSegmentAway(nextSegment?: NextSegment | null): boolean {
 export interface OutingToolContext extends Pick<NearbyOptions,
   'outingNearbyEnabled' | 'outingNearbyAnchor' | 'outingNearbyRadiusKm' | 'weatherCity' | 'amapKey' | 'fetchImpl'> {
   dataDir: string;
+  trips?: LocalNeighborhoodTrip[];
+  myPeerId?: string;
   tz?: string;
   now?: Date;
   weather?: Weather;
@@ -53,6 +57,10 @@ const PHASE_LABELS = { morning: '清晨', afternoon: '午后', dusk: '黄昏', n
 
 function clean(value: unknown, max = 80): string {
   return typeof value === 'string' ? value.replace(/\s+/g, ' ').trim().slice(0, max) : '';
+}
+
+export function outingTimePhaseLabel(hour: number) {
+  return hour >= 9 && hour < 12 ? '上午' : PHASE_LABELS[resolveOutingTimePhase(hour)];
 }
 
 export function resolveOutingTimePhase(hour: number): OutingTimePhase {
@@ -136,9 +144,10 @@ export function buildOutingEnvLine(dataDir: string): string {
   return `漫游中：${clean(session.placeName, 32)}${spot ? '·' + spot : ''}（companion_outing 可继续逛或回家）。`;
 }
 
-function light(place: OutingPlace, phase: OutingTimePhase, rainy: boolean): string {
+function light(place: OutingPlace, hour: number, rainy: boolean): string {
+  const phase = resolveOutingTimePhase(hour);
   return (rainy && place.rainVibe) || place.timeVibes[phase] || place.moments?.[0]
-    || place.desc || `${PHASE_LABELS[phase]}的光影落在入口，脚步慢了下来。`;
+    || place.desc || `${outingTimePhaseLabel(hour)}的光影落在入口，脚步慢了下来。`;
 }
 
 function visitLabel(count: number) {
@@ -198,7 +207,8 @@ function marketPrompt(session: OutingSession, diningEnabled = true) {
   return company + (diningEnabled ? '看中的食材可以顺手用 companion_dining(action="shop") 放进冰箱。' : '');
 }
 
-function nextMoment(session: OutingSession, phase: OutingTimePhase, rainy: boolean, visits: number) {
+function nextMoment(session: OutingSession, hour: number, rainy: boolean, visits: number) {
+  const phase = resolveOutingTimePhase(hour);
   const { place, usedMoments = [] } = session;
   if (place.usage === 'market') {
     const scenes = [
@@ -223,7 +233,7 @@ function nextMoment(session: OutingSession, phase: OutingTimePhase, rainy: boole
   if (moment) return { moment, isFallbackMoment: false };
   const spot = session.currentSpot || place.name;
   const daylight = {
-    morning: '清早的空气还有一点凉，忍不住把手缩进袖口。',
+    morning: outingTimePhaseLabel(hour) + '的空气还有一点凉，忍不住把手缩进袖口。',
     afternoon: '午后有点犯懒，索性在这里多歇了一会儿。',
     dusk: '天边只剩一线橘色，路灯已经一盏盏亮了。',
     night: '夜色深了，远处的说笑声反倒听得格外清楚。',
@@ -231,7 +241,7 @@ function nextMoment(session: OutingSession, phase: OutingTimePhase, rainy: boole
   const fallback = [
     rainy ? '雨声忽然密了起来，像有一把小豆子撒在窗沿上。' : daylight[phase],
     session.companion ? '两个人不约而同地停了下来，相视一笑。' : '驻足看了好一会儿，给自己挑了个最喜欢的角度。',
-    rainy ? `${PHASE_LABELS[phase]}的光在水洼里晃了晃，又被雨点打散了。` : '回过头才发现，刚刚错过了一处小细节。',
+    rainy ? `${outingTimePhaseLabel(hour)}的光在水洼里晃了晃，又被雨点打散了。` : '回过头才发现，刚刚错过了一处小细节。',
     session.companion ? '说着说着，脚步就慢到了同一个拍子。' : '没赶时间，沿着来路又慢悠悠走了一小段。',
     `从${spot}望出去，刚好能看见来时的路。`,
   ];
@@ -281,8 +291,38 @@ function handleWish(dataDir: string, name: string, args: Args, now: number): str
     return `想去清单已记下「${wish.placeName}」（${wish.id}）。`;
   }
   if (op !== 'list') return '请填写想去的地点，或用 list 查看清单。';
-  return readOutingWishes(dataDir).map((w) =>
-    `${w.done ? '已赴约' : '想去'} · ${w.placeName} ${w.note}（${w.id}）`).join('\n') || '想去清单还是空的。';
+  const allWishes = readOutingWishes(dataDir);
+  if (id) {
+    const hit = allWishes.find((w) => w.id === id);
+    if (!hit) return '未找到这条想去心愿。';
+    return `${hit.done ? '已赴约' : '想去'} · ${hit.placeName}（${hit.id}）${hit.note ? `\n备注：${hit.note}` : ''}`;
+  }
+  const includeDone = args.includeDone === true;
+  const q = clean(args.query, 60).toLowerCase();
+  const doneCount = allWishes.filter((w) => w.done).length;
+  const pool = allWishes.filter((w) => (includeDone || !w.done)
+    && (!q || `${w.placeName} ${w.note}`.toLowerCase().includes(q)));
+  if (!pool.length) {
+    if (!includeDone && doneCount > 0 && !q) {
+      return `想去清单当前没有待赴约的地点（另有 ${doneCount} 条已赴约记录，传 includeDone=true 可查看）。`;
+    }
+    return q ? `想去清单里没有匹配「${q}」的地点。` : '想去清单还是空的。';
+  }
+  const rawLimit = args.limit === undefined ? 15 : Number(args.limit);
+  const limit = Number.isFinite(rawLimit) ? Math.max(1, Math.min(50, Math.round(rawLimit))) : 15;
+  const rawOffset = args.offset === undefined ? 0 : Number(args.offset);
+  const offset = Number.isFinite(rawOffset) ? Math.max(0, Math.round(rawOffset)) : 0;
+  const page = pool.slice(offset, offset + limit);
+  if (!page.length) return `想去清单共 ${pool.length} 条，offset=${offset} 已超出范围。`;
+  const head = `【想去清单 · 共 ${pool.length} 条，当前展示第 ${offset + 1}–${offset + page.length} 条；传 id 可看完整备注】`;
+  const lines = page.map((w) => {
+    const brief = Array.from(w.note || '').length > 60 ? Array.from(w.note).slice(0, 60).join('') + '…' : (w.note || '');
+    return `${w.done ? '已赴约' : '想去'} · ${w.placeName}${brief ? ' ' + brief : ''}（${w.id}）`;
+  });
+  const tailParts: string[] = [];
+  if (offset + page.length < pool.length) tailParts.push(`还有 ${pool.length - offset - page.length} 条未显示，可调 limit/offset 翻页或用 query 筛选`);
+  if (!includeDone && doneCount > 0) tailParts.push(`另有 ${doneCount} 条已赴约，传 includeDone=true 可查看`);
+  return [head, ...lines].join('\n') + (tailParts.length ? `\n（${tailParts.join('；')}）` : '');
 }
 
 function interactionWords(i: OutingInteraction): string {
@@ -290,19 +330,27 @@ function interactionWords(i: OutingInteraction): string {
   return (i.action ? i.action + '，' : '') + `说：「${i.text}」`;
 }
 
-function readJournal(trips: OutingTrip[], args: Args): string {
-  const id = clean(args.id);
-  if (!id) {
-    return trips.slice(0, 10).map((t) =>
-      `${t.starred ? '★' : ''}${t.date} ${t.placeName}（${t.id}）${t.postcard}`).join('\n') || '还没有漫游手账。';
-  }
-  const trip = trips.find((t) => t.id === id);
-  if (!trip) return '未找到这趟手账。';
+function readJournal(ctx: OutingToolContext, trips: OutingTrip[], args: Args): string {
+  return readHistory('漫游手账', [
+    ...trips.map(t => ({
+      id: t.id, date: t.date, at: t.endedAt, starred: t.starred, title: t.placeName,
+      items: t.keepsakes.length ? '拾物：' + t.keepsakes.map(k => k.name).join('、') : '',
+      summary: t.postcard || t.note || t.visited.at(-1)?.moment || '',
+      keywords: [t.note, t.companion, t.postcard, ...t.keepsakes.flatMap(k => [k.name, k.story ?? '']),
+        ...t.visited.flatMap(v => [v.spot, v.moment ?? '', v.note])],
+      detail: () => tripDetail(t),
+    })),
+    ...(ctx.trips ?? []).map(t => groupHistory(t, ctx.tz, ctx.myPeerId)),
+  ], args);
+}
+
+function tripDetail(trip: OutingTrip) {
   return [
-    [trip.date, trip.placeName, trip.weatherText, trip.outfit, trip.companion, trip.mood].filter(Boolean).join(' · '),
-    trip.visited.map((v) => [v.spot, v.note].filter(Boolean).join(' ')).join(' → '),
+    [trip.date, trip.placeName + '（' + trip.id + '）', trip.weatherText, trip.outfit, trip.companion, trip.mood].filter(Boolean).join(' · '),
+    trip.visited.map((v) => [v.spot, v.moment, v.note].filter(Boolean).join(' ')).join(' → '),
     ...(trip.interactions ?? []).map((i) => `${i.spot || trip.placeName} · ${i.by === 'owner' ? trip.companion || '主人' : '我'}${interactionWords(i)}`),
     ...trip.keepsakes.map((k) => k.name + '：' + k.story),
+    '照片：' + trip.photos.length + ' 张',
     ...trip.photos.map((p) => '旅拍：' + p.angle + (p.galleryId ? '（' + p.galleryId + '）' : '')),
     trip.note, trip.postcard, `第 ${trip.visitCount} 次来，${trip.familiarity}。`,
   ].filter(Boolean).join('\n');
@@ -344,9 +392,9 @@ async function wander(ctx: OutingToolContext, state: OutingState, args: Args, at
   if (note && !step.note.split('\n').includes(note)) step.note = [step.note, note].filter(Boolean).join('\n');
   step.at = at;
   session.currentSpot = spot;
-  const phase = resolveOutingTimePhase(localParts(new Date(at), ctx.tz ?? 'Asia/Shanghai').hour);
+  const { hour } = localParts(new Date(at), ctx.tz ?? 'Asia/Shanghai');
   const { rainy } = classifyWeatherForOuting(ctx.weather);
-  const view = nextMoment(session, phase, rainy, state.footprints[place.id]?.visitCount ?? 0);
+  const view = nextMoment(session, hour, rainy, state.footprints[place.id]?.visitCount ?? 0);
   Object.assign(step, view);
   (session.usedMoments ??= []).push(view.moment);
   const left = remaining(session);
@@ -537,9 +585,9 @@ export function buildManualOutingPulse(session: OutingSession, options: OutingPu
 }
 
 function buildOutingPulse(session: OutingSession, options: OutingPulseOptions, returning: boolean) {
-  const phase = resolveOutingTimePhase(localParts(options.now, options.tz ?? 'Asia/Shanghai').hour);
+  const { hour } = localParts(options.now, options.tz ?? 'Asia/Shanghai');
   const weather = classifyWeatherForOuting(options.weather);
-  const { moment } = nextMoment(session, phase, weather.rainy, options.visits ?? 0);
+  const { moment } = nextMoment(session, hour, weather.rainy, options.visits ?? 0);
   const seen = session.visited.map((step) => step.spot);
   const left = remaining(session);
   const next = options.nextSegment;
@@ -551,7 +599,7 @@ function buildOutingPulse(session: OutingSession, options: OutingPulseOptions, r
   const text = [
     `【朝暮温 · ${away ? '离场提醒' : returning ? '返程提醒' : '途中轻唤'}】你还在「${session.placeName}」。`,
     `已逛：${seen.join('、') || '刚进门'}。还没逛：${left.join('、') || '都走过了'}。`,
-    [PHASE_LABELS[phase], weather.text, moment].filter(Boolean).join(' · '),
+    [outingTimePhaseLabel(hour), weather.text, moment].filter(Boolean).join(' · '),
     market && returning && '准备拎好购物袋，看看还有没有落下的食材。'
       + (options.builtinDiningEnabled !== false ? '还没入库的可以用 shop 放进冰箱。' : ''),
     returning ? closing : market ? '拎着菜篮用 wander 逛逛下一处摊位，也可以拍张照。' + marketPrompt(session, options.builtinDiningEnabled)
@@ -593,14 +641,15 @@ export async function handleCompanionOutingTool(ctx: OutingToolContext, args: Ar
   if (action === 'wish') return handleWish(dataDir, name, args, at);
 
   const state = readOutingState(dataDir);
-  if (action === 'journal') return readJournal(state.trips, args);
+  if (action === 'journal') return readJournal(ctx, state.trips, args);
   if (action === 'home') return home(ctx, state, args, at);
   if (action === 'wander') return wander(ctx, state, args, at);
 
   const local = localParts(now, ctx.tz ?? 'Asia/Shanghai');
   const target = action === 'places' && typeof args.at === 'string' && /^\d{2}:\d{2}$/.test(args.at) ? hmToMinutes(args.at) : null;
   const targetMinutes = target ?? local.minutes;
-  const phase = resolveOutingTimePhase(Math.floor(targetMinutes / 60));
+  const hour = Math.floor(targetMinutes / 60);
+  const phase = resolveOutingTimePhase(hour);
   const { rainy, text } = classifyWeatherForOuting(weather);
   let place = name ? findOutingPlace(dataDir, name) : undefined;
   if (action === 'places') {
@@ -628,7 +677,7 @@ export async function handleCompanionOutingTool(ctx: OutingToolContext, args: Ar
       const reference = p.sceneName ? '场景参考图「' + p.sceneName + '」' : geo?.photos?.length ? '有实景图可存为场景参考' : '';
       return [title(p, wished), p.customThemeLabel || OUTING_THEME_LABELS[p.theme], status,
         p.usage === 'market' && geo?.address, p.usage === 'market' && reference,
-        light(p, phase, rainy), familiarity(p, state)].filter(Boolean).join(' · ');
+        light(p, hour, rainy), familiarity(p, state)].filter(Boolean).join(' · ');
     });
     if (!rows.length) rows.push(market ? '没有找到已收录的买菜地点，可以从小灶菜场收录。'
       : name ? '图鉴里没有这个地点，可以用 save_place 收录。' : '这个主题还没有地点。');
@@ -658,7 +707,7 @@ export async function handleCompanionOutingTool(ctx: OutingToolContext, args: Ar
   const wardrobe = wear ? wearWardrobeOutfit(dataDir, { outfit: wear, by: 'owner', nowMs: at }).state : readWardrobeState(dataDir);
   const { scenes, outfits } = scanStudioLibrary(dataDir).byCategory;
   const scene = resolvePlaceSceneName(dataDir, place, scenes);
-  const view = light(place, phase, rainy);
+  const view = light(place, hour, rainy);
   const phaseView = place.timeVibes[phase];
   const session: OutingSession = {
     id: randomUUID(), placeId: place.id, placeName: place.name, theme: place.theme, place,
@@ -680,7 +729,7 @@ export async function handleCompanionOutingTool(ctx: OutingToolContext, args: Ar
     market && (/超市|商超/.test(place.name) ? '推上购物车，去超市采买吧。' : '拎上菜篮逛菜市场，听听摊位间的吆喝声。'),
     market && ctx.builtinDiningEnabled !== false && marketArrival(dataDir, place),
     ...wishes.map((wish) => '♡ 赴约心愿：' + [wish.placeName, wish.note].filter(Boolean).join(' · ')),
-    [PHASE_LABELS[phase], text].filter(Boolean).join(' · '),
+    [outingTimePhaseLabel(hour), text].filter(Boolean).join(' · '),
     ...new Set([view, phaseView, place.desc].filter(Boolean)),
     geo?.address && '地址：' + geo.address,
     geo?.businessHours && '营业时间：' + geo.businessHours,

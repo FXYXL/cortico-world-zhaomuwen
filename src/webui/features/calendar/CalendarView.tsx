@@ -26,10 +26,12 @@ import {
   Image as ImageIcon,
   Plus,
   RefreshCw,
+  Repeat,
   Send,
   Sparkles,
   Sun,
   Timer,
+  Users,
   UtensilsCrossed,
   Wand2,
 } from 'lucide-react';
@@ -49,17 +51,21 @@ import { CollapsibleSection } from '../../components/CollapsibleSection';
 import { MemoryCard } from '../../components/MemoryCard';
 import type { ModuleRuntimeProps } from '../../shell/types';
 import { MealReaderDialog } from '../dining/MealsTab';
-import { GiftTags, localMinute, TripMeta } from '../outing/Shared';
+import { NeighborhoodMealReaderDialog, useNeighborhoodMeals } from '../dining/NeighborhoodMeals';
+import { GiftTags, localMinute, OutingDialog, TripMeta } from '../outing/Shared';
 import { TripReaderDialog } from '../outing/Trips';
+import { NeighborhoodTripReaderDialog, useNeighborhoodTrips } from '../outing/NeighborhoodTrips';
+import type { LocalNeighborhoodMeal, LocalNeighborhoodTrip } from '../../../neighborhood/shared-types';
 import { bindBookImages } from '../../utils/bookImages';
 import { useEscapeClose } from '../../utils/hooks';
 import { fetchFullGalleryImage, getFullImageCache, getThumbCache, setThumbCache } from '../../utils/viewCache';
 import { MilestoneWall } from './MilestoneWall';
-import { collectMilestoneNotes, MilestoneDetailModal } from './MilestoneDetailModal';
+import { CollapsibleMilestoneText, collectMilestoneNotes, MilestoneDetailModal } from './MilestoneDetailModal';
 import { YearBookPanel } from '../bond/YearBookPanel';
+import { RebookPlanModal } from '../neighborhood/RebookPlanModal';
 
 type CalendarSubTab = 'month' | 'wall' | 'yearbook';
-type DetailSectionKey = 'weather' | 'focus' | 'outings' | 'dining' | 'gallery' | 'milestones' | 'todos' | 'actual' | 'plan' | 'journal' | 'memories';
+type DetailSectionKey = 'weather' | 'focus' | 'neighborhood' | 'outings' | 'dining' | 'gallery' | 'milestones' | 'todos' | 'actual' | 'plan' | 'journal' | 'memories';
 
 const WEEKDAYS_MON = ['一', '二', '三', '四', '五', '六', '日'];
 const SHOW_GRID_MEMO = 'cw.cal.showGrid';
@@ -95,6 +101,325 @@ export function DiningMark({ cell }: { cell: CalendarDaySummary }) {
   return <span title={title} aria-label={title} style={{ display: 'inline-flex', color: 'var(--cw-amber)' }}>
     <UtensilsCrossed size={13} />
   </span>;
+}
+
+const NB_PLAN_KIND_LABELS: Record<'dining' | 'outing' | 'lounge' | 'visit', string> = {
+  dining: '聚餐约定',
+  outing: '同游约定',
+  lounge: '客厅约聊',
+  visit: '串门约定',
+};
+
+const NB_PLAN_STATUS_LABELS: Record<string, string> = {
+  proposed: '商量中',
+  confirmed: '已敲定',
+  active: '进行中',
+  completed: '已赴约',
+  missed: '已错过',
+  cancelled: '已取消',
+};
+
+export function NeighborhoodDayMark({ cell }: { cell: CalendarDaySummary }) {
+  const plans = cell.neighborhoodPlanCount ?? 0;
+  const pending = cell.neighborhoodPendingRsvpCount ?? 0;
+  const meals = cell.neighborhoodMealCount ?? 0;
+  const trips = cell.neighborhoodTripCount ?? 0;
+  if (!plans && !meals && !trips) return null;
+  const parts = [
+    plans ? `邻里约定 ×${plans}${pending ? `（${pending} 待答复）` : ''}` : '',
+    meals ? `多宠聚餐 ×${meals}` : '',
+    trips ? `多宠同游 ×${trips}` : '',
+  ].filter(Boolean);
+  const title = parts.join(' · ');
+  return <span title={title} aria-label={title} style={{ display: 'inline-flex', color: pending ? 'var(--cw-rose)' : 'var(--cw-accent)' }}>
+    <Users size={13} />
+  </span>;
+}
+
+export function DayNeighborhoodSection({
+  neighborhood,
+  open,
+  onToggle,
+  ctx,
+  navigate,
+  builtins,
+  petName,
+  onChanged,
+  initialMeals,
+  initialTrips,
+  initialReading,
+}: Pick<ModuleRuntimeProps, 'ctx' | 'navigate'> & {
+  neighborhood?: CalendarDayDetailPayload['neighborhood'];
+  open: boolean;
+  onToggle: (next: boolean) => void;
+  builtins?: { dining?: boolean; outing?: boolean; room?: boolean };
+  petName?: string;
+  onChanged: () => void;
+  initialMeals?: LocalNeighborhoodMeal[];
+  initialTrips?: LocalNeighborhoodTrip[];
+  initialReading?: { kind: 'dining' | 'outing'; activityId: string };
+}) {
+  const [rsvpBusyId, setRsvpBusyId] = useState('');
+  const [rsvpNotice, setRsvpNotice] = useState('');
+  const [rsvpError, setRsvpError] = useState('');
+  const [rebook, setRebook] = useState<{ kind: 'dining' | 'outing'; activityId: string } | null>(null);
+  const [reading, setReading] = useState<{ kind: 'dining' | 'outing'; activityId: string } | null>(initialReading ?? null);
+
+  // 仅当用户真正点击翻看某篇多宠食记/手账时按需加载完整本机副本，关闭态与未点击态零额外请求。
+  const wantMeals = Boolean(neighborhood && reading?.kind === 'dining');
+  const wantTrips = Boolean(neighborhood && reading?.kind === 'outing');
+  const nbMeals = useNeighborhoodMeals(ctx, wantMeals, initialMeals);
+  const nbTrips = useNeighborhoodTrips(ctx, wantTrips, initialTrips);
+
+  if (!neighborhood) return null;
+  const total = neighborhood.plans.length + neighborhood.meals.length + neighborhood.trips.length;
+  if (!total) return null;
+
+  const readingMeal = reading?.kind === 'dining'
+    ? nbMeals.meals.find(m => m.activityId === reading.activityId || m.publicResult.activityId === reading.activityId)
+    : undefined;
+  const readingTrip = reading?.kind === 'outing'
+    ? nbTrips.trips.find(t => t.activityId === reading.activityId || t.publicResult.activityId === reading.activityId)
+    : undefined;
+
+  const openDiningPage = (activityId: string) => {
+    setReading(null);
+    if (builtins?.dining !== false) navigate('dining', { subTab: 'meals', targetId: `nb-meal-${activityId}` });
+    else navigate('neighborhood', { subTab: 'living' });
+  };
+  const openOutingPage = (activityId: string) => {
+    setReading(null);
+    if (builtins?.outing !== false) navigate('outing', { subTab: 'trips', targetId: `nb-trip-${activityId}` });
+    else navigate('neighborhood', { subTab: 'living' });
+  };
+
+  const formatNames = (list: Array<{ peerId: string; displayName: string }>) => {
+    const counts = new Map<string, number>();
+    for (const p of list) counts.set(p.displayName, (counts.get(p.displayName) ?? 0) + 1);
+    return list.map(p => ((counts.get(p.displayName) ?? 0) > 1 ? `${p.displayName}#${p.peerId.slice(0, 6)}` : p.displayName)).join('、');
+  };
+
+  const quickRsvp = async (planId: string, status: 'accepted' | 'declined') => {
+    if (rsvpBusyId) return;
+    setRsvpBusyId(planId);
+    setRsvpError('');
+    setRsvpNotice('');
+    try {
+      await ctx.invoke('neighborhood_plan_rsvp', [{ planId, status }]);
+      setRsvpNotice(status === 'accepted' ? '已答应该共同约定！' : '已婉拒该共同约定。');
+      onChanged();
+    } catch (err) {
+      setRsvpError(toErrorMessage(err));
+    } finally {
+      setRsvpBusyId('');
+    }
+  };
+
+  return <>
+    <CollapsibleSection compact title="朝暮邻里 · 共同约定与回忆" icon={<Users size={13} />}
+      count={total} open={open} onToggle={onToggle}
+      actions={<button type="button" className="cw-btn is-sm is-ghost" onClick={() => navigate('neighborhood', { subTab: 'living' })}>去邻里</button>}>
+      <div className="cw-stack-sm">
+        {rsvpNotice && <div className="cw-banner" role="status">{rsvpNotice}</div>}
+        {rsvpError && <div className="cw-banner is-error" role="alert">{rsvpError}</div>}
+        {neighborhood.plans.map(pl => {
+          const canQuickRsvp = !pl.isMine && pl.myStatus === 'invited' && (pl.status === 'proposed' || pl.status === 'confirmed');
+          return <div key={pl.planId} className="cw-card cw-stack-sm" style={{ padding: '10px 12px' }}>
+            <div className="cw-outing-row">
+              <div className="cw-chips">
+                <span className="cw-pill tone-accent">{NB_PLAN_KIND_LABELS[pl.kind]}</span>
+                <span className="cw-pill">{NB_PLAN_STATUS_LABELS[pl.status] ?? pl.status}</span>
+                <strong>{pl.startHm}–{pl.endHm} {pl.title}</strong>
+              </div>
+              <small>发起：{pl.proposerName}</small>
+            </div>
+            <small>参与伙伴：{formatNames(pl.members)}</small>
+            <div className="cw-chips">
+              {canQuickRsvp && <>
+                <button type="button" className="cw-btn is-sm is-primary" disabled={rsvpBusyId === pl.planId}
+                  onClick={() => void quickRsvp(pl.planId, 'accepted')}>答应赴约</button>
+                <button type="button" className="cw-btn is-sm is-ghost" disabled={rsvpBusyId === pl.planId}
+                  onClick={() => void quickRsvp(pl.planId, 'declined')}>婉拒</button>
+              </>}
+              <button type="button" className="cw-btn is-sm is-ghost" onClick={() => navigate('neighborhood', { subTab: 'living' })}>
+                查看约定详情 →
+              </button>
+            </div>
+          </div>;
+        })}
+        {neighborhood.meals.map(meal => <div key={`nb-meal-${meal.activityId}`} className="cw-card cw-stack-sm" style={{ padding: '10px 12px' }}>
+          <div className="cw-outing-row">
+            <div className="cw-chips">
+              <span className="cw-pill tone-warn">🏠 多宠聚餐</span>
+              <button
+                type="button"
+                className="cw-outing-link"
+                style={{ fontWeight: 700, textAlign: 'left' }}
+                onClick={() => setReading({ kind: 'dining', activityId: meal.activityId })}
+              >
+                {meal.title}
+              </button>
+            </div>
+            <small>{localMinute(meal.finishedAt)}</small>
+          </div>
+          <small>伙伴：{formatNames(meal.participants)}{meal.dishes.length ? ` · 菜单：${meal.dishes.join('、')}` : ''}</small>
+          <div className="cw-chips">
+            <button type="button" className="cw-btn is-sm" onClick={() => setReading({ kind: 'dining', activityId: meal.activityId })}>
+              查看完整食记
+            </button>
+            <button type="button" className="cw-btn is-sm is-ghost" onClick={() => setRebook({ kind: 'dining', activityId: meal.activityId })}>
+              <Repeat size={12} />再约一次
+            </button>
+          </div>
+        </div>)}
+        {neighborhood.trips.map(trip => <div key={`nb-trip-${trip.activityId}`} className="cw-card cw-stack-sm" style={{ padding: '10px 12px' }}>
+          <div className="cw-outing-row">
+            <div className="cw-chips">
+              <span className="cw-pill tone-ok">🏠 多宠同游</span>
+              <button
+                type="button"
+                className="cw-outing-link"
+                style={{ fontWeight: 700, textAlign: 'left' }}
+                onClick={() => setReading({ kind: 'outing', activityId: trip.activityId })}
+              >
+                {trip.title} · {trip.placeName}
+              </button>
+            </div>
+            <small>{localMinute(trip.finishedAt)}</small>
+          </div>
+          <small>伙伴：{formatNames(trip.participants)}{trip.spots.length ? ` · 路线：${trip.spots.join(' → ')}` : ''}</small>
+          <div className="cw-chips">
+            <button type="button" className="cw-btn is-sm" onClick={() => setReading({ kind: 'outing', activityId: trip.activityId })}>
+              查看完整手账
+            </button>
+            <button type="button" className="cw-btn is-sm is-ghost" onClick={() => setRebook({ kind: 'outing', activityId: trip.activityId })}>
+              <Repeat size={12} />再约一次
+            </button>
+          </div>
+        </div>)}
+      </div>
+    </CollapsibleSection>
+    {reading?.kind === 'dining' && (
+      readingMeal ? (
+        <NeighborhoodMealReaderDialog
+          key={readingMeal.activityId}
+          ctx={ctx}
+          petName={petName}
+          meal={readingMeal}
+          busy={nbMeals.busy}
+          notice={nbMeals.notice}
+          error={nbMeals.error}
+          diningEnabled={builtins?.dining !== false}
+          close={() => setReading(null)}
+          save={async patch => {
+            const ok = await nbMeals.save(patch);
+            if (ok) onChanged();
+            return ok;
+          }}
+          remove={async () => {
+            const ok = await nbMeals.remove(readingMeal.activityId);
+            if (ok) {
+              setReading(null);
+              onChanged();
+            }
+            return ok;
+          }}
+          leaveOwner={dishName => nbMeals.leaveOwner(readingMeal.activityId, dishName)}
+          saveRecipe={dishName => nbMeals.saveRecipe(readingMeal.activityId, dishName)}
+          onRebook={() => {
+            setReading(null);
+            setRebook({ kind: 'dining', activityId: readingMeal.activityId });
+          }}
+          onOpenDining={() => openDiningPage(readingMeal.activityId)}
+        />
+      ) : (
+        <OutingDialog title="多宠聚餐食记" variant="is-letter" close={() => setReading(null)}>
+          <div className="cw-outing-letter cw-stack-sm">
+            {!nbMeals.loaded ? (
+              <div className="cw-empty">正在翻开这篇多宠聚餐食记…</div>
+            ) : (
+              <>
+                {nbMeals.error && <div className="cw-banner is-error" role="alert">{nbMeals.error}</div>}
+                <div className="cw-empty">本机暂未找到对应的完整食记副本（可能已删除或超过本地留存上限）。</div>
+                <div className="cw-chips">
+                  <button type="button" className="cw-btn is-sm" onClick={() => openDiningPage(reading.activityId)}>
+                    去朝暮小灶页查看 →
+                  </button>
+                </div>
+              </>
+            )}
+          </div>
+        </OutingDialog>
+      )
+    )}
+    {reading?.kind === 'outing' && (
+      readingTrip ? (
+        <NeighborhoodTripReaderDialog
+          key={readingTrip.activityId}
+          ctx={ctx}
+          petName={petName}
+          trip={readingTrip}
+          busy={nbTrips.busy}
+          notice={nbTrips.notice}
+          error={nbTrips.error}
+          canPlaceRoom={builtins?.room !== false}
+          close={() => setReading(null)}
+          save={async patch => {
+            const ok = await nbTrips.save(patch);
+            if (ok) onChanged();
+            return ok;
+          }}
+          promoteMilestone={async () => {
+            await nbTrips.promoteMilestone(readingTrip.activityId);
+            onChanged();
+          }}
+          placeKeepsake={(idx, name) => nbTrips.placeKeepsake(readingTrip.activityId, idx, name)}
+          remove={async () => {
+            const ok = await nbTrips.remove(readingTrip);
+            if (ok) {
+              setReading(null);
+              onChanged();
+            }
+            return ok;
+          }}
+          onRebook={() => {
+            setReading(null);
+            setRebook({ kind: 'outing', activityId: readingTrip.activityId });
+          }}
+          onOpenOuting={() => openOutingPage(readingTrip.activityId)}
+        />
+      ) : (
+        <OutingDialog title="多宠同游手账" variant="is-letter" close={() => setReading(null)}>
+          <div className="cw-outing-letter cw-stack-sm">
+            {!nbTrips.loaded ? (
+              <div className="cw-empty">正在翻开这篇多宠同游手账…</div>
+            ) : (
+              <>
+                {nbTrips.error && <div className="cw-banner is-error" role="alert">{nbTrips.error}</div>}
+                <div className="cw-empty">本机暂未找到对应的完整手账副本（可能已删除或超过本地留存上限）。</div>
+                <div className="cw-chips">
+                  <button type="button" className="cw-btn is-sm" onClick={() => openOutingPage(reading.activityId)}>
+                    去漫游手账页查看 →
+                  </button>
+                </div>
+              </>
+            )}
+          </div>
+        </OutingDialog>
+      )
+    )}
+    {rebook && (
+      <RebookPlanModal
+        key={`${rebook.kind}:${rebook.activityId}`}
+        ctx={ctx}
+        kind={rebook.kind}
+        activityId={rebook.activityId}
+        onClose={() => setRebook(null)}
+        onProposed={() => onChanged()}
+        onOpenPlans={() => navigate('neighborhood', { subTab: 'living' })}
+      />
+    )}
+  </>;
 }
 
 export function DayMealsSection({ meals, open, onToggle, ctx, petName, navigate }: Pick<ModuleRuntimeProps, 'ctx' | 'navigate'> & {
@@ -377,6 +702,8 @@ export function CalendarView({
         return Boolean(dayDetail.weather);
       case 'focus':
         return Boolean(dayDetail.focus);
+      case 'neighborhood':
+        return Boolean(dayDetail.neighborhood);
       case 'gallery':
         return (dayDetail.gallery?.length ?? 0) > 0;
       case 'milestones':
@@ -405,6 +732,7 @@ export function CalendarView({
     setSectionOpenMap({
       weather: open,
       focus: open,
+      neighborhood: open,
       outings: open,
       dining: open,
       gallery: open,
@@ -605,7 +933,7 @@ export function CalendarView({
 
       {/* 子页签 2：纪念墙 / 子页签 3：时光年鉴 */}
       {subTab === 'yearbook' ? (
-        <YearBookPanel ctx={ctx} petName={petName} />
+        <YearBookPanel ctx={ctx} petName={petName} neighborhoodEnabled={dashboard?.builtins?.neighborhood === true} />
       ) : subTab === 'wall' ? (
         <MilestoneWall
           ctx={ctx}
@@ -701,6 +1029,11 @@ export function CalendarView({
                   <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
                     <UtensilsCrossed size={12} style={{ color: 'var(--cw-amber)' }} /> 食记
                   </span>
+                  {dashboard?.builtins?.neighborhood === true && (
+                    <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+                      <Users size={12} style={{ color: 'var(--cw-accent)' }} /> 邻里
+                    </span>
+                  )}
                   <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
                     <Timer size={12} style={{ color: 'var(--cw-accent)' }} /> 专注
                   </span>
@@ -795,6 +1128,7 @@ export function CalendarView({
                             </span>
                           )}
                           <DiningMark cell={cell} />
+                          <NeighborhoodDayMark cell={cell} />
                           {cell.focusMinutes !== undefined && <span title={`专注 ${cell.focusMinutes} 分钟`}
                             aria-label={`专注 ${cell.focusMinutes} 分钟`} style={{ color: 'var(--cw-accent)' }}>⏱</span>}
                           {cell.actualCount > 0 && (
@@ -1024,6 +1358,23 @@ export function CalendarView({
                   <DayMealsSection key={selectedDate} ctx={ctx} petName={petName} navigate={navigate}
                     meals={dayDetail.meals} open={isSectionOpen('dining')}
                     onToggle={(next) => setSectionOpenMap((prev) => ({ ...prev, dining: next }))} />
+
+                  {dashboard?.builtins?.neighborhood === true && (
+                    <DayNeighborhoodSection
+                      key={`nb-${selectedDate}`}
+                      ctx={ctx}
+                      navigate={navigate}
+                      petName={petName}
+                      neighborhood={dayDetail.neighborhood}
+                      builtins={dashboard?.builtins}
+                      open={isSectionOpen('neighborhood')}
+                      onToggle={(next) => setSectionOpenMap((prev) => ({ ...prev, neighborhood: next }))}
+                      onChanged={() => {
+                        void loadMonth(month);
+                        void loadDay(selectedDate);
+                      }}
+                    />
+                  )}
 
                   {/* 1.5 当日相册照片 */}
                   {(dayDetail.gallery?.length ?? 0) > 0 && (
@@ -1317,7 +1668,7 @@ export function CalendarView({
                                       )}
                                       {n.dateLabel && <span style={{ fontWeight: 400, opacity: 0.72 }}>{n.dateLabel}</span>}
                                     </div>
-                                    <div style={{ fontSize: 12.5, whiteSpace: 'pre-wrap' }}>{n.text}</div>
+                                    <CollapsibleMilestoneText text={n.text} compact />
                                   </div>
                                   {notes.length > 2 && idx === 0 && (
                                     <button

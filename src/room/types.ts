@@ -175,6 +175,9 @@ export interface RoomNote {
   by: 'owner' | 'companion';
   text: string;
   at: number;
+  source?: 'neighborhood_visit';
+  guestPeerId?: string;
+  guestName?: string;
 }
 
 /** 单个房间的独立配置视图（主房 id='main'，其余由用户自由创建，最多共 8 间）。 */
@@ -320,6 +323,13 @@ export interface RoomSnapshot {
     activity: string;
     location: string;
     awayNote?: string;
+    visiting?: {
+      visitId: string;
+      peerId: string;
+      displayName: string;
+      roomName: string;
+      enteredAt: number;
+    };
     source: 'manual' | 'schedule' | 'state';
   };
   sprite: {
@@ -388,8 +398,17 @@ export interface RoomNowPreview {
   pose: StudioChibiPose;
   statusText: string;
   awayNote?: string;
+  visiting?: {
+    visitId: string;
+    peerId: string;
+    displayName: string;
+    roomName: string;
+    enteredAt: number;
+  };
   latestNoteText?: string;
   latestNoteBy?: 'owner' | 'companion';
+  latestNoteSource?: 'neighborhood_visit';
+  latestNoteGuestName?: string;
   spriteDataUrl?: string;
   frameDataUrl?: string;
   backgroundDataUrl?: string;

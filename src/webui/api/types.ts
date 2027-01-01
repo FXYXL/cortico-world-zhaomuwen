@@ -12,6 +12,8 @@ import type {
 import type { FocusFinish, FocusRecord, FocusSession, FocusStart } from '../../life/focus-types.ts';
 import type { CalendarOutingItem } from '../../life/types.ts';
 import type { BondPanelMethods } from '../../life/bond-types.ts';
+import type { NeighborhoodMethods } from '../../neighborhood/shared-types.ts';
+export type { NeighborhoodMethods, NeighborhoodStreamFrame } from '../../neighborhood/shared-types.ts';
 import type {
   OutingActionResult, OutingInteraction, OutingKeepsakeSpec, OutingNearbyMapInput, OutingNearbyMapResult,
   OutingNearbySearchInput, OutingNearbySearchResult, OutingPoiPhotosResult, OutingOverviewPayload, OutingPlace,
@@ -307,6 +309,13 @@ export interface WebUiPanelContext {
   readonly language?: string;
   readonly root: HTMLElement;
   readonly signal: AbortSignal;
+  stream?(handlers: {
+    open?(): void;
+    message(text: string): void;
+    close?(willRetry: boolean): void;
+  }): Disposable;
+  invoke<K extends keyof NeighborhoodMethods>(method: K, ...args: {} extends NeighborhoodMethods[K][0]
+    ? [args?: [NeighborhoodMethods[K][0]]] : [args: [NeighborhoodMethods[K][0]]]): Promise<NeighborhoodMethods[K][1]>;
   invoke<K extends keyof FocusPanelInputs>(method: K, ...args: {} extends FocusPanelInputs[K]
     ? [args?: [FocusPanelInputs[K]]] : [args: [FocusPanelInputs[K]]]): Promise<FocusOverview>;
   invoke(method: 'todos_toggle', args: [{ id: string; done?: boolean }]): Promise<TodosListPayload>;
@@ -704,6 +713,7 @@ export interface DashboardData {
     room3d?: boolean;
     room3dInNow?: boolean;
     roomShowInNow?: boolean;
+    neighborhood?: boolean;
   };
   diningNow?: DiningSession['stage'] | 'leftover';
   diningNowDetail?: {
@@ -720,6 +730,8 @@ export interface DashboardData {
     isMarket?: boolean;
   } | null;
   wardrobeNow?: WardrobeState | null;
+  roomSpotLabels?: Record<string, string>;
+  roomPoseLabels?: Record<string, string>;
   roomLive?: RoomLiveSync;
   roomPreview?: RoomNowPreview | null;
   roomUnreadNotesCount?: number;
@@ -909,6 +921,50 @@ export interface LifeCapabilitiesConfig {
 
 export type ReminderStylePreset = 'quiet' | 'daily' | 'lively';
 
+export interface PlanContextSectionsConfig {
+  dayTypeAndWeight: boolean;
+  holidayAndSpecial: boolean;
+  upcomingMilestones: boolean;
+  weather: boolean;
+  recentEmotion: boolean;
+  recentMemories: boolean;
+  onThisDayMemories: boolean;
+  recentActuals: boolean;
+  dueTodos: boolean;
+  preferences: boolean;
+  capabilityTools: boolean;
+  suggestedActions: boolean;
+  neighborhood: boolean;
+}
+
+export interface PlanContextLimitsConfig {
+  recentMemories: number;
+  onThisDayMemories: number;
+  recentActuals: number;
+  dueTodos: number;
+  preferences: number;
+  suggestedActions: number;
+  upcomingMilestones: number;
+}
+
+export interface PlanContextConfig {
+  sections: PlanContextSectionsConfig;
+  limits: PlanContextLimitsConfig;
+  standingPrompt: string;
+}
+
+export interface PlanContextPreviewPayload {
+  date: string;
+  weekday: string;
+  dayTypeName: string;
+  text: string;
+  charCount: number;
+  lineCount: number;
+  estimatedTokens: number;
+  neighborhoodEnabled: boolean;
+  appointmentCount: number;
+}
+
 export interface LifeOverviewPayload {
   today: string;
   todayWeekday: string;
@@ -921,6 +977,9 @@ export interface LifeOverviewPayload {
   todayWeights: DynamicWeightEntry[];
   tomorrowWeights: DynamicWeightEntry[];
   capabilities: LifeCapabilitiesConfig;
+  planContextConfig?: PlanContextConfig;
+  todayNeighborhoodPlans?: CalendarNeighborhoodPlanItem[];
+  tomorrowNeighborhoodPlans?: CalendarNeighborhoodPlanItem[];
   builtinFlags?: {
     dining?: boolean;
     outing?: boolean;
@@ -928,6 +987,7 @@ export interface LifeOverviewPayload {
     wardrobe?: boolean;
     imggen?: boolean;
     room?: boolean;
+    neighborhood?: boolean;
   };
   rhythmConfig: {
     lifeEngineEnabled: boolean;
@@ -1048,6 +1108,45 @@ export interface JournalConfigPayload {
   contextChars: number;
 }
 
+export interface CalendarNeighborhoodPlanItem {
+  planId: string;
+  date: string;
+  startHm: string;
+  endHm: string;
+  kind: 'dining' | 'outing' | 'lounge' | 'visit';
+  title: string;
+  status: 'proposed' | 'confirmed' | 'active' | 'completed' | 'missed' | 'cancelled';
+  proposerId: string;
+  proposerName: string;
+  isMine: boolean;
+  myStatus?: 'invited' | 'accepted' | 'reschedule' | 'declined';
+  members: Array<{ peerId: string; displayName: string; status: 'invited' | 'accepted' | 'reschedule' | 'declined' }>;
+}
+
+export interface CalendarNeighborhoodMealItem {
+  activityId: string;
+  title: string;
+  mode: 'cook' | 'delivery' | 'dine_out';
+  finishedAt: number;
+  dishes: string[];
+  participants: Array<{ peerId: string; displayName: string }>;
+}
+
+export interface CalendarNeighborhoodTripItem {
+  activityId: string;
+  title: string;
+  placeName: string;
+  finishedAt: number;
+  spots: string[];
+  participants: Array<{ peerId: string; displayName: string }>;
+}
+
+export interface CalendarNeighborhoodDayData {
+  plans: CalendarNeighborhoodPlanItem[];
+  meals: CalendarNeighborhoodMealItem[];
+  trips: CalendarNeighborhoodTripItem[];
+}
+
 export interface CalendarDaySummary {
   focusMinutes?: number;
   diningCount?: number;
@@ -1055,6 +1154,10 @@ export interface CalendarDaySummary {
   outingCount?: number;
   outingPlaces?: string[];
   outingCompanions?: string[];
+  neighborhoodPlanCount?: number;
+  neighborhoodPendingRsvpCount?: number;
+  neighborhoodMealCount?: number;
+  neighborhoodTripCount?: number;
   date: string;
   dayTypeName: string;
   dayTypeId: string;
@@ -1126,6 +1229,7 @@ export interface CalendarDayDetailPayload {
   gallery?: CalendarGalleryItem[];
   meals?: DiningMealRecord[];
   outings?: CalendarOutingItem[];
+  neighborhood?: CalendarNeighborhoodDayData;
 }
 
 export type StudioLibraryCategory = 'outfits' | 'characters' | 'scenes' | 'props';
@@ -1135,6 +1239,8 @@ export interface StudioLoraBinding {
   strength?: number;
   trigger?: string;
 }
+
+export type StudioLoraArchBinding = StudioLoraBinding | StudioLoraBinding[];
 
 export interface StudioCustomChibiPose {
   id: string;
@@ -1156,7 +1262,8 @@ export interface StudioLibraryEntry {
   expressions: string;
   defaultOutfit: string;
   outfitByContext: Record<string, string>;
-  loras: Record<string, StudioLoraBinding>;
+  loras: Record<string, StudioLoraArchBinding>;
+  memberCharacters?: string[];
   cover: string;
   images: string[];
   chibiSprites?: Record<string, string>;
@@ -1406,6 +1513,7 @@ export interface StudioImggenSettings {
   comfyAsyncTool: boolean;
   cloudAsyncTool: boolean;
   comfyFreeBeforeArchSwitch: boolean;
+  comfyIdleFreeMinutes?: number;
   comfyRestartOnArchSwitch: boolean;
   comfyAutoStart: boolean;
   comfyLaunchCommand: string;
@@ -1430,7 +1538,7 @@ export interface StudioPresetItem {
 
 export type StudioPresets = Record<PresetGroup, StudioPresetItem[]>;
 
-export type StudioGalleryCategory = 'photo' | 'chibi' | 'room_object' | 'room_bg';
+export type StudioGalleryCategory = 'photo' | 'chibi' | 'room_object' | 'room_bg' | 'neighborhood';
 
 export interface StudioGalleryRecord {
   ownerNote?: string;
@@ -1535,7 +1643,10 @@ export interface StudioImggenOverviewPayload {
   comfyWorkflows?: StudioComfyWorkflowMeta[];
   comfyQueue?: ComfyQueueSnapshot;
   loraCatalog?: StudioLoraCatalog;
-  libraryOptions: Record<StudioLibraryCategory, Array<{ id: string; name: string; hasImage: boolean }>>;
+  libraryOptions: Record<
+    StudioLibraryCategory,
+    Array<{ id: string; name: string; hasImage: boolean; isMulti?: boolean; memberCount?: number }>
+  >;
 }
 
 export type StudioImggenOverview = StudioImggenOverviewPayload;
@@ -1651,6 +1762,9 @@ export interface RoomNote {
   by: 'owner' | 'companion';
   text: string;
   at: number;
+  source?: 'neighborhood_visit';
+  guestPeerId?: string;
+  guestName?: string;
 }
 
 export interface RoomSpace {
@@ -1762,6 +1876,13 @@ export interface RoomSnapshot {
     activity: string;
     location: string;
     awayNote?: string;
+    visiting?: {
+      visitId: string;
+      peerId: string;
+      displayName: string;
+      roomName: string;
+      enteredAt: number;
+    };
     source: 'manual' | 'schedule' | 'state';
   };
   sprite: {
@@ -1927,8 +2048,17 @@ export interface RoomNowPreview {
   pose: StudioChibiPose;
   statusText: string;
   awayNote?: string;
+  visiting?: {
+    visitId: string;
+    peerId: string;
+    displayName: string;
+    roomName: string;
+    enteredAt: number;
+  };
   latestNoteText?: string;
   latestNoteBy?: 'owner' | 'companion';
+  latestNoteSource?: 'neighborhood_visit';
+  latestNoteGuestName?: string;
   spriteDataUrl?: string;
   frameDataUrl?: string;
   backgroundDataUrl?: string;

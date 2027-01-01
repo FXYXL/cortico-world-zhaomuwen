@@ -1,5 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { CookingPot, Heart, LockKeyhole, Plus, Sparkles, Star, Sticker, Upload } from 'lucide-react';
+import { CookingPot, Heart, LockKeyhole, Mail, Plus, Sparkles, Star, Sticker, Upload, Users } from 'lucide-react';
+import type { NeighborhoodRecipePreview, SharedDiningMode } from '../../../neighborhood/shared-types.ts';
+import { RecipeCardPreview } from '../neighborhood/MailboxView.tsx';
+import { Avatar } from '../neighborhood/shared.tsx';
 import { DINING_SLOTS, TASTE_AXES, TASTE_LABELS } from '../../../dining/types.ts';
 import type { DiningDish, DiningMenuInput, DiningMenuResult, DishStats, TasteAxis } from '../../api/types.ts';
 import { toErrorMessage } from '../../api/client.ts';
@@ -111,9 +114,66 @@ function DishSticker({ ctx, data, run, imggen, busy, dish, hasSticker }: DiningP
 }
 
 export function DishDetail(props: DiningProps & { dish: DiningDish; stats?: DishStats; stickerUrl?: string; close: () => void }) {
-  const { ctx, data, dish, stats: passedStats, close, edit, start, busy, run, petName, basket = [], addToBasket, removeFromBasket } = props;
+  const { ctx, data, dish, stats: passedStats, close, edit, start, busy, run, petName, basket = [], addToBasket, removeFromBasket, neighborhood, switchToTable } = props;
   const [preview, setPreview] = useState(false);
   const [leaving, setLeaving] = useState(false);
+  const [invitingNb, setInvitingNb] = useState(false);
+  const [nbPeers, setNbPeers] = useState<string[]>([]);
+  const [nbMode, setNbMode] = useState<SharedDiningMode>('cook');
+  const [nbPlaceName, setNbPlaceName] = useState('');
+  const [nbDeliveryNote, setNbDeliveryNote] = useState('');
+  const [nbBusy, setNbBusy] = useState(false);
+  const [nbError, setNbError] = useState('');
+  const [mailRecipeOpen, setMailRecipeOpen] = useState(false);
+  const [mailRecipePreview, setMailRecipePreview] = useState<NeighborhoodRecipePreview | null>(null);
+  const [mailRecipePeers, setMailRecipePeers] = useState<string[]>([]);
+  const [mailRecipeBody, setMailRecipeBody] = useState('');
+  const [mailRecipeBusy, setMailRecipeBusy] = useState(false);
+  const [mailRecipeError, setMailRecipeError] = useState('');
+  const [mailRecipeBatch, setMailRecipeBatch] = useState<Array<{ peerId: string; name: string; ok: boolean; error?: string }>>([]);
+  const [mailRecipeOpId, setMailRecipeOpId] = useState('');
+  const nbSnapshot = neighborhood?.snapshot;
+  const nbBindings = nbSnapshot?.bindings ?? [];
+  const sharedPeers = nbSnapshot?.dining?.sharedPeers ?? [];
+  const newMailOp = () => (typeof crypto !== 'undefined' && crypto.randomUUID
+    ? crypto.randomUUID() : `dishmail-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`);
+  const sendDishRecipeTo = async (targets: string[]) => {
+    if (!mailRecipePreview) return;
+    setMailRecipeBusy(true);
+    setMailRecipeError('');
+    const opId = mailRecipeOpId || newMailOp();
+    if (!mailRecipeOpId) setMailRecipeOpId(opId);
+    const byPeer = new Map(mailRecipeBatch.map(item => [item.peerId, item]));
+    const todo = targets.filter(pid => !byPeer.get(pid)?.ok);
+    try {
+      for (const pid of todo) {
+        const name = nbBindings.find(b => b.peerId === pid)?.displayName ?? '邻居';
+        try {
+          await ctx.invoke('neighborhood_mail_send', [{
+            peerId: pid,
+            kind: 'postcard',
+            title: Array.from('手抄菜谱 · ' + mailRecipePreview.card.name).slice(0, 40).join(''),
+            body: Array.from(mailRecipeBody.trim()).slice(0, 300).join(''),
+            paper: 'cream',
+            seal: 'wax_red',
+            recipeDishId: dish.id,
+            recipePreviewHash: mailRecipePreview.previewHash,
+            clientRequestId: `${opId}:${pid}`,
+          }]);
+          byPeer.set(pid, { peerId: pid, name, ok: true });
+        } catch (err) {
+          byPeer.set(pid, { peerId: pid, name, ok: false, error: toErrorMessage(err) });
+        }
+      }
+      await neighborhood?.refresh();
+      setMailRecipeBatch([...byPeer.values()]);
+    } finally {
+      setMailRecipeBusy(false);
+    }
+  };
+  const nbActive = nbSnapshot?.dining?.active;
+  const nbPending = nbSnapshot?.dining?.pending;
+  const selectedNbPeers = nbPeers.filter(id => sharedPeers.some(p => p.peerId === id));
   const sticker = data.stickerUrls?.[dish.id] ?? props.stickerUrl;
   const stats = data.dishStats?.[dish.id] ?? passedStats;
   const found = data.unlockedSecrets[dish.id];
@@ -177,11 +237,172 @@ export function DishDetail(props: DiningProps & { dish: DiningDish; stats?: Dish
       <button className="cw-btn is-sm is-primary" disabled={busy || !!data.session} onClick={() => start({ dish: dish.name })}>
         <CookingPot size={14} />{found ? '立刻再做' : '立刻下厨'}</button>
       <button className="cw-btn is-sm" disabled={busy || !!data.session} onClick={() => start({ dish: dish.name, mode: 'delivery' })}>叫这份外卖</button>
+      {nbActive && nbActive.dishes.length < 6 && (
+        <button type="button" className="cw-btn is-sm is-primary" disabled={busy || nbBusy} onClick={async () => {
+          setNbBusy(true);
+          setNbError('');
+          try {
+            const flavor = dish.flavors.slice(0, 3).join('、').slice(0, 24);
+            await ctx.invoke('neighborhood_dining_add_dish', [{
+              activityId: nbActive.activityId,
+              expectedRevision: nbActive.revision,
+              dish: { name: dish.name.slice(0, 24), ...(flavor ? { flavor } : {}) },
+            }]);
+            await neighborhood?.refresh();
+            close();
+            switchToTable?.();
+          } catch (err) {
+            setNbError(toErrorMessage(err));
+          } finally {
+            setNbBusy(false);
+          }
+        }}>
+          <Plus size={14} />加到当前多宠餐桌
+        </button>
+      )}
+      {!nbActive && !nbPending && sharedPeers.length > 0 && (
+        <button type="button" className="cw-btn is-sm" disabled={busy || nbBusy} aria-expanded={invitingNb}
+          onClick={() => {
+            setInvitingNb(v => !v);
+            if (!nbPeers.length && sharedPeers.length === 1) setNbPeers([sharedPeers[0].peerId]);
+          }}>
+          <Users size={14} />邀邻居一起做 / 吃
+        </button>
+      )}
       <button type="button" className="cw-btn is-sm" disabled={busy} aria-expanded={leaving}
         onClick={() => setLeaving(v => !v)}>🍱 留一份给她</button>
+      {!found && nbBindings.length > 0 && !nbSnapshot?.paused && !nbSnapshot?.conflict && (
+        <button type="button" className="cw-btn is-sm" disabled={busy || mailRecipeBusy} aria-expanded={mailRecipeOpen}
+          onClick={async () => {
+            const next = !mailRecipeOpen;
+            setMailRecipeOpen(next);
+            setMailRecipeError('');
+            setMailRecipeBatch([]);
+            setMailRecipeOpId('');
+            if (!next) return;
+            if (!mailRecipePeers.length) setMailRecipePeers([nbBindings[0].peerId]);
+            if (!mailRecipeBody) setMailRecipeBody(`刚整理好「${dish.name}」的手抄做法，寄给你一起学做呀～`);
+            setMailRecipePreview(null);
+            setMailRecipeBusy(true);
+            try {
+              const res = await ctx.invoke<NeighborhoodRecipePreview>('neighborhood_recipe_preview', [{ dishId: dish.id }]);
+              setMailRecipePreview(res);
+            } catch (err) {
+              setMailRecipeError(toErrorMessage(err));
+            } finally {
+              setMailRecipeBusy(false);
+            }
+          }}>
+          <Mail size={14} />寄给邻居学做
+        </button>
+      )}
       <button className="cw-btn is-sm" disabled={busy || wanted} onClick={() => run('dining_wish_add', { dish: dish.name }, '已加入馋虫清单。')}>
         {wanted ? '已在清单' : '加入馋虫清单'}</button>
     </div>
+    {mailRecipeOpen && !found && nbBindings.length > 0 && <div className="cw-card cw-stack-sm">
+      <strong><Mail size={14} style={{ verticalAlign: '-2px', marginRight: 4 }} />通过红邮筒寄出手抄菜谱卡</strong>
+      {mailRecipeError && <small role="alert" style={{ color: 'var(--cw-danger)' }}>{mailRecipeError}</small>}
+      {mailRecipePreview && <RecipeCardPreview card={mailRecipePreview.card} warnings={mailRecipePreview.warnings} />}
+      {mailRecipePreview && <>
+        <div className="cw-chips">
+          <small>寄给邻居：</small>
+          {nbBindings.map(p => {
+            const checked = mailRecipePeers.includes(p.peerId);
+            return <button key={p.peerId} type="button" className="cw-chip" aria-pressed={checked}
+              onClick={() => {
+                setMailRecipePeers(checked ? mailRecipePeers.filter(id => id !== p.peerId) : [...mailRecipePeers, p.peerId]);
+                setMailRecipeBatch([]);
+                setMailRecipeOpId('');
+              }}>
+              <Avatar pet={p} />{checked ? '✓ ' : '＋ '}{p.displayName}
+            </button>;
+          })}
+        </div>
+        <input
+          className="cw-input"
+          maxLength={200}
+          placeholder="给邻居捎句话…"
+          value={mailRecipeBody}
+          onChange={e => {
+            setMailRecipeBody(e.target.value);
+            setMailRecipeBatch([]);
+            setMailRecipeOpId('');
+          }}
+        />
+        <div className="cw-chips">
+          <button
+            type="button"
+            className="cw-btn is-sm is-primary"
+            disabled={mailRecipeBusy || !mailRecipePeers.length || !mailRecipeBody.trim()}
+            onClick={() => void sendDishRecipeTo(mailRecipePeers)}
+          >
+            {mailRecipeBusy ? '寄送中…' : `寄出手抄菜谱（${mailRecipePeers.length} 位）`}
+          </button>
+          <button type="button" className="cw-btn is-sm is-ghost" disabled={mailRecipeBusy} onClick={() => setMailRecipeOpen(false)}>收起</button>
+        </div>
+      </>}
+      {mailRecipeBatch.length > 0 && <div className="cw-stack-sm" role="status">
+        {mailRecipeBatch.map(r => (
+          <div key={r.peerId} className="cw-nb-between">
+            <small>{r.name}：{r.ok ? '✓ 已寄出' : '✗ ' + (r.error || '投递失败')}</small>
+            {!r.ok && <button type="button" className="cw-btn is-sm" disabled={mailRecipeBusy}
+              onClick={() => void sendDishRecipeTo([r.peerId])}>重试</button>}
+          </div>
+        ))}
+      </div>}
+    </div>}
+    {nbError && !invitingNb && <div role="alert" className="cw-banner is-error">{nbError}</div>}
+    {invitingNb && !nbActive && !nbPending && sharedPeers.length > 0 && <div className="cw-card cw-stack-sm">
+      <div className="cw-chips">
+        <small>选择伙伴：</small>
+        {sharedPeers.map(p => {
+          const checked = selectedNbPeers.includes(p.peerId);
+          return <button key={p.peerId} type="button" className="cw-chip" aria-pressed={checked}
+            onClick={() => setNbPeers(checked ? selectedNbPeers.filter(id => id !== p.peerId) : [...selectedNbPeers, p.peerId])}>
+            <Avatar pet={p} />{checked ? '✓ ' : '＋ '}{p.displayName}
+          </button>;
+        })}
+      </div>
+      <div className="cw-chips">
+        <small>聚餐方式：</small>
+        {([['cook', '自己下厨'], ['delivery', '叫外卖'], ['dine_out', '外面吃一顿']] as const).map(([m, label]) => (
+          <button key={m} type="button" className="cw-chip" aria-pressed={nbMode === m} onClick={() => setNbMode(m)}>{label}</button>
+        ))}
+        <button type="button" className="cw-btn is-sm is-primary" disabled={busy || nbBusy || !selectedNbPeers.length}
+          onClick={async () => {
+            setNbBusy(true);
+            setNbError('');
+            try {
+              const flavor = dish.flavors.slice(0, 3).join('、').slice(0, 24);
+              await ctx.invoke('neighborhood_dining_create', [{
+                peerIds: selectedNbPeers,
+                title: `${nbMode === 'cook' ? '一起做' : nbMode === 'delivery' ? '一起点' : '一起吃'} · ${dish.name}`.slice(0, 60),
+                dishes: [{ name: dish.name.slice(0, 24), ...(flavor ? { flavor } : {}) }],
+                mode: nbMode,
+                ownerJoined: true,
+                ...(nbMode === 'dine_out' && nbPlaceName.trim() ? { placeName: nbPlaceName.trim().slice(0, 60) } : {}),
+                ...(nbMode === 'delivery' && nbDeliveryNote.trim() ? { deliveryNote: nbDeliveryNote.trim().slice(0, 200) } : {}),
+              }]);
+              await neighborhood?.refresh();
+              close();
+              switchToTable?.();
+            } catch (err) {
+              setNbError(toErrorMessage(err));
+            } finally {
+              setNbBusy(false);
+            }
+          }}>发出多宠聚餐邀请</button>
+      </div>
+      {nbMode === 'delivery' && (
+        <input className="cw-input" maxLength={200} placeholder="外卖备注（选填，最多 200 字，如少油/分装）"
+          value={nbDeliveryNote} onChange={e => setNbDeliveryNote(e.target.value)} />
+      )}
+      {nbMode === 'dine_out' && (
+        <input className="cw-input" maxLength={60} placeholder="去哪家店吃（选填，最多 60 字）"
+          value={nbPlaceName} onChange={e => setNbPlaceName(e.target.value)} />
+      )}
+      {nbError && <small role="alert" style={{ color: 'var(--cw-danger)' }}>{nbError}</small>}
+    </div>}
     {leaving && <LeaveLeftoverForm ctx={ctx} data={data} run={run} busy={busy} petName={petName} initialDish={dish.name}
       onDone={() => setLeaving(false)} onCancel={() => setLeaving(false)} />}
     {data.session && <small>餐桌正开着，可以直接点「加到当前餐桌」加一道菜。</small>}

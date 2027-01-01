@@ -326,7 +326,8 @@ export function ProactivePanel({ ctx }: { ctx: WebUiPanelContext }) {
         const label = typeof obj.label === 'string' && obj.label.trim() ? obj.label.trim() : id;
         const status = typeof obj.status === 'string' ? obj.status : 'unknown';
         const tools = Array.isArray(obj.tools)
-          ? obj.tools.map((t) => (typeof t === 'string' ? t : typeof (t as { name?: unknown })?.name === 'string' ? String((t as { name: string }).name) : '')).filter(Boolean)
+          ? obj.tools.map((t) => (typeof t === 'string' ? t : typeof (t as { name?: unknown })?.name === 'string' ? String((t as { name: string }).name) : ''))
+            .filter(name => name && name !== 'companion_lounge_publish')
           : [];
         if (tools.length > 0) parsed.push({ id, label, status, tools });
       }

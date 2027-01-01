@@ -9,6 +9,8 @@ import type { OutingProps } from './OutingView.tsx';
 import { toErrorMessage } from '../../api/client.ts';
 import { departureMode, focusOutingDialog, interactionText, localMinute, pageGroups } from './presentation.ts';
 import { PaginationBar } from '../../components/PaginationBar.tsx';
+import { SpeechSegments, type SpeechMoodSegment } from '../../components/SpeechSegments.tsx';
+import { Avatar } from '../neighborhood/shared.tsx';
 import type { OutingInteraction, OutingKeepsakeItem, OutingKeepsakeSpec, OutingOverviewPayload, OutingSession, OutingTrip, WebUiPanelContext } from '../../api/types.ts';
 import { fetchFullGalleryImage, getFullImageCache, getThumbCache, setThumbCache } from '../../utils/viewCache.ts';
 
@@ -39,10 +41,10 @@ export function TripMeta({ trip }: { trip: OutingSession | OutingTrip }) {
   );
 }
 
-export function DepartureControls({ ctx, data, place, busy, run, close }: Pick<OutingProps, 'ctx' | 'data' | 'busy' | 'run'> & {
+export function DepartureControls({ ctx, data, place, busy, run, close, neighborhood }: Pick<OutingProps, 'ctx' | 'data' | 'busy' | 'run' | 'neighborhood'> & {
   place: Place; close: () => void;
 }) {
-  const [together, setTogether] = useState(true);
+  const [departKind, setDepartKind] = useState<'together' | 'solo' | 'neighbors'>('together');
   const [name, setName] = useState(() => departureMode(data.ownerName).companion);
   const [silent, setSilent] = useState(false);
   const [wearOutfit, setWearOutfit] = useState('');
@@ -50,8 +52,21 @@ export function DepartureControls({ ctx, data, place, busy, run, close }: Pick<O
   const [autoHome, setAutoHome] = useState(false);
   const [reminding, setReminding] = useState(false);
   const [notice, setNotice] = useState('');
+  const [nbPeers, setNbPeers] = useState<string[]>([]);
+  const [nbTitle, setNbTitle] = useState('');
+  const [nbOwnerJoined, setNbOwnerJoined] = useState(true);
+  const [nbBusy, setNbBusy] = useState(false);
+  const [nbError, setNbError] = useState('');
+
+  const together = departKind === 'together';
   const mode = departureMode(data.ownerName, together, name, silent);
   const outfits = data.outfitOptions.filter((o) => !o.isLoungewear);
+  const nbSnapshot = neighborhood?.snapshot;
+  const sharedPeers = nbSnapshot?.dining?.sharedPeers ?? [];
+  const nbBusyOrLive = Boolean(nbSnapshot?.outing?.active || nbSnapshot?.outing?.pending || nbSnapshot?.paused || nbSnapshot?.conflict);
+  const selectedNbPeers = nbPeers.filter(id => sharedPeers.some(p => p.peerId === id));
+  const isNearbyPlace = place.source === 'nearby' || Boolean(place.geoMeta);
+  const allowNearby = Boolean(nbSnapshot?.budgetConfig?.allowNearbyOutingPlaces);
 
   async function remind() {
     setReminding(true);
@@ -76,55 +91,144 @@ export function DepartureControls({ ctx, data, place, busy, run, close }: Pick<O
     })) close();
   }
 
+  async function inviteNeighborsOuting() {
+    if (!selectedNbPeers.length) return;
+    setNbBusy(true);
+    setNbError('');
+    try {
+      await ctx.invoke('neighborhood_outing_create', [{
+        peerIds: selectedNbPeers,
+        localPlaceId: place.id,
+        ownerJoined: nbOwnerJoined,
+        ...(nbTitle.trim() ? { title: nbTitle.trim().slice(0, 60) } : {}),
+      }]);
+      await neighborhood?.refresh();
+      close();
+    } catch (err) {
+      setNbError(toErrorMessage(err));
+    } finally {
+      setNbBusy(false);
+    }
+  }
+
   return (
     <section className="cw-stack-sm cw-outing-depart">
       <div className="cw-chips" role="group" aria-label="出发方式">
-        <button className="cw-chip" aria-pressed={together} onClick={() => { setTogether(true); setSilent(false); }}>
+        <button className="cw-chip" aria-pressed={departKind === 'together'} onClick={() => { setDepartKind('together'); setSilent(false); }}>
           <Users size={15} />我和她一起去
         </button>
-        <button className="cw-chip" aria-pressed={!together} onClick={() => setTogether(false)}>
+        <button className="cw-chip" aria-pressed={departKind === 'solo'} onClick={() => setDepartKind('solo')}>
           <Compass size={15} />让她自己去逛
         </button>
+        {neighborhood && <button className="cw-chip" aria-pressed={departKind === 'neighbors'} onClick={() => {
+          setDepartKind('neighbors');
+          if (!nbPeers.length && sharedPeers.length === 1) setNbPeers([sharedPeers[0].peerId]);
+        }}>
+          <Users size={15} />邀邻居同游
+        </button>}
       </div>
-      {together ? (
-        <label className="cw-chips">同行称呼
-          <input className="cw-input cw-outing-fill" maxLength={80} value={name} placeholder={mode.companion}
-            onChange={(e) => setName(e.target.value)} />
-          <small>出发时会通知她</small>
-        </label>
-      ) : (
-        <label className="cw-chips">
-          <input type="checkbox" checked={silent} onChange={(e) => setSilent(e.target.checked)} />
-          静默记录，不打扰她
-          {!silent && <small>出发时会轻轻提醒她</small>}
-        </label>
-      )}
-      {data.isCurrentOutfitLoungewear && <div className="cw-outing-station cw-stack-sm">
-        <span>她还穿着「{data.currentOutfit}」，要换一身再走吗？</span>
-        <div className="cw-chips">
-          <select className="cw-input cw-outing-fill" value={wearOutfit} aria-label="出发前换装"
-            onChange={(e) => setWearOutfit(e.target.value)}>
-            <option value="">保留当前穿着</option>
-            {outfits.map((o) => <option key={o.name}>{o.name}</option>)}
-          </select>
-          <button className="cw-btn is-sm" disabled={busy || reminding} onClick={remind}>
-            <Shirt size={14} />提醒她换装准备出门
-          </button>
+      {departKind === 'neighbors' ? (
+        <div className="cw-stack-sm">
+          {nbBusyOrLive ? (
+            <small>当前已有进行中的多宠同游（或邻里已暂停），请先收官或恢复后再发起。</small>
+          ) : !sharedPeers.length ? (
+            <div className="cw-chips">
+              <small>还没有开启「共同聚餐与漫游」权限的邻居，请先去朝暮邻里配对授权。</small>
+              {neighborhood?.goToNeighborhood && <button type="button" className="cw-btn is-sm" onClick={() => { close(); neighborhood.goToNeighborhood!(); }}>
+                去邻居与配对
+              </button>}
+            </div>
+          ) : <>
+            <div className="cw-chips">
+              <small>邀谁同行：</small>
+              {sharedPeers.map(p => {
+                const checked = selectedNbPeers.includes(p.peerId);
+                return <button key={p.peerId} type="button" className="cw-chip" aria-pressed={checked}
+                  onClick={() => setNbPeers(checked ? selectedNbPeers.filter(id => id !== p.peerId) : [...selectedNbPeers, p.peerId])}>
+                  <Avatar pet={p} />{checked ? '✓ ' : '＋ '}{p.displayName}
+                </button>;
+              })}
+              {sharedPeers.length > 1 && <button type="button" className="cw-btn is-sm is-ghost"
+                onClick={() => setNbPeers(selectedNbPeers.length === sharedPeers.length ? [] : sharedPeers.map(p => p.peerId))}>
+                {selectedNbPeers.length === sharedPeers.length ? '取消全选' : '邀全部伙伴'}
+              </button>}
+            </div>
+            <input className="cw-input" maxLength={60} placeholder={`同游标题（选填，默认「一起逛${place.name}」）`}
+              value={nbTitle} disabled={nbBusy} onChange={e => setNbTitle(e.target.value)} />
+            <label className="cw-chips" style={{ fontSize: 12.5, cursor: 'pointer' }}>
+              <input type="checkbox" checked={nbOwnerJoined} disabled={nbBusy} onChange={e => setNbOwnerJoined(e.target.checked)} />
+              我也一起同行（取消勾选则让她们自己结伴去逛，随时可中途加入）
+            </label>
+            {isNearbyPlace && !allowNearby && (
+              <label className="cw-chips" style={{ fontSize: 12.5, cursor: 'pointer' }}>
+                <input type="checkbox" role="switch" checked={false} disabled={nbBusy}
+                  onChange={async () => {
+                    setNbBusy(true);
+                    setNbError('');
+                    try {
+                      await ctx.invoke('neighborhood_budget_config_save', [{ allowNearbyOutingPlaces: true }]);
+                      await neighborhood?.refresh();
+                    } catch (err) {
+                      setNbError(toErrorMessage(err));
+                    } finally {
+                      setNbBusy(false);
+                    }
+                  }} />
+                这是高德附近实景收藏地点，先点此开启「实景地点参与多宠同游」（仅传脱敏店名与角落，绝不传经纬度）
+              </label>
+            )}
+            <small>将自动带出该地点的特色角落与预设拾物候选；返程后共同拾物会自动收录进每位参与者的「拾物架」。</small>
+            {nbError && <div role="alert" className="cw-banner is-error">{nbError}</div>}
+            <div className="cw-outing-row">
+              <span />
+              <button className="cw-btn is-primary" disabled={busy || nbBusy || !selectedNbPeers.length || (isNearbyPlace && !allowNearby)}
+                onClick={() => void inviteNeighborsOuting()}>
+                <Users size={15} />发出同游邀请
+              </button>
+            </div>
+          </>}
         </div>
-        {notice && <span role="status">{notice}</span>}
-      </div>}
-      <div className="cw-outing-row">
-        <div className="cw-chips">
-          <select className="cw-input" aria-label="自动漫游步数" style={{ width: 'auto' }} value={steps}
-            onChange={(e) => { setSteps(e.target.value); if (!e.target.value) setAutoHome(false); }}>
-            <option value="">手动探索</option>
-            {[1, 2, 3, 4].slice(0, place.spots.length).map((n) => <option key={n} value={n}>自动漫游 {n} 步</option>)}
-          </select>
-          <label className="cw-chips"><input type="checkbox" disabled={!steps} checked={autoHome}
-            onChange={(e) => setAutoHome(e.target.checked)} />自动回家</label>
+      ) : <>
+        {together ? (
+          <label className="cw-chips">同行称呼
+            <input className="cw-input cw-outing-fill" maxLength={80} value={name} placeholder={mode.companion}
+              onChange={(e) => setName(e.target.value)} />
+            <small>出发时会通知她</small>
+          </label>
+        ) : (
+          <label className="cw-chips">
+            <input type="checkbox" checked={silent} onChange={(e) => setSilent(e.target.checked)} />
+            静默记录，不打扰她
+            {!silent && <small>出发时会轻轻提醒她</small>}
+          </label>
+        )}
+        {data.isCurrentOutfitLoungewear && <div className="cw-outing-station cw-stack-sm">
+          <span>她还穿着「{data.currentOutfit}」，要换一身再走吗？</span>
+          <div className="cw-chips">
+            <select className="cw-input cw-outing-fill" value={wearOutfit} aria-label="出发前换装"
+              onChange={(e) => setWearOutfit(e.target.value)}>
+              <option value="">保留当前穿着</option>
+              {outfits.map((o) => <option key={o.name}>{o.name}</option>)}
+            </select>
+            <button className="cw-btn is-sm" disabled={busy || reminding} onClick={remind}>
+              <Shirt size={14} />提醒她换装准备出门
+            </button>
+          </div>
+          {notice && <span role="status">{notice}</span>}
+        </div>}
+        <div className="cw-outing-row">
+          <div className="cw-chips">
+            <select className="cw-input" aria-label="自动漫游步数" style={{ width: 'auto' }} value={steps}
+              onChange={(e) => { setSteps(e.target.value); if (!e.target.value) setAutoHome(false); }}>
+              <option value="">手动探索</option>
+              {[1, 2, 3, 4].slice(0, place.spots.length).map((n) => <option key={n} value={n}>自动漫游 {n} 步</option>)}
+            </select>
+            <label className="cw-chips"><input type="checkbox" disabled={!steps} checked={autoHome}
+              onChange={(e) => setAutoHome(e.target.checked)} />自动回家</label>
+          </div>
+          <button className="cw-btn is-primary" disabled={busy || reminding} onClick={depart}><Compass size={15} />确认出发</button>
         </div>
-        <button className="cw-btn is-primary" disabled={busy || reminding} onClick={depart}><Compass size={15} />确认出发</button>
-      </div>
+      </>}
     </section>
   );
 }
@@ -218,14 +322,15 @@ function PhotoActions({ session, busy, run, builtins, data, galleryId }: LivePho
 }
 
 export function InteractionBubble({ ctx, entry, owner, petName, live }: {
-  ctx: WebUiPanelContext; entry: OutingInteraction; owner: string; petName: string; live?: LivePhotoProps;
+  ctx: WebUiPanelContext; entry: OutingInteraction & { segments?: readonly SpeechMoodSegment[] }; owner: string; petName: string; live?: LivePhotoProps;
 }) {
   const galleryId = entry.kind === 'photo' && entry.galleryId;
+  const segs = entry.by === 'companion' && entry.kind === 'say' && entry.segments?.length ? entry.segments : undefined;
   return (
     <div className={`cw-outing-bubble${entry.by === 'owner' ? ' is-owner' : ''}${galleryId ? ' is-photo' : ''}`}>
       <small>{[entry.by === 'owner' ? owner || '我' : petName || '她', localMinute(entry.at), entry.spot].filter(Boolean).join(' · ')}</small>
       {galleryId && <TripPhoto ctx={ctx} galleryId={galleryId} angle={entry.text} />}
-      <div>{interactionText(entry)}</div>
+      {segs ? <SpeechSegments segments={segs} /> : <div>{interactionText(entry)}</div>}
       {galleryId && live && <PhotoActions {...live} galleryId={galleryId} />}
     </div>
   );
@@ -256,13 +361,16 @@ export function FilterSelect({ label, options, value, change }: {
   );
 }
 
-export function PagedGrid<T>({ items, unit, modes, render, filters, initialMode = '', wide = false, pageSize = 12 }: {
+export function PagedGrid<T>({ items, unit, modes, render, filters, initialMode = '', wide = false, pageSize = 12, focusPage }: {
   items: T[]; filters: string; unit: string; modes: Record<string, (item: T) => string>;
-  render: (item: T) => ReactNode; initialMode?: string; wide?: boolean; pageSize?: number;
+  render: (item: T) => ReactNode; initialMode?: string; wide?: boolean; pageSize?: number; focusPage?: number;
 }) {
   const [mode, setMode] = useState(initialMode);
-  const [page, setPage] = useState(1);
+  const [page, setPage] = useState(focusPage && focusPage > 0 ? focusPage : 1);
   useEffect(() => setPage(1), [filters]);
+  useEffect(() => {
+    if (focusPage && focusPage > 0) setPage(focusPage);
+  }, [focusPage]);
   const top = useRef<HTMLDivElement>(null);
   const pages = Math.max(1, Math.ceil(items.length / pageSize));
   const current = Math.min(page, pages);

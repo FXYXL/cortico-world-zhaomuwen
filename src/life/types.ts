@@ -173,9 +173,53 @@ export interface UnifiedTodoItem {
   memoryId?: string;
 }
 
-export type BuiltinCapabilitySlotId = 'wardrobe' | 'places' | 'dining' | 'outing' | 'imggen' | 'room';
+export type BuiltinCapabilitySlotId = 'wardrobe' | 'places' | 'dining' | 'outing' | 'imggen' | 'room' | 'neighborhood';
 
-/** 能力槽位 ID（兼容内置 6 个标准槽位及任意用户自建槽位）。 */
+export interface PlanContextSectionsConfig {
+  dayTypeAndWeight: boolean;
+  holidayAndSpecial: boolean;
+  upcomingMilestones: boolean;
+  weather: boolean;
+  recentEmotion: boolean;
+  recentMemories: boolean;
+  onThisDayMemories: boolean;
+  recentActuals: boolean;
+  dueTodos: boolean;
+  preferences: boolean;
+  capabilityTools: boolean;
+  suggestedActions: boolean;
+  neighborhood: boolean;
+}
+
+export interface PlanContextLimitsConfig {
+  recentMemories: number;
+  onThisDayMemories: number;
+  recentActuals: number;
+  dueTodos: number;
+  preferences: number;
+  suggestedActions: number;
+  upcomingMilestones: number;
+}
+
+export interface PlanContextConfig {
+  sections: PlanContextSectionsConfig;
+  limits: PlanContextLimitsConfig;
+  standingPrompt: string;
+}
+
+export interface PlanContextPreviewPayload {
+  date: string;
+  weekday: string;
+  dayTypeName: string;
+  text: string;
+  charCount: number;
+  lineCount: number;
+  estimatedTokens: number;
+  neighborhoodEnabled: boolean;
+  appointmentCount: number;
+}
+
+/** 能力槽位 ID（兼容内置 7 个标准槽位及任意用户自建槽位）。 */
 export type CapabilitySlotId = string;
 
 export type CapabilityProviderMode = 'off' | 'external' | 'builtin';
@@ -308,6 +352,45 @@ export interface UpcomingMilestone {
 
 export type CalendarOutingItem = import('../outing/types.ts').OutingTrip;
 
+export interface CalendarNeighborhoodPlanItem {
+  planId: string;
+  date: string;
+  startHm: string;
+  endHm: string;
+  kind: 'dining' | 'outing' | 'lounge' | 'visit';
+  title: string;
+  status: 'proposed' | 'confirmed' | 'active' | 'completed' | 'missed' | 'cancelled';
+  proposerId: string;
+  proposerName: string;
+  isMine: boolean;
+  myStatus?: 'invited' | 'accepted' | 'reschedule' | 'declined';
+  members: Array<{ peerId: string; displayName: string; status: 'invited' | 'accepted' | 'reschedule' | 'declined' }>;
+}
+
+export interface CalendarNeighborhoodMealItem {
+  activityId: string;
+  title: string;
+  mode: 'cook' | 'delivery' | 'dine_out';
+  finishedAt: number;
+  dishes: string[];
+  participants: Array<{ peerId: string; displayName: string }>;
+}
+
+export interface CalendarNeighborhoodTripItem {
+  activityId: string;
+  title: string;
+  placeName: string;
+  finishedAt: number;
+  spots: string[];
+  participants: Array<{ peerId: string; displayName: string }>;
+}
+
+export interface CalendarNeighborhoodDayData {
+  plans: CalendarNeighborhoodPlanItem[];
+  meals: CalendarNeighborhoodMealItem[];
+  trips: CalendarNeighborhoodTripItem[];
+}
+
 export interface CalendarDaySummary {
   focusMinutes?: number;
   diningCount?: number;
@@ -315,6 +398,10 @@ export interface CalendarDaySummary {
   outingCount?: number;
   outingPlaces?: string[];
   outingCompanions?: string[];
+  neighborhoodPlanCount?: number;
+  neighborhoodPendingRsvpCount?: number;
+  neighborhoodMealCount?: number;
+  neighborhoodTripCount?: number;
   date: string;
   dayTypeName: string;
   dayTypeId: string;

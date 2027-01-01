@@ -15,7 +15,7 @@ import {
 } from 'node:fs';
 import { join } from 'node:path';
 import { expandQueryAliases } from './memory-aliases.ts';
-import { formatLocal } from './time.ts';
+import { formatLocal, localParts } from './time.ts';
 
 export const MEMORY_SCHEMA = 'companion-memory/2';
 /** 兼容 0.3.x 导出的旧 bundle；读取时按现有 kind 映射。 */
@@ -780,9 +780,12 @@ export class MemoryStore {
     return { added: true, id: existing.id, updated: true };
   }
 
-  /** 按 id 读当前记录（完整正文、版本、来源）。 */
+  /** 按 id 读当前记录（完整正文、版本、来源），支持精确编号与至少 6 位的唯一短前缀。 */
   read(id: string): MemoryRecord | undefined {
-    return this.records.find((record) => record.id === id);
+    const exact = this.records.find((record) => record.id === id);
+    if (exact || id.length < 6) return exact;
+    const prefixHits = this.records.filter((record) => record.id.startsWith(id));
+    return prefixHits.length === 1 ? prefixHits[0] : undefined;
   }
 
   /** 同一 subjectKey 的所有版本，按 observedAt 排序。 */
@@ -893,7 +896,7 @@ export class MemoryStore {
         ts,
         createdAt: isoOr(input.createdAt, nowIso()),
         confidence: clamp01(input.confidence, 0.7),
-        importance: clamp01(input.importance, kind === 'note' ? 0.9 : 0.55),
+        importance: clamp01(input.importance, 0.55),
         source: typeof input.source === 'string' && input.source ? input.source.slice(0, 120) : 'tool',
         tags: cleanTags(input.tags),
         trust: input.trust ?? 'owner',
@@ -1060,6 +1063,29 @@ export class MemoryStore {
     const start = Math.max(0, at - 60);
     const end = Math.min(text.length, at + 100);
     return `${start > 0 ? '…' : ''}${text.slice(start, end)}${end < text.length ? '…' : ''}`;
+  }
+
+  /** 只翻阅已审核的记忆原文，不把临时事件或待审导入混入年鉴。 */
+  browse(opts: {
+    kind?: MemoryKind; from?: string; to?: string; sort?: 'importance' | 'oldest' | 'newest';
+    minImportance?: number; limit?: number; offset?: number; scope?: string; includeArchived?: boolean; tz?: string;
+  } = {}) {
+    const { sort = 'importance', minImportance = 0, limit = 12, offset = 0, tz = 'Asia/Shanghai' } = opts;
+    const scope = opts.scope && opts.scope !== '*' ? scopeKey(opts.scope) : undefined;
+    const rows = [];
+    for (const record of this.records) {
+      if (record.reviewStatus !== 'approved' || (record.archived && !opts.includeArchived)
+        || (scope && scopeKey(record.scope) !== scope) || (opts.kind && record.kind !== opts.kind)
+        || record.importance < minImportance) continue;
+      const at = Date.parse(record.ts);
+      if (!Number.isFinite(at)) continue;
+      const date = localParts(new Date(at), tz).date;
+      if ((opts.from && date < opts.from) || (opts.to && date > opts.to)) continue;
+      rows.push({ record, at, date });
+    }
+    rows.sort((a, b) => (sort === 'importance' ? b.record.importance - a.record.importance : 0)
+      || (sort === 'oldest' ? a.at - b.at : b.at - a.at) || a.record.id.localeCompare(b.record.id));
+    return { total: rows.length, items: rows.slice(offset, offset + limit) };
   }
 
   search(query: string, opts: {

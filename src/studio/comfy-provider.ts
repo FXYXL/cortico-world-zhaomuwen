@@ -270,6 +270,29 @@ export async function freeComfyMemory(comfyUrl?: string): Promise<boolean> {
   }
 }
 
+/** 查询 ComfyUI 全局队列是否完全空闲，防止空闲释放误伤其他实例或手动跑图。 */
+export async function isComfyServerIdle(comfyUrl?: string): Promise<'idle' | 'busy' | 'unreachable'> {
+  const url = normalizeComfyUrl(comfyUrl);
+  try {
+    const data = (await comfyFetchJson(`${url}/queue`, { method: 'GET' }, 5_000)) as {
+      queue_running?: unknown[];
+      queue_pending?: unknown[];
+    };
+    const running = Array.isArray(data?.queue_running) ? data.queue_running.length : 0;
+    const pending = Array.isArray(data?.queue_pending) ? data.queue_pending.length : 0;
+    return running === 0 && pending === 0 ? 'idle' : 'busy';
+  } catch {
+    return 'unreachable';
+  }
+}
+
+/** 仅在确认 ComfyUI 全局队列完全空闲时调用 POST /free 卸载模型并释放显存与内存。 */
+export async function freeComfyMemoryIfIdle(comfyUrl?: string): Promise<'freed' | 'busy' | 'unreachable' | 'failed'> {
+  const state = await isComfyServerIdle(comfyUrl);
+  if (state !== 'idle') return state;
+  return (await freeComfyMemory(comfyUrl)) ? 'freed' : 'failed';
+}
+
 /** 中断 ComfyUI 当前正在执行的采样任务。 */
 export async function interruptComfy(comfyUrl?: string): Promise<boolean> {
   const url = normalizeComfyUrl(comfyUrl);

@@ -6,6 +6,7 @@ import { isDrinkName, TASTE_AXES, TASTE_LABELS } from '../../../dining/types.ts'
 import { toErrorMessage } from '../../api/client.ts';
 import type { DiningDish, DiningMenuResult, DiningRadars, DiningSession, Ingredient, TasteAxis, TasteScores, WebUiPanelContext } from '../../api/types.ts';
 import { focusOutingDialog } from '../outing/presentation.ts';
+import { SpeechSegments, type SpeechMoodSegment } from '../../components/SpeechSegments.tsx';
 import { localMinute, OutingDialog } from '../outing/Shared.tsx';
 import type { DiningProps } from './DiningView.tsx';
 
@@ -397,20 +398,23 @@ export function PhotoActions({ record, galleryId, live, controls }: {
 }
 
 export function ConversationLine({ entry, petName, children }: {
-  entry: DiningSession['interactions'][number]; petName: string; children?: ReactNode;
+  entry: DiningSession['interactions'][number] & { segments?: readonly SpeechMoodSegment[] }; petName: string; children?: ReactNode;
 }) {
   const feed = entry.kind === 'feed';
   const selfBite = feed && entry.by === entry.target;
   // 快捷投喂没有附言时，记录会用动作名填充正文。
   const text = feed && entry.action && entry.text === entry.action ? entry.note : entry.text || entry.note;
-  return <div className={'cw-outing-bubble' + (entry.by === 'owner' ? ' is-owner' : '') + (children ? ' is-photo' : '')}>
-    <small>{entry.by === 'owner' ? '我' : petName} · {localMinute(entry.at)}</small>
-    <div>
+  const prefix = (
+    <>
       {entry.action && '（' + entry.action + '）'}
       {feed && !entry.action && (selfBite ? '品尝 · ' : '投喂 · ')}
       {entry.kind === 'leftover' && '留饭 · '}
-      {text}
-    </div>
+    </>
+  );
+  const segs = entry.by === 'companion' && entry.segments?.length ? entry.segments : undefined;
+  return <div className={'cw-outing-bubble' + (entry.by === 'owner' ? ' is-owner' : '') + (children ? ' is-photo' : '')}>
+    <small>{entry.by === 'owner' ? '我' : petName} · {localMinute(entry.at)}</small>
+    {segs ? <SpeechSegments segments={segs} prefix={prefix} /> : <div>{prefix}{text}</div>}
     {children}
   </div>;
 }

@@ -13,6 +13,7 @@ import {
 import { CollapsibleSection } from '../../components/CollapsibleSection';
 import type { ModuleRuntimeProps } from '../../shell/types';
 import { NowActivity } from './NowActivity';
+import { NowNeighborhoodStrip } from './NowNeighborhoodStrip';
 import { NowRoom } from './NowRoom';
 import './now.css';
 
@@ -73,6 +74,13 @@ export function NowView({
   const nearMilestones = (d.upcomingMilestones ?? []).filter(m => m.daysLeft >= 0 && m.daysLeft <= 3);
   const room = d.builtins?.room && d.builtins.roomShowInNow !== false ? d.roomPreview : null;
   const days = d.companionDays ?? d.relationship.daysTogether;
+  const spotLabels = d.roomSpotLabels;
+  const formatLoc = (raw?: string, fallback = '房间里') => {
+    const text = (raw || '').trim();
+    if (!text) return fallback;
+    const lower = text.toLowerCase();
+    return spotLabels?.[text] || spotLabels?.[lower] || spotLabels?.[lower.replace(/^spot-/, '')] || text;
+  };
   const weather = d.now.weatherText || room?.weatherText;
   const progress = curSeg && segmentProgress(curSeg.start, curSeg.end, d.now.time);
   const latestAt = Date.parse(latestJournal?.ts ?? '');
@@ -96,7 +104,8 @@ export function NowView({
 
       <div className={`cw-now-lead${room ? ' has-room' : ''}`}>
         {room && <NowRoom preview={room} name={name} enable3d={Boolean(d.builtins?.room3d && d.builtins.room3dInNow)}
-          unread={d.roomUnreadNotesCount} ctx={ctx} refreshDashboard={refreshDashboard} navigate={navigate} />}
+          unread={d.roomUnreadNotesCount} neighborhoodEnabled={d.builtins?.neighborhood === true}
+          ctx={ctx} refreshDashboard={refreshDashboard} navigate={navigate} />}
 
         <section className="cw-card cw-now-state" aria-label="此刻状态">
           <div className="cw-now-portrait">
@@ -112,7 +121,7 @@ export function NowView({
               <span className="cw-pill tone-ok">
                 {lifeNow?.mood || d.now.moodLabel || (d.now.mood > 65 ? '心情不错' : d.now.mood < 40 ? '有点低落' : '平静')}
               </span>
-              <span className="cw-pill tone-warn">在 {curSeg?.location || d.now.location || '房间里'}</span>
+              <span className="cw-pill tone-warn">在 {formatLoc(curSeg?.location || d.now.location, room?.spotLabel || '房间里')}</span>
               {d.now.sleeping && <span className="cw-pill tone-violet">休息中</span>}
             </div>
             <div className="cw-now-rings">
@@ -132,7 +141,7 @@ export function NowView({
             {curSeg?.scene && <div>场景 · {curSeg.scene}</div>}
             <div className="cw-now-next">
               {nextSeg
-                ? `接下来：${nextSeg.start} ${nextSeg.activity}${nextSeg.location ? ` · ${nextSeg.location}` : ''}`
+                ? `接下来：${nextSeg.start} ${nextSeg.activity}${nextSeg.location ? ` · ${formatLoc(nextSeg.location, nextSeg.location)}` : ''}`
                 : nextAgenda
                   ? `接下来：${nextAgenda.time} ${nextAgenda.title}${nextAgenda.place ? ` · ${nextAgenda.place}` : ''}`
                   : '今天余下的时间没有固定安排'}
@@ -145,6 +154,9 @@ export function NowView({
         </section>
       </div>
       <NowActivity data={d} navigate={navigate} refreshDashboard={refreshDashboard} />
+      {d.builtins?.neighborhood === true && (
+        <NowNeighborhoodStrip ctx={ctx} dashboard={d} navigate={navigate} refreshKey={`${d.now.date}-${d.now.time}`} />
+      )}
 
       <div className="cw-now-stats">
         <span><b>{d.counts.proactiveToday}</b> / {d.counts.proactiveCap || '不限'} 今日主动</span>
@@ -192,7 +204,7 @@ export function NowView({
                           {isCurrent && <span className="cw-pill tone-accent">进行中</span>}
                         </div>
                         <div style={{ fontSize: 12, color: 'var(--cw-ink-3)', marginTop: 2 }}>
-                          {item.location ? `地点：${item.location}` : ''}
+                          {item.location ? `地点：${formatLoc(item.location, item.location)}` : ''}
                           {item.outfit ? `${item.location ? ' · ' : ''}穿着：${item.outfit}` : ''}
                         </div>
                       </div>

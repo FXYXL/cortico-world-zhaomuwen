@@ -4,6 +4,7 @@
  */
 import type { ToolSpec } from 'cortico/core/types.ts';
 import { LETTER_PAPERS, LETTER_SEALS } from './life/letter-types.ts';
+import { neighborhoodSpecs } from './neighborhood/tools.ts';
 import { TASTE_AXES } from './dining/types.ts';
 
 const obj = (properties: Record<string, unknown>, required: string[]): Record<string, unknown> => ({
@@ -19,16 +20,30 @@ export function letterToolSpec(): ToolSpec {
   const str = { type: 'string' };
   return {
     name: 'companion_letter',
-    description: '慢邮局。list 看信封，read 按 id 读信。write 用第一人称给主人写温暖的长信，填 title 和 body，回信附 replyToId。seal_capsule 封存标题、正文和可选线索 unlockHint，unlockDate 须为未来 YYYY-MM-DD HH:mm（或 YYYY-MM-DD）。到期用 open_capsule 按 id 拆封。comment_journal 用 text 在 journalTs 对应手记下回应，默认最新一篇。',
+    description: '慢邮局。list 看信封（支持 limit/offset/unreadOnly/kind），read 按 id 读信。write 给主人写长信，回信附 replyToId。seal_capsule 封存胶囊（unlockDate 须为未来日期），到期用 open_capsule 拆封。comment_journal 回应手记。',
     parameters: obj({
       action: { ...str, enum: ['list', 'read', 'write', 'seal_capsule', 'open_capsule', 'comment_journal'] },
       id: str, title: str, body: str, paper: { ...str, enum: LETTER_PAPERS }, seal: { ...str, enum: LETTER_SEALS },
       photoGalleryIds: { type: 'array', items: str, maxItems: 4 }, replyToId: str,
       unlockDate: str, unlockHint: str, journalTs: str, text: { ...str, maxLength: 600 },
+      limit: { type: 'integer', minimum: 1, maximum: 50 }, offset: { type: 'integer', minimum: 0 },
+      unreadOnly: { type: 'boolean' }, kind: { ...str, enum: ['letter', 'capsule'] },
     }, ['action']),
     tags: ['read', 'write'],
   };
 }
+
+const dateRangeParams = {
+  from: { type: 'string', description: '起始日 YYYY-MM-DD（含）' },
+  to: { type: 'string', description: '结束日 YYYY-MM-DD（含）' },
+};
+
+const historyParams = {
+  id: { type: 'string' }, query: { type: 'string' },
+  limit: { type: 'integer', minimum: 1, maximum: 50, default: 6 }, offset: { type: 'integer', minimum: 0, default: 0 },
+  from: { type: 'string' }, to: { type: 'string' },
+  starredOnly: { type: 'boolean' }, scope: { type: 'string', enum: ['all', 'solo', 'group'], default: 'all' },
+};
 
 export function diningToolSpec(): ToolSpec {
   const str = { type: 'string' };
@@ -36,11 +51,11 @@ export function diningToolSpec(): ToolSpec {
   const flag = { type: 'boolean' };
   return {
     name: 'companion_dining',
-    description: '朝暮小灶。menu搜菜/摇签，forWho口味，category=secret已解锁，inFridge可做。taste试味。fridge查库存或搜食材。shop补料或买ingredients，category=veg/meat/dairy/staple/fruit/flavor建档。cook/eat开1–6道或加1–3道，together共餐。cook自配用dish命名，guided或step=prep起分步。eat外卖/堂食/剩菜。feed投喂或forOwner留饭(可不开餐单独留)。finish收桌打分写明信片。profile按target记偏好，dish收藏，dislike=unlike取消。save_dish存私房菜，like风味，tags标签，starred收藏。',
+    description: 'menu搜菜，taste试味，fridge库存，shop补料。cook下厨，eat外食，feed投喂或留饭，finish收桌。profile记偏好，save_dish存菜。diary查食记，id读全文。',
     parameters: obj({
-      action: { ...str, enum: ['menu', 'taste', 'fridge', 'shop', 'cook', 'eat', 'feed', 'finish', 'profile', 'save_dish'] },
+      action: { ...str, enum: ['menu', 'taste', 'fridge', 'shop', 'cook', 'eat', 'feed', 'finish', 'profile', 'save_dish', 'diary'] },
       forWho: { ...str, enum: ['both', 'owner', 'companion'] },
-      query: str, category: str, cuisine: str, mealSlot: str, inFridge: flag, random: flag,
+      ...historyParams, category: str, cuisine: str, mealSlot: str, inFridge: flag, random: flag,
       mode: { ...str, enum: ['cook', 'delivery', 'dine_out', 'leftover'] },
       dish: str, dishes: list, ingredients: list, note: str, companion: str, together: flag, forOwner: flag,
       galleryId: str,
@@ -59,17 +74,17 @@ export function diningToolSpec(): ToolSpec {
 export function outingToolSpec(nearby: boolean): ToolSpec {
   return {
     name: 'companion_outing',
-    description: '漫游 places 推荐8处，at 按 HH:MM 查营业与光影，purpose=market 查买菜地点，all 看全部，place 点查。go 默认只抵达，等聊天或轻唤再 wander 逛角落、拾物、记旅拍。明确要求时才用 steps 连逛或 autoHome。home 收好手账，finishMode=continue 询问续逛。journal 看最近手账或按 id 读详情。wish 管想去清单。save_place 按名收录或更新自建地点。'
-      + (nearby ? 'nearby 用 query 查附近实景，按名 go 自动收录，save 可收录本次列表。' : ''),
+    description: 'places查地点，purpose=market买菜。go抵达，等聊天或轻唤再wander，明确要求才用steps或autoHome。home返程，journal查手账，id读全文。wish管心愿，save_place存地点。按query、from/to（YYYY-MM-DD）、starredOnly和scope筛选，limit/offset翻页。'
+      + (nearby ? 'nearby用query查附近实景。' : ''),
     parameters: obj(
       {
         action: { type: 'string', enum: ['places', 'go', 'wander', 'home', 'journal', 'wish', 'save_place', ...(nearby ? ['nearby'] : [])] },
+        ...historyParams,
         ...(nearby && {
-          query: { type: 'string' },
           area: { type: 'string' },
           save: { type: 'boolean' },
         }),
-        place: { type: 'string', description: '地点名或别名' },
+        place: { type: 'string' },
         all: { type: 'boolean' },
         purpose: { type: 'string', enum: ['outing', 'market'] },
         at: { type: 'string' },
@@ -82,25 +97,25 @@ export function outingToolSpec(nearby: boolean): ToolSpec {
         askText: { type: 'string', maxLength: 600 },
         nextPlaceId: { type: 'string' },
         nextPlaceName: { type: 'string' },
-        spot: { type: 'string', description: '角落简称或现场新角落，留空选未逛处' },
-        keepsake: { type: 'string', description: '图鉴拾物正名或现场小物' },
+        spot: { type: 'string' },
+        keepsake: { type: 'string' },
         category: { type: 'string' },
         emoji: { type: 'string' },
         postcard: { type: 'string' },
-        placeInRoom: { type: 'boolean', description: '最新拾物摆进小房间' },
-        photoAngle: { type: 'string', description: '记录取景，不生成图片' },
+        placeInRoom: { type: 'boolean' },
+        photoAngle: { type: 'string' },
         galleryId: { type: 'string' },
         note: { type: 'string' },
         mood: { type: 'string' },
         starred: { type: 'boolean' },
-        op: { type: 'string', enum: ['list', 'add', 'done', 'remove'], description: 'wish 操作，有地点默认添加' },
-        id: { type: 'string' },
+        op: { type: 'string', enum: ['list', 'add', 'done', 'remove'] },
+        includeDone: { type: 'boolean' },
         desc: { type: 'string' },
         aliases: { type: 'array', items: { type: 'string' } },
         spots: { type: 'array', items: { type: 'string' } },
         moments: { type: 'array', items: { type: 'string' } },
         photoAngles: { type: 'array', items: { type: 'string' } },
-        open: { type: 'string', description: '与 close 同填 HH:MM，可跨夜，默认全天' },
+        open: { type: 'string' },
         close: { type: 'string' },
         weatherFit: { type: 'string', enum: ['indoor', 'outdoor', 'all'] },
         sceneName: { type: 'string' },
@@ -112,6 +127,15 @@ export function outingToolSpec(nearby: boolean): ToolSpec {
 }
 
 export const TOOL_SPECS: ToolSpec[] = [
+  ...neighborhoodSpecs,
+  {
+    name: 'companion_lounge_publish',
+    description: '公共客厅正常直接用 pet_say 即可自动同步；仅在需要显式补发公开文本时调用。勿提私密信息。',
+    parameters: obj({
+      text: { type: 'string', minLength: 1, maxLength: 500 },
+    }, ['text']),
+    tags: ['write'],
+  },
   {
     name: 'companion_state',
     description: '读写你自己此刻的状态（精力/心情/活动/位置）；update 只改传入字段。',
@@ -138,6 +162,8 @@ export const TOOL_SPECS: ToolSpec[] = [
         relation: { type: 'string', description: '关系' },
         birthday: { type: 'string', description: 'MM-DD 或 YYYY-MM-DD' },
         notes: { type: 'array', items: { type: 'string' }, description: '偏好/事实条目' },
+        limit: { type: 'integer', minimum: 1, maximum: 100 },
+        offset: { type: 'integer', minimum: 0 },
       },
       ['action'],
     ),
@@ -145,13 +171,17 @@ export const TOOL_SPECS: ToolSpec[] = [
   },
   {
     name: 'companion_journal',
-    description: '读写日记（write 记一条，read 读最近几条）。',
+    description: '读写手记：write 记一篇，read 按日期、关键词和页码翻阅历史。',
     parameters: obj(
       {
         action: { type: 'string', enum: ['write', 'read'] },
         text: { type: 'string', description: '正文' },
         kind: { type: 'string', description: '日记/梦/事件，默认 日记' },
-        limit: { type: 'number', minimum: 1, maximum: 20, description: '默认 3' },
+        ...dateRangeParams,
+        query: { type: 'string', description: '手记关键词' },
+        order: { type: 'string', enum: ['newest', 'oldest'], default: 'newest' },
+        offset: historyParams.offset,
+        limit: { type: 'integer', minimum: 1, maximum: 30, default: 3 },
       },
       ['action'],
     ),
@@ -168,14 +198,19 @@ export const TOOL_SPECS: ToolSpec[] = [
   },
   {
     name: 'companion_recall',
-    description: '查记忆：search（默认，按 query 检索）/ read（按 id 读原文与版本）/ timeline（按 subjectKey 看时间线）。查不到直说，勿编造。',
+    description: '查记忆：search（默认，按 query 检索）/ browse（按时段翻阅经历与当时的感受）/ read（按 id 读原文与版本）/ timeline（按 subjectKey 看时间线）。查不到直说，勿编造。',
     parameters: obj(
       {
-        action: { type: 'string', enum: ['search', 'read', 'timeline'], description: '默认 search' },
+        action: { type: 'string', enum: ['search', 'browse', 'read', 'timeline'], description: '默认 search' },
         query: { type: 'string', description: 'search 关键词' },
         id: { type: 'string', description: 'read 时的记忆 id' },
         subjectKey: { type: 'string', description: 'timeline 时的主语键' },
-        limit: { type: 'number', minimum: 1, maximum: 10, description: '默认 5' },
+        ...dateRangeParams,
+        kind: { type: 'string', enum: ['episode', 'fact', 'person', 'thread', 'self', 'rule'] },
+        sort: { type: 'string', enum: ['importance', 'oldest', 'newest'], default: 'importance' },
+        minImportance: { type: 'number', minimum: 0, maximum: 1 },
+        offset: historyParams.offset,
+        limit: { type: 'integer', minimum: 1, maximum: 30, description: 'browse 默认 12，search 默认 5、最多 10' },
         includeArchived: { type: 'boolean', description: '含已归档原文' },
         scope: { type: 'string', description: '记忆域；默认当前会话，* 为全库' },
       },
@@ -238,6 +273,8 @@ export const TOOL_SPECS: ToolSpec[] = [
         id: { type: 'string', description: '记录 id（8 位前缀即可）' },
         what: { type: 'string', description: 'update 新摘要' },
         due: { type: 'string', description: 'update 新期限' },
+        limit: { type: 'integer', minimum: 1, maximum: 50 },
+        offset: { type: 'integer', minimum: 0 },
       },
       ['action'],
     ),
@@ -364,6 +401,8 @@ export const TOOL_SPECS: ToolSpec[] = [
         actionId: { type: 'string' },
         sourceRef: { type: 'string' },
         reason: { type: 'string' },
+        limit: { type: 'integer', minimum: 1, maximum: 100 },
+        offset: { type: 'integer', minimum: 0 },
       },
       ['action'],
     ),
@@ -391,10 +430,11 @@ export const TOOL_SPECS: ToolSpec[] = [
   },
   {
     name: 'companion_milestone',
-    description: '纪念日与纪念卡片：list/create/append（推荐续写，保留原寄语）/update（overwrite=true 才改首条）。寄语留给两人共看，请用第一人称直接写给「你」。',
+    description: '纪念日与纪念卡片：list（可按日期筛选）/read（按 id 读全文）/create/append（推荐续写，保留原寄语）/update（overwrite=true 才改首条）。寄语留给两人共看，请用第一人称直接写给「你」。',
     parameters: obj(
       {
-        action: { type: 'string', enum: ['list', 'create', 'update', 'append'] },
+        action: { type: 'string', enum: ['list', 'read', 'create', 'update', 'append'] },
+        ...dateRangeParams,
         id: { type: 'string' },
         date: { type: 'string', description: 'YYYY-MM-DD，create 必填' },
         title: { type: 'string' },
@@ -536,6 +576,9 @@ export const TOOL_SPECS: ToolSpec[] = [
 
 /** 给人看的一句话（设置页与市场）。 */
 export const TOOL_SUMMARIES: Record<string, string> = {
+  companion_neighborhood: '和多位伙伴聊客厅、串门、寄信送礼、分享热饭。',
+  companion_group_activity: '邀邻居下厨、点外卖、外出聚餐或同游，随时加菜、点名互动、留饭和收集纪念品。',
+  companion_lounge_publish: '在公共客厅显式回复或补发，正常只需用 pet_say。',
   companion_state: '查看/修改角色自己的精力、心情、在做什么。',
   companion_idle_decide: '为这次空闲选择写手记或休息。',
   companion_profile: '读写关系卡：称呼、关系、生日、偏好。',
@@ -555,5 +598,5 @@ export const TOOL_SUMMARIES: Record<string, string> = {
   companion_room: '查看或同步 2D 温馨小房间位置、暖灯、墙上挂画与桌上小纸条。',
   companion_outing: '探索城中风物，记录漫游手账、旅拍、拾物与想去清单。',
   companion_letter: '收发长信、封存或拆开时光胶囊、回应手记批注。',
-  companion_dining: '朝暮小灶选菜、采购、下厨、共餐与留饭。',
+  companion_dining: '小灶选菜、共餐、留饭与食记。',
 };

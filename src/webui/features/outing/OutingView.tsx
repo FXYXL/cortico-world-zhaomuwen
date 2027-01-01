@@ -9,6 +9,7 @@ import { PlaceEditor } from './PlaceEditor.tsx';
 import { Trips } from './Trips.tsx';
 import { KeepsakeShelf, Wishes } from './Collections.tsx';
 import { readPhotoLimit } from './NearbyPhotos.tsx';
+import { NeighborhoodStreamBridge, type EmbeddedNeighborhoodContext } from '../neighborhood/ActivityDock.tsx';
 
 const tabs = [
   ['city', '城中小景', Compass], ['trips', '漫游手账', BookHeart],
@@ -31,9 +32,10 @@ export interface OutingProps {
   data: OutingOverviewPayload;
   busy: boolean;
   run: (method: Mutation, payload: object | string, notice?: string) => Promise<Result | null>;
+  neighborhood?: EmbeddedNeighborhoodContext;
 }
 
-export function OutingView({ ctx, dashboard, initialSubTab, initialDate, targetId, petDisplayName, refreshDashboard }: ModuleRuntimeProps) {
+export function OutingView({ ctx, dashboard, initialSubTab, initialDate, targetId, petDisplayName, refreshDashboard, navigate }: ModuleRuntimeProps) {
   const [tab, setTab] = useState<Tab>(() => tabs.find(([key]) => key === initialSubTab)?.[0] ?? 'city');
   const [tripDate, setTripDate] = useState(initialDate);
   const [tripId, setTripId] = useState(targetId);
@@ -157,7 +159,7 @@ export function OutingView({ ctx, dashboard, initialSubTab, initialDate, targetI
   };
 
   const place = data?.places.find((p) => p.id === selected);
-  const props = data && {
+  const baseProps = data && {
     ctx, data, busy, run, photoLimit, setPhotoLimit, petName: petDisplayName,
     builtins: dashboard?.builtins,
   };
@@ -171,48 +173,56 @@ export function OutingView({ ctx, dashboard, initialSubTab, initialDate, targetI
     setEditor(undefined);
     setError('');
   };
+  const neighborhoodEnabled = dashboard?.builtins?.neighborhood === true;
 
-  return (
-    <div className="cw-outing cw-stack">
-      <div className="cw-outing-row cw-outing-tabs" ref={top}>
-        <div className="cw-subtabs">
-          {tabs.map(([key, label, Icon]) => (
-            <button key={key} className={`cw-subtab${tab === key ? ' is-active' : ''}`}
-              aria-pressed={tab === key} onClick={() => switchTab(key)}>
-              <Icon size={15} />{label}
-            </button>
-          ))}
-        </div>
-        <div className="cw-chips">
-          <button className="cw-btn is-sm is-ghost" aria-label="刷新漫游" disabled={busy}
-            onClick={() => { setError(''); void load(); }}><RefreshCw size={14} /></button>
-          {tab === 'city' && data && (
-            <button className="cw-btn is-sm is-primary" onClick={() => { setError(''); setEditor({}); }}>
-              <Plus size={14} />新建地点
-            </button>
+  return <NeighborhoodStreamBridge enabled={neighborhoodEnabled} ctx={ctx} navigate={navigate}>
+    {(neighborhood) => {
+      const props: OutingProps | undefined = baseProps && { ...baseProps, neighborhood };
+      const hasNbOuting = Boolean(neighborhood?.snapshot?.outing?.active || neighborhood?.snapshot?.outing?.pending || neighborhood?.snapshot?.outing?.invites.length);
+      return (
+        <div className="cw-outing cw-stack">
+          <div className="cw-outing-row cw-outing-tabs" ref={top}>
+            <div className="cw-subtabs">
+              {tabs.map(([key, label, Icon]) => (
+                <button key={key} className={`cw-subtab${tab === key ? ' is-active' : ''}`}
+                  aria-pressed={tab === key} onClick={() => switchTab(key)}>
+                  <Icon size={15} />{label}
+                  {key === 'city' && hasNbOuting && <span className="cw-pill tone-ok">多宠</span>}
+                </button>
+              ))}
+            </div>
+            <div className="cw-chips">
+              <button className="cw-btn is-sm is-ghost" aria-label="刷新漫游" disabled={busy}
+                onClick={() => { setError(''); void load(); void neighborhood?.refresh(); }}><RefreshCw size={14} /></button>
+              {tab === 'city' && data && (
+                <button className="cw-btn is-sm is-primary" onClick={() => { setError(''); setEditor({}); }}>
+                  <Plus size={14} />新建地点
+                </button>
+              )}
+            </div>
+          </div>
+          {error && !editor && !place && <div role="alert" className="cw-banner is-error">{error}</div>}
+          {notice && <div role="status" className="cw-banner">{notice}</div>}
+          {!data && !error && <div className="cw-empty">正在铺开城中小景…</div>}
+          {props && (
+            <>
+              {tab === 'city' && <City {...props} open={open} />}
+              {tab === 'trips' && <Trips key={`${tripDate ?? ''}:${tripId ?? ''}`} {...props} initialDate={tripDate} targetId={tripId} notice={notice} error={error} />}
+              {tab === 'keepsakes' && <KeepsakeShelf {...props} openTrip={(id) => switchTab('trips', id)} />}
+              {tab === 'wishes' && <Wishes {...props} open={open} create={(wish) => {
+                setError('');
+                setEditor({ wish });
+              }} />}
+              {editor ? (
+                <PlaceEditor {...props} {...editor} error={error} close={() => { setEditor(undefined); setError(''); }}
+                  saved={(saved) => open(saved.id)} />
+              ) : place && (
+                <PlaceDetail key={place.id} {...props} place={place} error={error} close={close} edit={() => setEditor({ place })} />
+              )}
+            </>
           )}
         </div>
-      </div>
-      {error && !editor && !place && <div role="alert" className="cw-banner is-error">{error}</div>}
-      {notice && <div role="status" className="cw-banner">{notice}</div>}
-      {!data && !error && <div className="cw-empty">正在铺开城中小景…</div>}
-      {props && (
-        <>
-          {tab === 'city' && <City {...props} open={open} />}
-          {tab === 'trips' && <Trips key={`${tripDate ?? ''}:${tripId ?? ''}`} {...props} initialDate={tripDate} targetId={tripId} notice={notice} error={error} />}
-          {tab === 'keepsakes' && <KeepsakeShelf {...props} openTrip={(id) => switchTab('trips', id)} />}
-          {tab === 'wishes' && <Wishes {...props} open={open} create={(wish) => {
-            setError('');
-            setEditor({ wish });
-          }} />}
-          {editor ? (
-            <PlaceEditor {...props} {...editor} error={error} close={() => { setEditor(undefined); setError(''); }}
-              saved={(saved) => open(saved.id)} />
-          ) : place && (
-            <PlaceDetail key={place.id} {...props} place={place} error={error} close={close} edit={() => setEditor({ place })} />
-          )}
-        </>
-      )}
-    </div>
-  );
+      );
+    }}
+  </NeighborhoodStreamBridge>;
 }

@@ -14,6 +14,26 @@ const TOOLS: ToolDescribe[] = TOOL_SPECS.map((spec) => ({
 
 const EVENTS: EventDescribe[] = [
   {
+    type: 'companion.neighborhood.event',
+    description: { zh: '邻里来信、串门、热饭与共同活动的新动态。', en: 'Incoming neighborhood interactions.' },
+    trigger: 'flush',
+  },
+  {
+    type: 'companion.neighborhood.autonomy',
+    description: { zh: '日程或空闲时自主联系邻居的机会。', en: 'A scheduled or idle opportunity to socialize.' },
+    trigger: 'flush',
+  },
+  {
+    type: 'companion.neighborhood.turn',
+    description: { zh: '公共客厅的一次性发言邀请。', en: 'Single-use speaking turn in the public lounge.' },
+    trigger: 'flush',
+  },
+  {
+    type: 'companion.neighborhood.notice',
+    description: { zh: '主人按需发起的本机邻里感言或轻反应，仅本机可见。', en: 'A private, owner-requested neighborhood note or reaction.' },
+    trigger: 'flush',
+  },
+  {
     type: 'companion.context',
     description: {
       zh: '状态、日程、关系或记忆发生有意义的变化时，更新陪伴上下文，随下一批事件投递。',
@@ -210,6 +230,14 @@ const EVENTS: EventDescribe[] = [
       en: 'Async local ComfyUI image generation completion event with optional preview blobs for self-review.',
     },
     trigger: 'flush',
+  },
+  {
+    type: 'companion.studio.hd_asset',
+    description: {
+      zh: '生图工坊无损高清原图仅归档事件（不投递进模型上下文），用于让 pet_say 展示高清成图句柄。',
+      en: 'Archive-only HD image asset registration event (not delivered to model context).',
+    },
+    trigger: 'piggyback',
   },
 ];
 

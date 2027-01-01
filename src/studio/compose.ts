@@ -18,7 +18,13 @@ import type {
   StudioRefPurpose,
   StudioStylePreset,
 } from './imggen-types.ts';
-import type { StudioLibraryCategory, StudioLibraryEntry, StudioLibrarySnapshot } from './types.ts';
+import {
+  normalizeStudioLoraBindings,
+  type StudioLibraryCategory,
+  type StudioLibraryEntry,
+  type StudioLibrarySnapshot,
+  type StudioLoraArchBinding,
+} from './types.ts';
 
 const CATEGORY_ROLE: Record<StudioLibraryCategory, string> = {
   characters: '只用来确定人物长相：脸型五官、发型发色、瞳色、体型比例与标志性特征；参考图里的姿势、表情、视角和背景都不要照搬。',
@@ -311,6 +317,47 @@ function resolveEntries(
   return out;
 }
 
+/** 为多人/合影人物卡解析成员单人卡（只展开一层，防自引用或循环）。 */
+function resolveMemberCharacterEntries(
+  lib: StudioLibrarySnapshot,
+  entry: StudioLibraryEntry,
+): StudioLibraryEntry[] {
+  if (entry.category !== 'characters' || !entry.memberCharacters?.length) return [];
+  const out: StudioLibraryEntry[] = [];
+  const seen = new Set<string>([entry.id]);
+  for (const ref of entry.memberCharacters) {
+    const hit = findStudioEntry(lib, ref, 'characters');
+    if (!hit || seen.has(hit.id)) continue;
+    seen.add(hit.id);
+    out.push(hit);
+  }
+  return out;
+}
+
+/** 参考图与外观描写阶段：多人卡若本身无参考图，则自动补入成员角色单人卡。 */
+function expandVisualEntries(
+  entries: StudioLibraryEntry[],
+  lib: StudioLibrarySnapshot,
+): StudioLibraryEntry[] {
+  const out: StudioLibraryEntry[] = [];
+  const seen = new Set<string>();
+  const push = (e: StudioLibraryEntry) => {
+    const key = `${e.category}:${e.id}`;
+    if (seen.has(key)) return;
+    seen.add(key);
+    out.push(e);
+  };
+  for (const entry of entries) {
+    push(entry);
+    if (entry.category === 'characters' && entry.memberCharacters?.length && entry.images.length === 0) {
+      for (const member of resolveMemberCharacterEntries(lib, entry)) {
+        push(member);
+      }
+    }
+  }
+  return out;
+}
+
 export function composeCloudDrawPrompt(input: ComposeDrawInput): ComposeDrawResult {
   const { library, presets } = input;
   const missing: string[] = [];
@@ -374,15 +421,18 @@ export function composeCloudDrawPrompt(input: ComposeDrawInput): ComposeDrawResu
     void picked;
   }
 
-  // 3. 排序收集参考图封面（人物 > 服饰 > 场景 > 道具）
-  const allEntries: StudioLibraryEntry[] = [
+  // 3. 排序收集参考图封面（人物 > 服饰 > 场景 > 道具；多人卡若无自带合影图则自动兜底成员参考图）
+  const baseEntries: StudioLibraryEntry[] = [
     ...charEntries,
     ...outfitEntries,
     ...sceneEntries,
     ...propEntries,
   ].sort((a, b) => REF_PRIORITY[a.category] - REF_PRIORITY[b.category]);
+  const allEntries = expandVisualEntries(baseEntries, library);
 
-  const noImage = allEntries.filter((e) => e.images.length === 0).map((e) => e.name);
+  const noImage = allEntries
+    .filter((e) => e.images.length === 0 && !(e.category === 'characters' && e.memberCharacters?.length))
+    .map((e) => e.name);
   const cap = Math.max(0, Math.min(12, Math.round(input.maxRefs)));
   const refs: StudioRefPlan[] = [];
 
@@ -465,11 +515,12 @@ export function composeCloudDrawPrompt(input: ComposeDrawInput): ComposeDrawResu
     lines.push(`【画风风格】${input.stylePreset.name}${hint ? `：${hint}` : ''}`);
   }
 
-  const traits = charEntries.filter((c) => c.expressions).map((c) => `${c.name}：${c.expressions}`);
+  const visualChars = allEntries.filter((e) => e.category === 'characters');
+  const traits = visualChars.filter((c) => c.expressions).map((c) => `${c.name}：${c.expressions}`);
   if (traits.length) lines.push(`【人物神态特点】${traits.join('；')}`);
 
   const lookLines = [
-    ...charEntries.filter((c) => c.desc).map((c) => `${c.name}——${c.desc}`),
+    ...visualChars.filter((c) => c.desc).map((c) => `${c.name}——${c.desc}`),
     ...outfitEntries.filter((o) => o.desc).map((o) => `${o.name}——${o.desc}`),
     ...sceneEntries.filter((s) => s.desc).map((s) => `${s.name}——${s.desc}`),
     ...propEntries.filter((p) => p.desc).map((p) => `${p.name}——${p.desc}`),
@@ -630,9 +681,9 @@ export function normalizeComfyLoraOrder(raw?: ReadonlyArray<ComfyLoraLayer>): Co
   return out;
 }
 
-/** 按目标架构（含 all 通配）从架构映射中收集所有匹配的 LoRA 与纯触发词条目。 */
+/** 按目标架构（含 all 通配）从架构映射中收集所有匹配的 LoRA 与纯触发词条目（兼容单条对象与同架构多条 LoRA 串数组）。 */
 function pickLoraBindingsForArch(
-  lorasMap: Record<string, ComfyLoraItem> | undefined,
+  lorasMap: Record<string, ComfyLoraItem | ComfyLoraItem[] | StudioLoraArchBinding> | undefined,
   arch: ComfyArchKind,
 ): ComfyLoraItem[] {
   if (!lorasMap || typeof lorasMap !== 'object') return [];
@@ -646,19 +697,45 @@ function pickLoraBindingsForArch(
   };
   const candidates = new Set([...(aliases[arch] ?? [arch]), 'all', '*']);
   const out: ComfyLoraItem[] = [];
-  for (const [k, hit] of Object.entries(lorasMap)) {
-    if (!candidates.has(k.trim().toLowerCase()) || !hit) continue;
-    const file = String(hit.file ?? '').trim();
-    const trigger = String(hit.trigger ?? '').trim();
-    if (!file && !trigger) continue;
-    out.push({ file, strength: hit.strength, trigger: trigger || undefined });
+  for (const [k, rawHit] of Object.entries(lorasMap)) {
+    if (!candidates.has(k.trim().toLowerCase()) || !rawHit) continue;
+    const list = normalizeStudioLoraBindings(rawHit as StudioLoraArchBinding);
+    for (const hit of list) {
+      if (!hit) continue;
+      const file = String(hit.file ?? '').trim();
+      const trigger = String(hit.trigger ?? '').trim();
+      if (!file && !trigger) continue;
+      out.push({ file, strength: hit.strength, trigger: trigger || undefined });
+    }
   }
   return out;
 }
 
-/** 从素材库条目中按目标架构（含 all 通配）收集所有匹配的 LoRA 与纯触发词条目。 */
-function pickEntryBindingsForArch(entry: StudioLibraryEntry, arch: ComfyArchKind): ComfyLoraItem[] {
-  return pickLoraBindingsForArch(entry.loras, arch);
+/** 从素材库条目中按目标架构收集 LoRA 串；若多人人物卡当前架构未单独配置，则自动串联其成员角色卡的 LoRA。 */
+function pickEntryBindingsForArch(
+  entry: StudioLibraryEntry,
+  arch: ComfyArchKind,
+  library?: StudioLibrarySnapshot,
+  notesOut?: string[],
+): ComfyLoraItem[] {
+  const direct = pickLoraBindingsForArch(entry.loras, arch);
+  if (direct.length > 0 || entry.category !== 'characters' || !entry.memberCharacters?.length || !library) {
+    return direct;
+  }
+  const members = resolveMemberCharacterEntries(library, entry);
+  const chained: ComfyLoraItem[] = [];
+  const usedNames: string[] = [];
+  for (const member of members) {
+    const hits = pickLoraBindingsForArch(member.loras, arch);
+    if (hits.length > 0) {
+      usedNames.push(member.name);
+      chained.push(...hits);
+    }
+  }
+  if (chained.length > 0 && notesOut) {
+    notesOut.push(`多人人设「${entry.name}」未单独配置 ${arch} 架构 LoRA，已自动串接成员（${usedNames.join(' + ')}）的 LoRA`);
+  }
+  return chained;
 }
 
 /**
@@ -748,7 +825,7 @@ export function composeLocalDrawPrompt(input: ComposeLocalDrawInput): ComposeLoc
   let appliedCharOverride = false;
 
   for (const e of allEntries) {
-    const hits = pickEntryBindingsForArch(e, arch);
+    const hits = pickEntryBindingsForArch(e, arch, library, loraNotes);
     for (const hit of hits) {
       if (hit.file) {
         if (e.category === 'characters' && typeof charOverride === 'number' && Number.isFinite(charOverride)) {
@@ -813,9 +890,14 @@ export function composeLocalDrawPrompt(input: ComposeLocalDrawInput): ComposeLoc
   const promptMode: ComfyPromptMode = profile.comfyPromptMode ?? archPreset.defaultPromptMode;
   const promptGuide = (profile.comfyPromptGuide || '').trim() || archPreset.defaultPromptGuide;
 
-  // 2. 收集参考图（对 Qwen-Image 2.1 或显式开启 comfyUseRefs 的自定义工作流生效）
+  // 2. 收集参考图（对 Qwen-Image 2.1 或显式开启 comfyUseRefs 的自定义工作流生效；多人卡无自带合影图时兜底成员参考图）
+  const visualEntries = expandVisualEntries(allEntries, library);
   const allowRefs = profile.comfyUseRefs ?? archPreset.supportsRefImages;
-  const noImage = allowRefs ? allEntries.filter((e) => e.images.length === 0).map((e) => e.name) : [];
+  const noImage = allowRefs
+    ? visualEntries
+        .filter((e) => e.images.length === 0 && !(e.category === 'characters' && e.memberCharacters?.length))
+        .map((e) => e.name)
+    : [];
   const cap = allowRefs ? Math.max(0, Math.min(10, Math.round(input.maxRefs || 4))) : 0;
   const hasInitImage = input.hasInitImage === true;
   const imageIndexOffset = hasInitImage ? 1 : 0;
@@ -824,7 +906,7 @@ export function composeLocalDrawPrompt(input: ComposeLocalDrawInput): ComposeLoc
   const refs: StudioRefPlan[] = [];
   const seenLocalRefPaths = new Set<string>();
   if (cap > 0) {
-    for (const entry of allEntries) {
+    for (const entry of visualEntries) {
       if (refs.length >= cap) break;
       if (entry.images.length === 0) continue;
       const fullPath = resolveStudioImagePath(input.dataDir, entry.category, entry.id);

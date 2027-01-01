@@ -13,10 +13,18 @@ export interface CapturableEvent {
   contextDelivery?: 'deliver' | 'archive-only';
 }
 
+export function conflictsWithNeighborhood(event: CapturableEvent) {
+  const type = event.type ?? '';
+  if (event.contextDelivery === 'archive-only' || type === 'companion.context'
+    || type.startsWith('companion.neighborhood.')) return false;
+  return type.startsWith('companion.') || isHumanEvent(event);
+}
+
 /** 各世界自己的动作/通知/元事件，不算入站。 */
 const SELF_KEYS = /\.(self|touch|answer)$/;
 
 export function isHumanEvent(event: CapturableEvent): boolean {
+  if (event.type?.startsWith('companion.neighborhood.') || event.meta?.neighborhood === true) return false;
   if (event.origin !== 'external' || event.tags?.some(tag => tag === 'snapshot' || tag === 'speak')) return false;
   const who = event.senderKey ?? '';
   const source = event.source ?? '';

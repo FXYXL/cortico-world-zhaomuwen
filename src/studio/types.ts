@@ -45,6 +45,25 @@ export interface StudioLoraBinding {
   trigger?: string;
 }
 
+/** 单个架构下的 LoRA 绑定：兼容单条对象与同架构多条 LoRA 串数组。 */
+export type StudioLoraArchBinding = StudioLoraBinding | StudioLoraBinding[];
+
+/** 将单个架构的 LoRA 配置规范展开为有序数组（兼容历史单条对象与多人 LoRA 串数组）。 */
+export function normalizeStudioLoraBindings(raw: StudioLoraArchBinding | undefined): StudioLoraBinding[] {
+  if (!raw) return [];
+  return Array.isArray(raw) ? raw : [raw];
+}
+
+/** 统计素材条目在全部架构下绑定的 LoRA 总条数（含同架构多条 LoRA 串）。 */
+export function countStudioLoraBindings(loras: Record<string, StudioLoraArchBinding> | undefined): number {
+  if (!loras) return 0;
+  let total = 0;
+  for (const val of Object.values(loras)) {
+    total += normalizeStudioLoraBindings(val).length;
+  }
+  return total;
+}
+
 /** 单条素材库记录（服饰、人物、场景或道具）。 */
 export interface StudioLibraryEntry {
   id: string;
@@ -64,8 +83,10 @@ export interface StudioLibraryEntry {
   defaultOutfit: string;
   /** 情境名称到服饰正名的映射（如 {"睡前":"毛绒睡衣"}）。 */
   outfitByContext: Record<string, string>;
-  /** 按本地架构名绑定的 LoRA 映射表。 */
-  loras: Record<string, StudioLoraBinding>;
+  /** 按本地架构名绑定的 LoRA 映射表（每架构支持单条或多条 LoRA 串）。 */
+  loras: Record<string, StudioLoraArchBinding>;
+  /** 可选：多人/合影人物卡关联的成员角色 ID 或正名列表（仅人物类有效）。 */
+  memberCharacters?: string[];
   /** 封面文件名；留空则取 images[0]。 */
   cover: string;
   /** 该条目下的参考图文件名列表（封面始终排在首位）。 */

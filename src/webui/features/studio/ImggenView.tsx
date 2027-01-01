@@ -97,7 +97,7 @@ function fitLocalRedrawSize(w: number, h: number): { size: string; scaled: boole
   return { size: `${snap32(w)}x${snap32(h)}`, scaled: true };
 }
 
-export function ImggenView({ ctx, petDisplayName, initialSubTab, navigate, refreshDashboard }: ModuleRuntimeProps) {
+export function ImggenView({ ctx, petDisplayName, initialSubTab, navigate, refreshDashboard, dashboard }: ModuleRuntimeProps) {
   const cachedOverview = getViewCache<StudioImggenOverviewPayload>('imggen_overview');
   const [data, setData] = useState<StudioImggenOverviewPayload | null>(cachedOverview);
   const [loading, setLoading] = useState<boolean>(!cachedOverview);
@@ -264,12 +264,13 @@ export function ImggenView({ ctx, petDisplayName, initialSubTab, navigate, refre
       setData(res);
       if (res.comfyQueue) setComfyQueue(res.comfyQueue);
       setProfileId((cur) => cur || res.settings.activeProfileId || res.settings.profiles[0]?.id || '');
-      // 首次载入时优先勾选「当前主角色」，若未设定且只有 1 张人物卡则默认勾上
+      // 首次载入时优先勾选「当前主角色」，若未设定且只有 1 张单人人物卡则默认勾上
       setSelectedChars((cur) => {
         if (cur.length > 0) return cur;
+        const singleChars = res.libraryOptions.characters.filter((c) => !c.isMulti);
         const activeChar = res.activeCharacterId
           ? res.libraryOptions.characters.find((c) => c.id === res.activeCharacterId)
-          : (res.libraryOptions.characters.length === 1 ? res.libraryOptions.characters[0] : undefined);
+          : (singleChars.length === 1 ? singleChars[0] : undefined);
         return activeChar ? [activeChar.name] : cur;
       });
     } catch (err) {
@@ -1449,6 +1450,7 @@ export function ImggenView({ ctx, petDisplayName, initialSubTab, navigate, refre
                       onClick={() => toggleMulti(selectedChars, c.name, setSelectedChars)}
                     >
                       {c.hasImage ? '● ' : '○ '}{c.name}
+                      {c.isMulti ? ` [多人${c.memberCount ? `${c.memberCount}人` : '串'}]` : ''}
                     </button>
                   ))
                 )}
@@ -2231,7 +2233,8 @@ export function ImggenView({ ctx, petDisplayName, initialSubTab, navigate, refre
 
       {tab === 'gallery' && data && (
         <GalleryStoryWall data={data} wall={wall} images={galleryImages} scanning={reconcilingGallery}
-          scan={handleReconcileGallery} open={openLightboxForRecord} star={renderStar} actions={galleryActions} />
+          scan={handleReconcileGallery} open={openLightboxForRecord} star={renderStar} actions={galleryActions}
+          neighborhoodEnabled={dashboard?.builtins?.neighborhood === true} />
       )}
 
       {/* 子页签 2.5：自定义参考图库 */}
@@ -2289,6 +2292,7 @@ export function ImggenView({ ctx, petDisplayName, initialSubTab, navigate, refre
             + String(data.settings.comfyAsyncTool)
             + String(data.settings.cloudAsyncTool)
             + String(data.settings.comfyFreeBeforeArchSwitch)
+            + String(data.settings.comfyIdleFreeMinutes ?? 0)
             + String(data.settings.comfyAutoStart)
             + String(data.settings.comfyRestartOnArchSwitch)
             + (data.settings.comfyLaunchCommand || '')

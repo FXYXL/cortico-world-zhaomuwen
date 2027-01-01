@@ -695,14 +695,22 @@ function sanitizeNotes(raw: unknown): RoomNote[] {
     const r = item as Record<string, unknown>;
     const text = cleanStr(r.text, 240);
     if (!text) continue;
+    const isVisitNote = r.source === 'neighborhood_visit';
+    const guestPeerId = isVisitNote ? cleanStr(r.guestPeerId, 64) : '';
+    const guestName = isVisitNote ? cleanStr(r.guestName, 32) : '';
     out.push({
       id: cleanStr(r.id, 64) || `note-${randomUUID().slice(0, 8)}`,
       by: r.by === 'companion' ? 'companion' : 'owner',
       text,
       at: Number(r.at) || Date.now(),
+      ...(isVisitNote ? { source: 'neighborhood_visit' as const } : {}),
+      ...(guestPeerId ? { guestPeerId } : {}),
+      ...(guestName ? { guestName } : {}),
     });
   }
-  return out.sort((a, b) => b.at - a.at).slice(0, 24);
+  let ordinary = 0, visits = 0;
+  return out.sort((a, b) => b.at - a.at)
+    .filter(note => note.source === 'neighborhood_visit' ? ++visits <= 16 : ++ordinary <= 24);
 }
 
 function sanitizeExtraSpaceSpots(raw: unknown, layoutPreset: RoomLayoutPreset, config?: RoomIsoConfig): RoomSpotConfig[] {
@@ -1275,26 +1283,42 @@ export function moveRoomObject(
 
 export function addRoomNote(
   dataDir: string,
-  input: { by: 'owner' | 'companion'; text: string },
+  input: {
+    by: 'owner' | 'companion';
+    text: string;
+    source?: 'neighborhood_visit';
+    guestPeerId?: string;
+    guestName?: string;
+  },
 ): { state: RoomState; note: RoomNote } {
   const text = cleanStr(input.text, 240);
   if (!text) throw new Error('小纸条内容不能为空');
+  const isVisit = input.source === 'neighborhood_visit';
+  const guestPeerId = isVisit ? cleanStr(input.guestPeerId, 64) : '';
+  const guestName = isVisit ? cleanStr(input.guestName, 32) : '';
   const note: RoomNote = {
     id: `note-${Date.now().toString(36)}-${randomUUID().slice(0, 6)}`,
     by: input.by,
     text,
     at: Date.now(),
+    ...(isVisit ? { source: 'neighborhood_visit' as const } : {}),
+    ...(guestPeerId ? { guestPeerId } : {}),
+    ...(guestName ? { guestName } : {}),
   };
   const state = updateRoomState(dataDir, (prev) => ({
     ...prev,
-    notes: [note, ...prev.notes].slice(0, 24),
+    notes: [note, ...prev.notes],
   }));
   return { state, note };
 }
 
-export function countUnreadCompanionNotes(state: RoomState): number {
+export function countUnreadCompanionNotes(state: RoomState, includeNeighborhood = true): number {
   const readAt = state.lastOwnerNotesReadAt ?? 0;
-  return state.notes.filter((note) => note.by === 'companion' && note.at > readAt).length;
+  return state.notes.filter((note) =>
+    note.by === 'companion'
+    && note.at > readAt
+    && (includeNeighborhood || note.source !== 'neighborhood_visit'),
+  ).length;
 }
 
 export function markRoomNotesRead(dataDir: string, at = Date.now()): RoomState {

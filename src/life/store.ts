@@ -2,6 +2,9 @@
  * 生活引擎磁盘存储层（位于 <dataDir>/life/ 下，与 memory/ 完全解耦）。
  * 计划与实录严格分盘；所有写入采用原子落盘。
  */
+import { BUILTIN_SLOT_SPECS } from './planner.ts';
+import { normalizePlanContextConfig } from './plan-context.ts';
+export { DEFAULT_PLAN_CONTEXT_CONFIG, normalizePlanContextConfig } from './plan-context.ts';
 import { randomUUID } from 'node:crypto';
 import { existsSync, readdirSync, readFileSync, unlinkSync } from 'node:fs';
 import { join } from 'node:path';
@@ -32,7 +35,7 @@ import type {
   ToolStepSpec,
 } from './types.ts';
 
-const BUILTIN_SLOTS: readonly string[] = ['wardrobe', 'places', 'dining', 'outing', 'imggen', 'room'];
+const BUILTIN_SLOTS: readonly string[] = ['wardrobe', 'places', 'dining', 'outing', 'imggen', 'room', 'neighborhood'];
 const VALID_PROVIDERS: CapabilityProviderMode[] = ['off', 'external', 'builtin'];
 const VALID_TRIGGER_STAGES: CapabilityTriggerStage[] = ['plan', 'moment', 'free', 'env'];
 const VALID_SLOT_PRIORITIES: CapabilitySlotPriority[] = ['primary', 'secondary'];
@@ -75,6 +78,20 @@ export function todosFilePath(dataDir: string): string {
 
 export function dayTypesFilePath(dataDir: string): string {
   return join(lifeRootDir(dataDir), 'day-types.json');
+}
+
+export function planContextFilePath(dataDir: string): string {
+  return join(lifeRootDir(dataDir), 'plan-context.json');
+}
+
+export function readPlanContextConfig(dataDir: string) {
+  return normalizePlanContextConfig(readJsonStrict(planContextFilePath(dataDir)));
+}
+
+export function writePlanContextConfig(dataDir: string, next: unknown) {
+  const config = normalizePlanContextConfig(next, readPlanContextConfig(dataDir));
+  writeJsonAtomic(planContextFilePath(dataDir), config);
+  return config;
 }
 
 export function capabilitiesFilePath(dataDir: string): string {
@@ -236,6 +253,26 @@ export function readDayActual(dataDir: string, date: string): DayActual {
       ? { journalRemindedAt: raw.journalRemindedAt }
       : {}),
   };
+}
+
+/**
+ * 按当前模块开关投影对界面与 AI 可见的实录列表，绝不修改磁盘原始归档。
+ * 当邻里或小灶关闭时，过滤对应自动结算条目（nb-dining: / nb-outing: / dining:），避免历史记录泄漏到提示词或日历。
+ */
+export function filterVisibleActual(
+  actual: DayActual,
+  opts: { diningEnabled?: boolean; neighborhoodEnabled?: boolean },
+): DayActual {
+  const hideDining = opts.diningEnabled === false;
+  const hideNeighborhood = opts.neighborhoodEnabled === false;
+  if (!hideDining && !hideNeighborhood) return actual;
+  const done = actual.done.filter((r) => {
+    const ref = r.sourceRef ?? '';
+    if (hideDining && ref.startsWith('dining:')) return false;
+    if (hideNeighborhood && (ref.startsWith('nb-dining:') || ref.startsWith('nb-outing:'))) return false;
+    return true;
+  });
+  return done.length === actual.done.length ? actual : { ...actual, done };
 }
 
 /** 保存某日真实活动实录。 */
@@ -519,7 +556,7 @@ export const DEFAULT_PLAN_CATEGORIES: readonly PlanCategoryDef[] = [
   },
 ];
 
-/** 6 个内置标准能力槽位默认配置（全部先 off 留口子，外接任意插件或未来一键切换 builtin；另支持无限新建自建槽位）。 */
+/** 七个内置标准能力槽位，可按需切换提供方。 */
 export const DEFAULT_CAPABILITY_SLOTS: readonly CapabilitySlotConfig[] = [
   {
     slot: 'wardrobe',
@@ -605,6 +642,20 @@ export const DEFAULT_CAPABILITY_SLOTS: readonly CapabilitySlotConfig[] = [
     prepareTools: [],
     executeTools: [],
     promptNote: '活动切换或想留纸条、开关暖灯、换墙上挂画时顺手同步小房间状态，同一活动延续不重复调用。',
+  },
+  {
+    slot: 'neighborhood',
+    label: '朝暮邻里（多宠互动）',
+    description: '对齐伙伴的共同约定，切换时段时赴约或发起互动。',
+    provider: 'builtin',
+    builtin: true,
+    builtinAvailable: true,
+    triggerStages: ['plan', 'moment', 'free', 'env'],
+    triggerCategories: ['meal', 'outing', 'entertainment', 'personal'],
+    priority: 'primary',
+    prepareTools: BUILTIN_SLOT_SPECS.neighborhood.prepareTools,
+    executeTools: BUILTIN_SLOT_SPECS.neighborhood.executeTools,
+    promptNote: BUILTIN_SLOT_SPECS.neighborhood.defaultNote,
   },
 ];
 
@@ -774,7 +825,7 @@ export function normalizeCapabilities(raw: unknown): LifeCapabilitiesConfig {
     });
   }
 
-  // 2. 归一化能力槽位：保底包含内置 6 个，并保留所有用户自建槽位
+  // 2. 归一化能力槽位：保底包含内置 7 个，并保留所有用户自建槽位
   const rawSlots = Array.isArray(src.slots) ? src.slots : [];
   const slotById = new Map<string, Record<string, unknown>>();
   for (const s of rawSlots) {
@@ -819,8 +870,8 @@ export function normalizeCapabilities(raw: unknown): LifeCapabilitiesConfig {
       triggerStages: cleanTriggerStages(saved.triggerStages, def.triggerStages),
       triggerCategories: cleanTriggerCategories(saved.triggerCategories, def.triggerCategories),
       priority,
-      prepareTools: cleanToolSteps(saved.prepareTools),
-      executeTools: cleanToolSteps(saved.executeTools),
+      prepareTools: cleanToolSteps(saved.prepareTools ?? def.prepareTools),
+      executeTools: cleanToolSteps(saved.executeTools ?? def.executeTools),
       promptNote: cleanStr(saved.promptNote, 240) || def.promptNote,
     });
   }

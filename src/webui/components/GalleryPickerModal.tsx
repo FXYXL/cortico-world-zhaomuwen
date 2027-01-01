@@ -22,11 +22,13 @@ export const GALLERY_CATEGORY_LABELS: Record<StudioGalleryCategory, string> = {
   chibi: 'Q版现画',
   room_object: '物件现画',
   room_bg: '房间底图',
+  neighborhood: '邻里珍藏',
 };
 
 export const GALLERY_CATEGORY_TABS: ReadonlyArray<{ id: GalleryCategoryFilter; label: string }> = [
   { id: 'all', label: '全部' },
   { id: 'photo', label: '工坊出图' },
+  { id: 'neighborhood', label: '邻里珍藏' },
   { id: 'chibi', label: 'Q版现画' },
   { id: 'room_object', label: '物件现画' },
   { id: 'room_bg', label: '房间底图' },
@@ -34,7 +36,7 @@ export const GALLERY_CATEGORY_TABS: ReadonlyArray<{ id: GalleryCategoryFilter; l
 
 /** 归一化历史记录用途分类（老记录缺省一律归为工坊常规出图 photo）。 */
 export function normalizeGalleryCategory(rec: Pick<StudioGalleryRecord, 'category'>): StudioGalleryCategory {
-  if (rec.category === 'chibi' || rec.category === 'room_object' || rec.category === 'room_bg') {
+  if (rec.category === 'chibi' || rec.category === 'room_object' || rec.category === 'room_bg' || rec.category === 'neighborhood') {
     return rec.category;
   }
   return 'photo';
@@ -49,6 +51,10 @@ export interface GalleryPickerModalProps {
   maxSelect?: number;
   quickPick?: boolean;
   selectedIds: string[];
+  /** 可选：限制允许选择并展示的相册分类，避免选中后端拒收的素材类型。 */
+  allowedCategories?: StudioGalleryCategory[];
+  /** 可选：已存在的图片 ID（灰显标记已添加、不可重复选择，且不重复扣减本次 maxSelect）。 */
+  excludedIds?: string[];
   defaultCategory?: GalleryCategoryFilter;
   /** 可选：单选场景底部左侧提供清除/恢复自动选项（例如相框自动挂最新图、纪念卡片清除封面）。 */
   clearLabel?: string;
@@ -67,6 +73,8 @@ export function GalleryPickerModal({
   maxSelect = 3,
   quickPick = false,
   selectedIds,
+  allowedCategories,
+  excludedIds,
   defaultCategory = 'photo',
   clearLabel,
   onClear,
@@ -75,7 +83,17 @@ export function GalleryPickerModal({
 }: GalleryPickerModalProps) {
   const [loadedRecords, setLoadedRecords] = useState<StudioGalleryRecord[]>(records ?? []);
   const [loadingList, setLoadingList] = useState<boolean>(!records);
-  const [category, setCategory] = useState<GalleryCategoryFilter>(defaultCategory);
+  const allowedSet = useMemo(
+    () => (allowedCategories?.length ? new Set<StudioGalleryCategory>(allowedCategories) : null),
+    [allowedCategories],
+  );
+  const excludedSet = useMemo(() => new Set<string>(excludedIds ?? []), [excludedIds]);
+  const initialCategory: GalleryCategoryFilter = allowedSet
+    ? (defaultCategory !== 'all' && allowedSet.has(defaultCategory)
+      ? defaultCategory
+      : allowedCategories!.length === 1 ? allowedCategories![0] : 'all')
+    : defaultCategory;
+  const [category, setCategory] = useState<GalleryCategoryFilter>(initialCategory);
   const [sortMode, setSortMode] = useState<'newest' | 'starred'>('newest');
   const [profileFilter, setProfileFilter] = useState<string>('all');
   const [query, setQuery] = useState<string>('');
@@ -110,25 +128,45 @@ export function GalleryPickerModal({
     };
   }, [ctx, records]);
 
+  const visibleRecords = useMemo(
+    () => (allowedSet ? loadedRecords.filter((r) => allowedSet.has(normalizeGalleryCategory(r))) : loadedRecords),
+    [loadedRecords, allowedSet],
+  );
+
+  const hasNeighborhood = useMemo(
+    () => visibleRecords.some((r) => normalizeGalleryCategory(r) === 'neighborhood'),
+    [visibleRecords],
+  );
+
+  const visibleTabs = useMemo(() => {
+    if (!allowedSet) {
+      return GALLERY_CATEGORY_TABS.filter((tab) => tab.id !== 'neighborhood' || hasNeighborhood);
+    }
+    return GALLERY_CATEGORY_TABS.filter((tab) =>
+      tab.id === 'all' ? allowedSet.size > 1 : allowedSet.has(tab.id),
+    );
+  }, [allowedSet, hasNeighborhood]);
+
   const counts = useMemo(() => {
     const map: Record<GalleryCategoryFilter, number> = {
-      all: loadedRecords.length,
+      all: visibleRecords.length,
       photo: 0,
+      neighborhood: 0,
       chibi: 0,
       room_object: 0,
       room_bg: 0,
     };
-    for (const r of loadedRecords) {
+    for (const r of visibleRecords) {
       map[normalizeGalleryCategory(r)] += 1;
     }
     return map;
-  }, [loadedRecords]);
+  }, [visibleRecords]);
 
   const profileKeyOf = (r: StudioGalleryRecord): string => (r.profileId || r.profileName || 'unknown').trim() || 'unknown';
 
   const profileOptions = useMemo(() => {
     const buckets = new Map<string, { id: string; label: string; count: number }>();
-    for (const r of loadedRecords) {
+    for (const r of visibleRecords) {
       if (category !== 'all' && normalizeGalleryCategory(r) !== category) continue;
       const key = profileKeyOf(r);
       const cur = buckets.get(key);
@@ -139,7 +177,7 @@ export function GalleryPickerModal({
       }
     }
     return [...buckets.values()].sort((a, b) => b.count - a.count || a.label.localeCompare(b.label, 'zh-CN'));
-  }, [loadedRecords, category]);
+  }, [visibleRecords, category]);
 
   const effectiveProfileFilter = useMemo(
     () => (profileFilter === 'all' || profileOptions.some((o) => o.id === profileFilter) ? profileFilter : 'all'),
@@ -148,7 +186,7 @@ export function GalleryPickerModal({
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
-    const list = loadedRecords.filter((r) => {
+    const list = visibleRecords.filter((r) => {
       if (category !== 'all' && normalizeGalleryCategory(r) !== category) return false;
       if (effectiveProfileFilter !== 'all' && profileKeyOf(r) !== effectiveProfileFilter) return false;
       if (!q) return true;
@@ -165,7 +203,7 @@ export function GalleryPickerModal({
       if (timeDiff !== 0) return timeDiff;
       return String(b.date || '').localeCompare(String(a.date || ''));
     });
-  }, [loadedRecords, category, effectiveProfileFilter, query, sortMode]);
+  }, [visibleRecords, category, effectiveProfileFilter, query, sortMode]);
 
   const totalPages = Math.max(1, Math.ceil(filtered.length / PAGE_SIZE));
   const safePage = Math.min(page, totalPages);
@@ -213,6 +251,7 @@ export function GalleryPickerModal({
   }, [pageItems, thumbs, ensureThumb, ctx.signal]);
 
   const togglePick = (id: string) => {
+    if (excludedSet.has(id)) return;
     if (mode === 'single') {
       setPicked([id]);
       return;
@@ -227,9 +266,10 @@ export function GalleryPickerModal({
   useEscapeClose(true, onCancel);
 
   const handleConfirm = () => {
-    const byId = new Map(loadedRecords.map((r) => [r.id, r]));
-    const recs = picked.map((id) => byId.get(id)).filter((r): r is StudioGalleryRecord => Boolean(r));
-    onConfirm(picked, recs);
+    const byId = new Map(visibleRecords.map((r) => [r.id, r]));
+    const safeIds = picked.filter((id) => !excludedSet.has(id) && byId.has(id));
+    const recs = safeIds.map((id) => byId.get(id)).filter((r): r is StudioGalleryRecord => Boolean(r));
+    onConfirm(safeIds, recs);
   };
 
   return (
@@ -281,7 +321,7 @@ export function GalleryPickerModal({
         {/* 分类筛选 + 搜索栏 */}
         <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between' }}>
           <div className="cw-chips">
-            {GALLERY_CATEGORY_TABS.map((tab) => (
+            {visibleTabs.map((tab) => (
               <button
                 key={tab.id}
                 type="button"
@@ -340,6 +380,7 @@ export function GalleryPickerModal({
           ) : (
             <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(112px, 1fr))', gap: 8 }}>
               {pageItems.map((rec) => {
+                const excluded = excludedSet.has(rec.id);
                 const idx = picked.indexOf(rec.id);
                 const selected = idx >= 0;
                 const cat = normalizeGalleryCategory(rec);
@@ -348,13 +389,15 @@ export function GalleryPickerModal({
                   <button
                     key={rec.id}
                     type="button"
+                    disabled={excluded}
                     onClick={() => togglePick(rec.id)}
                     onDoubleClick={() => {
+                      if (excluded) return;
                       if (mode === 'single' || (quickPick && picked.every((id) => id === rec.id))) {
                         onConfirm([rec.id], [rec]);
                       }
                     }}
-                    title={`${rec.date} · ${GALLERY_CATEGORY_LABELS[cat]}\n${rec.prompt}`}
+                    title={`${excluded ? '[已添加] ' : ''}${rec.date} · ${GALLERY_CATEGORY_LABELS[cat]}\n${rec.prompt}`}
                     style={{
                       position: 'relative',
                       padding: 0,
@@ -362,7 +405,8 @@ export function GalleryPickerModal({
                       overflow: 'hidden',
                       border: selected ? '2px solid var(--cw-accent)' : '1px solid var(--cw-border)',
                       background: 'var(--cw-surface-muted)',
-                      cursor: 'pointer',
+                      cursor: excluded ? 'not-allowed' : 'pointer',
+                      opacity: excluded ? 0.55 : 1,
                       textAlign: 'left',
                       display: 'flex',
                       flexDirection: 'column',
@@ -419,7 +463,24 @@ export function GalleryPickerModal({
                         {GALLERY_CATEGORY_LABELS[cat]}
                       </span>
                     )}
-                    {selected && (
+                    {excluded && (
+                      <span
+                        style={{
+                          position: 'absolute',
+                          right: 4,
+                          top: 4,
+                          padding: '1px 6px',
+                          borderRadius: 999,
+                          background: 'var(--cw-media-glass)',
+                          color: 'var(--cw-media-ink)',
+                          fontSize: 10,
+                          fontWeight: 600,
+                        }}
+                      >
+                        已添加
+                      </span>
+                    )}
+                    {selected && !excluded && (
                       <span
                         style={{
                           position: 'absolute',

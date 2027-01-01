@@ -132,7 +132,7 @@ function extractStructuredRole(text: string): string {
   // 含有标点或人称叙事动词的片段不是称谓前缀。
   if (/[，。！？；、“”「」『』\s]/.test(head)) return '';
   if (/[我他她].*(?:说|看|做|给|把|让|去|来|问|答|写|画|聊|买|吃|睡)/.test(head)) return '';
-  // 冒号后紧跟对话引号（如「求婚：「...」」）属于叙事引语，不是键值结构。
+  // 冒号后紧跟对话引号（如「说道：「...」」）属于叙事引语，不是键值结构。
   const afterSep = text.slice(sepMatch.index + 1).trimStart();
   if ((sepMatch[0] === '：' || sepMatch[0] === ':') && /^[「『“"]/.test(afterSep)) return '';
   return head;

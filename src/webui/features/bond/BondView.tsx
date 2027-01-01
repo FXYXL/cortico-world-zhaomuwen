@@ -8,13 +8,16 @@ import {
   ArrowRight,
   BookOpen,
   CalendarHeart,
+  Check,
   ChevronDown,
   ChevronRight,
   Heart,
+  Pencil,
   Search,
   ShieldCheck,
   Sparkles,
   UserRound,
+  X,
 } from 'lucide-react';
 import { KIND_META, formatLocalDayKey, toErrorMessage } from '../../api/client';
 import type { MemoryKind, MemoryRecordItem, MemoryRecordsResponse } from '../../api/types';
@@ -23,6 +26,7 @@ import { PaginationBar } from '../../components/PaginationBar';
 import type { ModuleRuntimeProps } from '../../shell/types';
 import { MilestoneWall } from '../calendar/MilestoneWall';
 import { BondCharts } from './BondCharts';
+import { NeighborMemoriesSection } from './NeighborMemoriesSection';
 import './bond.css';
 
 const MODEL_KIND_LABELS: Record<string, string> = {
@@ -55,6 +59,13 @@ function Portrait({ ctx, dashboard, loadingDashboard, navigate, refreshDashboard
   const [portraitRows, setPortraitRows] = useState<MemoryRecordItem[]>([]);
   const [portraitLoading, setPortraitLoading] = useState<boolean>(false);
   const [portraitError, setPortraitError] = useState<string>('');
+
+  const [editingProfile, setEditingProfile] = useState(false);
+  const [draftName, setDraftName] = useState('');
+  const [draftRelation, setDraftRelation] = useState('');
+  const [draftBirthday, setDraftBirthday] = useState('');
+  const [profileSaving, setProfileSaving] = useState(false);
+  const [profileFeedback, setProfileFeedback] = useState<{ tone: 'ok' | 'err'; text: string } | null>(null);
 
   useEffect(() => {
     let active = true;
@@ -157,6 +168,39 @@ function Portrait({ ctx, dashboard, loadingDashboard, navigate, refreshDashboard
     });
   };
 
+  const openProfileEditor = () => {
+    const p = dashboard.profile;
+    setDraftName(p?.name ?? rel.name ?? '');
+    setDraftRelation(p?.relation ?? rel.relation ?? '');
+    setDraftBirthday(p?.birthday ?? rel.birthday ?? '');
+    setProfileFeedback(null);
+    setEditingProfile(true);
+  };
+
+  const saveProfile = async () => {
+    const birthday = draftBirthday.trim();
+    if (birthday && !/^(?:\d{4}-)?(?:0[1-9]|1[0-2])-(?:0[1-9]|[12]\d|3[01])$/.test(birthday)) {
+      setProfileFeedback({ tone: 'err', text: '生日格式请填写 MM-DD 或 YYYY-MM-DD（例如 05-20 或 1998-05-20）。' });
+      return;
+    }
+    setProfileSaving(true);
+    setProfileFeedback(null);
+    try {
+      await ctx.invoke('bond_profile_save', [{
+        name: draftName.trim(),
+        relation: draftRelation.trim(),
+        birthday,
+      }]);
+      await refreshDashboard();
+      setEditingProfile(false);
+      setProfileFeedback({ tone: 'ok', text: '关系档案已保存，称呼与生日已同步生效。' });
+    } catch (err) {
+      setProfileFeedback({ tone: 'err', text: toErrorMessage(err) });
+    } finally {
+      setProfileSaving(false);
+    }
+  };
+
   return (
     <div className="cw-stack cw-bond-page">
       {/* 关系档案总卡 */}
@@ -166,13 +210,22 @@ function Portrait({ ctx, dashboard, loadingDashboard, navigate, refreshDashboard
             <Heart size={15} /> 关系档案
             {rel.daysTogether && <span className="cw-pill tone-accent">相伴第 {rel.daysTogether} 天</span>}
           </h3>
-          <button
-            type="button"
-            className="cw-btn is-sm is-ghost"
-            onClick={() => navigate('calendar', { subTab: 'yearbook' })}
-          >
-            <BookOpen size={13} /> 翻看时光年鉴 <ArrowRight size={13} />
-          </button>
+          <div className="cw-chips" style={{ gap: 6 }}>
+            <button
+              type="button"
+              className="cw-btn is-sm is-ghost"
+              onClick={() => (editingProfile ? setEditingProfile(false) : openProfileEditor())}
+            >
+              {editingProfile ? <><X size={13} /> 收起编辑</> : <><Pencil size={13} /> 编辑称呼/生日</>}
+            </button>
+            <button
+              type="button"
+              className="cw-btn is-sm is-ghost"
+              onClick={() => navigate('calendar', { subTab: 'yearbook' })}
+            >
+              <BookOpen size={13} /> 翻看时光年鉴 <ArrowRight size={13} />
+            </button>
+          </div>
         </div>
 
         <div className="cw-bond-hero-grid">
@@ -219,6 +272,76 @@ function Portrait({ ctx, dashboard, loadingDashboard, navigate, refreshDashboard
           </div>
         </div>
 
+        {editingProfile && (
+          <div className="cw-bond-profile-editor">
+            <div className="cw-bond-profile-grid">
+              <label className="cw-bond-field">
+                <span>她对你的称呼</span>
+                <input
+                  type="text"
+                  className="cw-input"
+                  maxLength={32}
+                  placeholder="如：阿温、小舟、主人"
+                  value={draftName}
+                  disabled={profileSaving}
+                  onChange={(e) => setDraftName(e.target.value)}
+                />
+              </label>
+              <label className="cw-bond-field">
+                <span>关系称谓</span>
+                <input
+                  type="text"
+                  className="cw-input"
+                  maxLength={24}
+                  placeholder="如：陪伴、恋人、好朋友"
+                  value={draftRelation}
+                  disabled={profileSaving}
+                  onChange={(e) => setDraftRelation(e.target.value)}
+                />
+              </label>
+              <label className="cw-bond-field">
+                <span>你的生日</span>
+                <input
+                  type="text"
+                  className="cw-input"
+                  maxLength={16}
+                  placeholder="MM-DD 或 YYYY-MM-DD"
+                  value={draftBirthday}
+                  disabled={profileSaving}
+                  onChange={(e) => setDraftBirthday(e.target.value)}
+                />
+              </label>
+            </div>
+            <div className="cw-bond-profile-actions">
+              <small>保存后会写入本机主关系卡，提醒、庆生与互动点名都会自动识别这个称呼。</small>
+              <div className="cw-chips" style={{ gap: 6 }}>
+                <button
+                  type="button"
+                  className="cw-btn is-sm is-ghost"
+                  disabled={profileSaving}
+                  onClick={() => setEditingProfile(false)}
+                >
+                  取消
+                </button>
+                <button
+                  type="button"
+                  className="cw-btn is-sm is-primary"
+                  disabled={profileSaving}
+                  onClick={() => { void saveProfile(); }}
+                >
+                  <Check size={13} /> {profileSaving ? '保存中…' : '保存档案'}
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {profileFeedback && (
+          <div className={`cw-callout ${profileFeedback.tone === 'err' ? 'tone-danger' : 'tone-ok'}`} style={{ marginTop: 0 }}>
+            {profileFeedback.text}
+          </div>
+        )}
+
         {rel.notes.length > 0 && (
           <details className="cw-bond-notes-fold" open={rel.notes.length <= 3}>
             <summary><Sparkles size={13} /> 关系备注（{rel.notes.length} 条）</summary>
@@ -237,6 +360,14 @@ function Portrait({ ctx, dashboard, loadingDashboard, navigate, refreshDashboard
       <CollapsibleSection title="情感脉络与互动图谱" icon={<Activity size={15} />} defaultOpen>
         <BondCharts ctx={ctx} />
       </CollapsibleSection>
+
+      {/* 朝暮邻里 · 共同回忆档案（单宠关闭态零渲染、零请求） */}
+      <NeighborMemoriesSection
+        ctx={ctx}
+        neighborhoodEnabled={dashboard.builtins?.neighborhood === true}
+        mode="bond"
+        navigate={navigate}
+      />
 
       {/* 我们的纪念墙（可折叠，默认收起避免重复撑长） */}
       <CollapsibleSection

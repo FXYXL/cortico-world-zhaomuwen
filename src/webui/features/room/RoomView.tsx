@@ -3,7 +3,8 @@
  * 融合实时昼夜天色/天气、24h 日程自动落位（含外出纸条）、衣柜人设卡透明 Q 版贴纸或内置猫猫/小鲸鱼预设、
  * 6 个实时联动内置热点、自定义新增摆件与点击动作、以及复用生图工坊的「AI 现画去底」闭环。
  */
-import { useMemo, useCallback, useEffect, useRef, useState, type FormEvent, type PointerEvent as ReactPointerEvent, type WheelEvent as ReactWheelEvent } from 'react';
+import { lazy, Suspense, useMemo, useCallback, useEffect, useRef, useState, type FormEvent, type PointerEvent as ReactPointerEvent, type WheelEvent as ReactWheelEvent } from 'react';
+import type { RoomNeighbors } from './LoungeDrawer';
 import {
   fetchFullGalleryImage,
   getFullImageCache,
@@ -82,7 +83,8 @@ import { WalkingStand } from './WalkingStand';
 import { liveBadges, needsTable } from './diorama/live';
 import { furnitureActions } from './diorama/interaction';
 import { propBurst, type RoomBurst } from './diorama/effects';
-import type { CaptureRef } from './diorama/photo';
+import { photoPose, type CaptureRef } from './diorama/photo';
+import { GroupPhotoMenu } from './GroupPhotoMenu';
 import { placeObject, type AimMode, type LiveAction, type RoomHit } from './diorama/placement';
 import './room.css';
 import { LAYOUT_PRESET_LABELS, RoomSpaceModal } from './RoomSpaceModal';
@@ -125,14 +127,26 @@ function formatShortTime(ts: number): string {
   }
 }
 
-export function RoomView({
+const RoomNeighborhood = lazy(() => import('./LoungeDrawer'));
+
+export function RoomView(props: ModuleRuntimeProps) {
+  if (props.dashboard?.builtins?.neighborhood !== true) return <RoomContent {...props} />;
+  return <Suspense fallback={<div className="cw-empty">正在推开小房间的门…</div>}>
+    <RoomNeighborhood ctx={props.ctx} navigate={props.navigate}>
+      {neighbors => <RoomContent {...props} neighbors={neighbors} />}
+    </RoomNeighborhood>
+  </Suspense>;
+}
+
+function RoomContent({
+  neighbors,
   ctx,
   dashboard,
   navigate,
   refreshDashboard,
   petDisplayName,
   targetId,
-}: ModuleRuntimeProps) {
+}: ModuleRuntimeProps & { neighbors?: RoomNeighbors }) {
   const petName = petDisplayName || '她';
   const cachedSnap = getViewCache<RoomSnapshot>('room_snapshot');
   const [snap, setSnap] = useState<RoomSnapshot | null>(cachedSnap);
@@ -184,6 +198,16 @@ export function RoomView({
   const captureRef = useRef<CaptureRef['current']>(null);
   const immersiveCaptureRef = useRef<CaptureRef['current']>(null);
   const [capturing, setCapturing] = useState(false);
+  const [groupShot, setGroupShot] = useState<{ roomId: string; ref: CaptureRef; closer: boolean }>();
+  const [recentGroupShot, setRecentGroupShot] = useState<{
+    galleryId: string; peerIds: string[]; names: string[]; roomName: string; sharing?: boolean;
+  } | null>(null);
+  const visitors = neighbors?.guests.filter(g => g.hostRoomId === snap?.viewingRoomId) ?? [];
+  const visitSyncSig = `${neighbors?.visiting?.visitId ?? ''}|${(neighbors?.guests ?? []).map(g => g.visitId).join(',')}`;
+  const prevVisitSyncSig = useRef<string | null>(null);
+  useEffect(() => {
+    if (groupShot && (!visitors.length || groupShot.roomId !== snap?.viewingRoomId)) setGroupShot(undefined);
+  }, [groupShot, visitors.length, snap?.viewingRoomId]);
   const [burst, setBurst] = useState<RoomBurst>();
   const burstId = useRef(0);
   const [cabinetOpen, setCabinetOpen] = useState(false);
@@ -288,6 +312,19 @@ export function RoomView({
     void load();
   }, [load]);
 
+  // 串门进出或来客变化时同步刷新本家房间状态（隐藏/恢复本宠贴纸及拉取访客告别纸条）。
+  useEffect(() => {
+    if (prevVisitSyncSig.current === null) {
+      prevVisitSyncSig.current = visitSyncSig;
+      return;
+    }
+    if (prevVisitSyncSig.current !== visitSyncSig) {
+      prevVisitSyncSig.current = visitSyncSig;
+      void load(viewingRoomIdRef.current);
+      void refreshDashboard();
+    }
+  }, [visitSyncSig, load, refreshDashboard]);
+
   useEffect(() => {
     if (!immersiveOpen || cabinetOpen || souvenirId || diningProp || interactionAnchor) return;
     const onKey = (e: KeyboardEvent) => {
@@ -338,21 +375,58 @@ export function RoomView({
     };
   }, [ctx, autoSync]);
 
-  const captureRoom = async (ref: CaptureRef) => {
+  const captureRoom = (ref: CaptureRef) => {
+    if (!snap || capturing) return;
+    if (visitors.length) setGroupShot({ roomId: snap.viewingRoomId, ref, closer: false });
+    else void savePhoto(ref);
+  };
+
+  const savePhoto = async (ref: CaptureRef, includeBubbles = false) => {
     if (!snap || capturing) return;
     setCapturing(true);
     try {
-      if (!ref.current) throw new Error('房间正在布置中');
-      const dataUrl = ref.current();
+      const allowedGuests = visitors.filter(g => g.groupPhoto);
+      const guestVisitIds = allowedGuests.map(g => g.visitId);
+      let dataUrl: string;
+      try {
+        if (groupShot?.closer) await new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
+        if (!ref.current) throw new Error('房间正在布置中');
+        dataUrl = await ref.current({ includeBubbles, guestVisitIds });
+      } finally {
+        setGroupShot(undefined);
+      }
       const { env } = snap;
+      const photoCharacters = guestVisitIds.length
+        ? [neighbors?.displayName, ...allowedGuests.map(g => g.displayName)].filter((name): name is string => Boolean(name))
+        : [];
+      const allowedPeerIds = allowedGuests.map(g => g.peerId);
+      const scopedQuote = includeBubbles ? neighbors?.latestQuoteFor(allowedPeerIds) : undefined;
       const res = await ctx.invoke<{ ok: boolean; record: StudioGalleryRecord }>('room_capture_gallery', [{
-        dataUrl, roomName: snap.viewingRoom.name, caption: [env.date, env.time, env.weatherText].join(' · '),
+        dataUrl,
+        roomName: snap.viewingRoom.name,
+        caption: [env.date, env.time].filter(Boolean).join(' · '),
+        weather: env.weatherText,
+        ...(guestVisitIds.length ? {
+          guestVisitIds,
+          roomId: snap.viewingRoomId,
+          isGroupPhoto: true,
+          characters: photoCharacters,
+          ...(scopedQuote ? { quote: scopedQuote } : {}),
+        } : {}),
       }]);
       if (!res.ok) throw new Error('相册暂时无法保存');
       const overview = getViewCache<StudioImggenOverviewPayload>('imggen_overview');
       if (overview) setViewCache('imggen_overview', { ...overview, gallery: [res.record, ...overview.gallery] });
       setGalleryList(prev => [res.record, ...prev]);
-      showToast('已把这帧 3D 盲盒拍进时光相册啦');
+      if (allowedPeerIds.length) {
+        setRecentGroupShot({
+          galleryId: res.record.id,
+          peerIds: allowedPeerIds,
+          names: allowedGuests.map(g => g.displayName),
+          roomName: snap.viewingRoom.name,
+        });
+      }
+      showToast('拍立得已存入时光相册');
     } catch (err) {
       showToast('拍照未保存 · ' + toErrorMessage(err));
     } finally {
@@ -1165,6 +1239,11 @@ export function RoomView({
     : null;
   const isoScene = !snap.backgroundDataUrl && isIso(activeRoom.layoutPreset);
   const diorama = isoScene && isDiorama(activeRoom.layoutPreset);
+  const openPhoto = diorama && !aiming && !decorateMode && !pickCoordMode
+    ? () => captureRoom(immersiveOpen ? immersiveCaptureRef : captureRef) : undefined;
+  const lineup = groupShot?.closer && groupShot.roomId === snap.viewingRoomId
+    ? [...(charCoords && neighbors?.peerId ? [neighbors.peerId] : []), ...visitors.filter(g => g.groupPhoto).map(g => g.peerId)]
+    : undefined;
   // 装修时相机归位，按首页倍率把指针位移还原到存档坐标。
   const editZoom = diorama ? dioramaHomeView(activeRoom.isoConfig).zoom : 1;
   const threeScene = diorama && dashboard?.builtins?.room3d !== false;
@@ -1219,13 +1298,21 @@ export function RoomView({
       e.currentTarget.style.removeProperty('--cw-room-y');
     },
   };
+  const guestLayer = (project: RoomProjector) => neighbors?.layer({
+    roomId: snap.viewingRoomId, layout: activeRoom.layoutPreset, config: activeRoom.isoConfig,
+    theme: activeRoom.theme,
+    main: charCoords, spot: snap.presence.spot, spatial: diorama, project, lineup,
+    motion: !decorateMode && activeRoom.isoConfig?.ambientMotion !== false,
+  });
   const stand = (project: RoomProjector, paused = false) => {
     if (!charCoords) return null;
     const motion = activeRoom.isoConfig?.ambientMotion !== false && !paused;
     return (
       <WalkingStand key={snap.viewingRoomId} point={charCoords} spot={snap.presence.spot} project={project}
+        peerId={neighbors?.peerId} preview={lineup && !paused ? photoPose(0, lineup.length, project(charCoords, snap.presence.spot).scale) : undefined}
         iso={isoScene} three={diorama} decorating={decorateMode}
         walk={diorama && motion && !decorateMode && !dragState && !aiming && !pickCoordMode}>
+        {!paused && neighbors?.selfBadge(motion)}
         <div className="cw-room-status">
           {snap.presence.pose === 'sleep' ? 'Zzz… ' : ''}{snap.state.character.focus && !snap.state.character.dining && !snap.state.character.outing
             ? snap.presence.statusText : snap.presence.activity || snap.presence.statusText}
@@ -1343,7 +1430,9 @@ export function RoomView({
             >
               <div style={{ minWidth: 0 }}>
                 <span className="cw-time" style={{ marginRight: 6 }}>
-                  {n.by === 'companion' ? petName : '你'} · {formatShortTime(n.at)}
+                  {n.source === 'neighborhood_visit'
+                    ? `🏠 访客 · ${n.guestName || '邻居'}`
+                    : (n.by === 'companion' ? petName : '你')} · {formatShortTime(n.at)}
                 </span>
                 <span>{n.text}</span>
               </div>
@@ -1392,6 +1481,7 @@ export function RoomView({
         </div>
 
         <div className="cw-room-shortcuts" inert={!!aiming}>
+          {!immersiveOpen && neighbors?.drawer(snap.viewingRoomId, activeRoom.name, openPhoto)}
           {diorama && <button type="button" className="cw-btn is-sm" onClick={() => setCabinetOpen(true)}>✦ 珍藏展示柜</button>}
           <button
             type="button"
@@ -1538,7 +1628,47 @@ export function RoomView({
       )}
 
       {error && <div className="cw-banner is-error">{error}</div>}
-      {notice && !use3d && <div className="cw-banner">{notice}</div>}
+      {notice && !diorama && <div className="cw-banner">{notice}</div>}
+      {!immersiveOpen && neighbors?.actions(snap.viewingRoomId, openPhoto)}
+      {groupShot && visitors.length > 0 && <GroupPhotoMenu guests={visitors} busy={capturing}
+        closer={groupShot.closer} preview={closer => setGroupShot({ ...groupShot, closer })}
+        close={() => setGroupShot(undefined)} shoot={bubbles => void savePhoto(groupShot.ref, bubbles)} />}
+      {recentGroupShot && neighbors && (
+        <div className="cw-banner" role="status" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+          <span style={{ fontSize: 12.5 }}>
+            📷 刚拍好的同框拍立得已存进相册，要顺手发到公共客厅分享给 {recentGroupShot.names.join('、')} 吗？
+          </span>
+          <div className="cw-chips">
+            <button
+              type="button"
+              className="cw-btn is-primary is-sm"
+              disabled={recentGroupShot.sharing}
+              onClick={async () => {
+                setRecentGroupShot(cur => cur ? { ...cur, sharing: true } : null);
+                try {
+                  const res = await neighbors.sharePhotoToPeers(
+                    recentGroupShot.galleryId,
+                    recentGroupShot.peerIds,
+                    `在「${recentGroupShot.roomName}」拍的同框拍立得，留给大家纪念～`,
+                  );
+                  setRecentGroupShot(null);
+                  showToast(res.reused
+                    ? '同框拍立得已直接分享到现有公共客厅'
+                    : res.waitingJoin
+                      ? '已创建专属合影客厅并发送，待伙伴确认入座后送达'
+                      : '同框拍立得已分享到同框专属客厅');
+                } catch (err) {
+                  setRecentGroupShot(cur => cur ? { ...cur, sharing: false } : null);
+                  showToast('分享失败 · ' + toErrorMessage(err));
+                }
+              }}
+            >
+              {recentGroupShot.sharing ? '分享中…' : '分享给同框伙伴'}
+            </button>
+            <button type="button" className="cw-btn is-sm is-ghost" onClick={() => setRecentGroupShot(null)}>先不了</button>
+          </div>
+        </div>
+      )}
 
       {/* 当未开启衣柜或生图工坊时给出暖心联动引导提示 */}
       {!hintDismissed && (!dashboard?.builtins?.wardrobe || !dashboard?.builtins?.imggen) && (
@@ -2581,7 +2711,7 @@ export function RoomView({
           </div>
         )}
 
-        {notice && use3d && !immersiveOpen && <div className="cw-room-photo-toast" role="status">{notice}</div>}
+        {notice && diorama && !immersiveOpen && <div className="cw-room-photo-toast" role="status">{notice}</div>}
         <RoomSceneSvg
           key={activeRoom.id}
           {...spatial}
@@ -2600,6 +2730,7 @@ export function RoomView({
           onSwitch3d={switch3d}
           switching3d={switching3d}
           enable3d={dashboard?.builtins?.room3d !== false}
+          neighborhoodEnabled={!!neighbors}
           disableOrbit={pickCoordMode || decorateMode}
           paused={immersiveOpen}
           theme={activeRoom.theme}
@@ -2792,6 +2923,7 @@ export function RoomView({
               })}
 
             {/* 透明底 Q 版角色本体（或外出时书桌上的外出留言纸条） */}
+            {!immersiveOpen && guestLayer(project)}
             {stand(project, immersiveOpen) ?? (!isPetInThisRoom ? (
               <div
                 onClick={(e) => e.stopPropagation()}
@@ -2856,8 +2988,36 @@ export function RoomView({
                   lineHeight: 1.5,
                 }}
               >
-                <div style={{ fontWeight: 700, marginBottom: 4 }}>✉️ 留在桌上的外出纸条</div>
+                <div style={{ fontWeight: 700, marginBottom: 4 }}>
+                  {snap.presence.visiting ? '🏠 串门留言纸条' : '✉️ 留在桌上的外出纸条'}
+                </div>
                 <div>{snap.presence.awayNote || `${petName}出门玩去啦，一会儿回来～`}</div>
+                {snap.presence.visiting && (
+                  <div style={{ marginTop: 8, display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                    <button
+                      type="button"
+                      className="cw-btn is-sm is-primary"
+                      disabled={saving}
+                      onClick={async (e) => {
+                        e.stopPropagation();
+                        const vid = snap.presence.visiting?.visitId;
+                        if (!vid) return;
+                        setSaving(true);
+                        try {
+                          await ctx.invoke('neighborhood_visit_leave', [{ visitId: vid }]);
+                          showToast(`已招呼${petName}从邻居家回来啦～`);
+                          await Promise.all([load(activeRoom.id), refreshDashboard()]);
+                        } catch (err) {
+                          setError(toErrorMessage(err));
+                        } finally {
+                          setSaving(false);
+                        }
+                      }}
+                    >
+                      叫{petName}回家
+                    </button>
+                  </div>
+                )}
               </div>
             ))}
           </>}
@@ -3007,6 +3167,7 @@ export function RoomView({
           >
             <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
               <span style={{ fontWeight: 700 }}>🏠 {activeRoom.name}</span>
+              {neighbors?.drawer(snap.viewingRoomId, activeRoom.name, openPhoto)}
               {snap.roomsSummary.length > 1 && snap.roomsSummary.map((rm) => (
                 <button
                   key={`fs-rm-${rm.id}`}
@@ -3077,6 +3238,7 @@ export function RoomView({
             </div>
           </div>
 
+          {neighbors?.actions(snap.viewingRoomId, openPhoto)}
           {/* 沉浸缩放画布视口 */}
           <div
             onClick={(e) => e.stopPropagation()}
@@ -3148,6 +3310,7 @@ export function RoomView({
                 onSwitch3d={switch3d}
                 switching3d={switching3d}
                 enable3d={dashboard?.builtins?.room3d !== false}
+                neighborhoodEnabled={!!neighbors}
                 disableOrbit={decorateMode || pickCoordMode || stageZoom > 1}
                 theme={activeRoom.theme}
                 layoutPreset={activeRoom.layoutPreset}
@@ -3241,6 +3404,7 @@ export function RoomView({
                         </button>
                       );
                     })}
+                  {guestLayer(project)}
                   {stand(project)}
                 </>}
               </RoomSceneSvg>

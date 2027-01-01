@@ -9,6 +9,7 @@ import {
   CalendarClock,
   CheckCircle2,
   Edit3,
+  FileText,
   Plus,
   RefreshCw,
   Save,
@@ -29,14 +30,16 @@ import type {
   LifePlanItem,
   LifeSegmentSpeakMode,
   PlanCategoryDef,
+  PlanContextConfig,
   PlanItemCategory,
   ReminderStylePreset,
 } from '../../api/types';
 import type { ModuleRuntimeProps } from '../../shell/types';
 import { CapabilitiesPanel } from './CapabilitiesPanel';
 import { DayTypesPanel } from './DayTypesPanel';
+import { PlanContextPanel } from './PlanContextPanel';
 
-type ScheduleTab = 'day' | 'daytypes' | 'capabilities' | 'rhythm';
+type ScheduleTab = 'day' | 'daytypes' | 'capabilities' | 'context' | 'rhythm';
 
 const FALLBACK_CATEGORIES: PlanCategoryDef[] = [
   { id: 'sleep', label: '睡眠', color: 'plum', behavior: 'asleep', allowFreeWake: false, keywords: [], builtin: true },
@@ -102,19 +105,46 @@ function makeEvenSplitDrafts(item: LifePlanItem, count = 2): SplitSubDraft[] {
   return drafts;
 }
 
-export function ScheduleView({ ctx, initialSubTab, refreshDashboard, petDisplayName }: ModuleRuntimeProps) {
+export function ScheduleView({ ctx, dashboard, navigate, initialSubTab, navigationId, refreshDashboard, petDisplayName }: ModuleRuntimeProps) {
+  const spotLabels = dashboard?.roomSpotLabels;
+  const poseLabels = dashboard?.roomPoseLabels;
+  const formatLoc = (raw?: string) => {
+    const text = (raw || '').trim();
+    if (!text) return '';
+    const lower = text.toLowerCase();
+    return spotLabels?.[text] || spotLabels?.[lower] || spotLabels?.[lower.replace(/^spot-/, '')] || text;
+  };
+  const formatPose = (raw?: string) => {
+    const text = (raw || '').trim();
+    if (!text) return '';
+    return poseLabels?.[text] || poseLabels?.[text.toLowerCase()] || text;
+  };
   const petName = petDisplayName || '她';
   const [tab, setTab] = useState<ScheduleTab>(() => {
     if (
       initialSubTab === 'day'
       || initialSubTab === 'daytypes'
       || initialSubTab === 'capabilities'
+      || initialSubTab === 'context'
       || initialSubTab === 'rhythm'
     ) {
       return initialSubTab;
     }
     return 'day';
   });
+
+  useEffect(() => {
+    if (
+      initialSubTab === 'day'
+      || initialSubTab === 'daytypes'
+      || initialSubTab === 'capabilities'
+      || initialSubTab === 'context'
+      || initialSubTab === 'rhythm'
+    ) {
+      setTab(initialSubTab);
+      setEditingPlan(false);
+    }
+  }, [initialSubTab, navigationId]);
 
   const cachedLife = getViewCache<LifeOverviewPayload>('life_overview');
   const [data, setData] = useState<LifeOverviewPayload | null>(cachedLife);
@@ -483,6 +513,20 @@ export function ScheduleView({ ctx, initialSubTab, refreshDashboard, petDisplayN
     }
   };
 
+  const savePlanContext = async (next: PlanContextConfig) => {
+    setSaving(true);
+    setNotice('');
+    try {
+      await ctx.invoke('life_save_plan_context', [next]);
+      setNotice('规划日程上下文配置已保存。');
+      await load();
+    } catch (err) {
+      setError(toErrorMessage(err));
+    } finally {
+      setSaving(false);
+    }
+  };
+
   const applyPreset = async (preset?: ReminderStylePreset) => {
     setSaving(true);
     setNotice('');
@@ -522,6 +566,7 @@ export function ScheduleView({ ctx, initialSubTab, refreshDashboard, petDisplayN
             ['day', '今日与明日日程', CalendarClock],
             ['daytypes', '日型与动态权重', Sparkles],
             ['capabilities', '能力与工具口子', Blocks],
+            ['context', '规划上下文', FileText],
             ['rhythm', '节奏与自由时间', Sliders],
           ] as const
         ).map(([id, label, Icon]) => (
@@ -618,6 +663,33 @@ export function ScheduleView({ ctx, initialSubTab, refreshDashboard, petDisplayN
             </div>
           </div>
 
+          {/* 邻里共同约定防撞车提醒条（仅开启朝暮邻里且当日有活跃共同约定时渲染） */}
+          {data?.builtinFlags?.neighborhood === true && (() => {
+            const nbPlans = selectedDay === 'today' ? (data.todayNeighborhoodPlans ?? []) : (data.tomorrowNeighborhoodPlans ?? []);
+            if (!nbPlans.length) return null;
+            return (
+              <section className="cw-card cw-stack-sm" style={{ padding: '10px 14px' }} aria-label="邻里共同约定提醒">
+                <div className="cw-outing-row">
+                  <span style={{ fontWeight: 600, fontSize: 13 }}>
+                    🏠 {selectedDay === 'today' ? '今日' : '明日'}邻里共同约定（{nbPlans.length} 项，调整日程注意避开）
+                  </span>
+                  <button type="button" className="cw-btn is-sm is-ghost"
+                    onClick={() => navigate('neighborhood', { subTab: 'living' })}>
+                    前往共同约定 →
+                  </button>
+                </div>
+                <div className="cw-chips">
+                  {nbPlans.map(pl => (
+                    <span key={pl.planId} className={`cw-pill${!pl.isMine && pl.myStatus === 'invited' ? ' tone-warn' : ' tone-accent'}`}>
+                      {pl.startHm}–{pl.endHm} {pl.title}
+                      {!pl.isMine && pl.myStatus === 'invited' ? '（待答复）' : pl.status === 'confirmed' ? '（已敲定）' : pl.status === 'active' ? '（进行中）' : '（商量中）'}
+                    </span>
+                  ))}
+                </div>
+              </section>
+            );
+          })()}
+
           {/* 24 小时昼夜进度条 */}
           {activePlan && activePlan.items.length > 0 && (
             <section className="cw-card">
@@ -648,7 +720,7 @@ export function ScheduleView({ ctx, initialSubTab, refreshDashboard, petDisplayN
                       type="button"
                       className={`cw-day-seg ${tone ? `tone-${tone}` : `cat-${item.category}`}${selected ? ' is-selected' : ''}`}
                       style={{ width: `${widthPct}%` }}
-                      title={`点击微调：${item.start}–${item.end} ${item.activity}（${item.location}）`}
+                      title={`点击微调：${item.start}–${item.end} ${item.activity}（${formatLoc(item.location) || item.location}）`}
                       onClick={() => openSegDrawer(idx, item, 'edit', { forceOpen: true, scroll: true })}
                     >
                       {widthPct >= 8 && <span className="cw-day-seg-label">{item.activity}</span>}
@@ -901,10 +973,10 @@ export function ScheduleView({ ctx, initialSubTab, refreshDashboard, petDisplayN
                                 {categoryToneOf(item.category) && <span className={`cw-color-dot tone-${categoryToneOf(item.category)}`} />}
                                 {categoryLabelOf(item.category)}
                               </span>
-                              {item.location && <span className="cw-tag">在 {item.location}</span>}
+                              {item.location && <span className="cw-tag">在 {formatLoc(item.location)}</span>}
                               {item.outfit && <span className="cw-tag">穿着：{item.outfit}</span>}
                               {item.scene && <span className="cw-tag">场景：{item.scene}</span>}
-                              {item.roomPose && <span className="cw-tag">姿势：{item.roomPose}</span>}
+                              {item.roomPose && <span className="cw-tag">姿势：{formatPose(item.roomPose)}</span>}
                             </div>
                           </div>
 
@@ -1318,7 +1390,21 @@ export function ScheduleView({ ctx, initialSubTab, refreshDashboard, petDisplayN
         />
       )}
 
-      {/* 子视图 4：节奏与自由时间预设 */}
+      {/* 子视图 4：规划日程上下文与完整拼接预览 */}
+      {tab === 'context' && data && (
+        <PlanContextPanel
+          ctx={ctx}
+          petName={petName}
+          today={data.today}
+          tomorrow={data.tomorrow}
+          config={data.planContextConfig}
+          neighborhoodEnabled={Boolean(data.builtinFlags?.neighborhood)}
+          saving={saving}
+          onSave={savePlanContext}
+        />
+      )}
+
+      {/* 子视图 5：节奏与自由时间预设 */}
       {tab === 'rhythm' && data && (
         <div className="cw-stack">
           <div className="cw-grid-3">

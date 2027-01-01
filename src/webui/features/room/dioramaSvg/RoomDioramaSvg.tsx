@@ -9,6 +9,7 @@ import { Landscape } from './Landscape';
 import { BackdropLayer } from './Backdrop';
 import { Light, Materials } from './Materials';
 import { canPick, rooms } from './rooms';
+import { captureSvgPhoto } from './photo';
 
 type Flash = { kind: RoomBurst['kind']; point: Point };
 
@@ -75,10 +76,19 @@ export function RoomDioramaSvg(props: RoomSceneSvgProps) {
       current.onPick3d?.(hit);
     },
   }), [id, props.layoutPreset, props.theme, props.phase, props.weatherKind, props.lampOn, props.ceilingLightOn,
-    props.frameDataUrl, props.isoConfig, props.roomDate, props.objects3d, props.objectImages, props.compact,
+    props.frameDataUrl, props.isoConfig, props.roomDate, props.objects3d, props.objectImages, props.compact, props.neighborhoodEnabled,
     props.paused, props.disableOrbit, props.aiming, !!props.onPick3d, liveSceneKey(props.live)]);
   const enabled = canPick(props);
   const animate = !props.compact && !props.aiming && !props.disableOrbit && scene.motion;
+
+  useEffect(() => {
+    const ref = props.captureRef;
+    const svg = canvas.current;
+    if (!ref || !svg || props.compact || props.paused || props.aiming) return;
+    const capture: NonNullable<typeof ref.current> = options => captureSvgPhoto(svg, [scene.skyTop, scene.skyBottom], options);
+    ref.current = capture;
+    return () => { if (ref.current === capture) ref.current = null; };
+  }, [props.captureRef, props.compact, props.paused, props.aiming, scene.skyTop, scene.skyBottom]);
 
   useEffect(() => { leave(); }, [scene, JSON.stringify(props.interactions)]);
   useEffect(() => {

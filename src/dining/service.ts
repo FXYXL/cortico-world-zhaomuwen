@@ -1,3 +1,6 @@
+import type { LocalNeighborhoodMeal } from '../neighborhood/shared-types.ts';
+import { groupHistory, readHistory } from '../activity-history.ts';
+import { cleanActivitySpeech, type SpeechBubble } from '../speech-mood.ts';
 import { randomUUID } from 'node:crypto';
 import { POSTCARD_GUIDE } from '../life/postcard.ts';
 import type { DeferredOutingSegment } from '../outing/types.ts';
@@ -19,17 +22,20 @@ import {
   ingredientIndex, readDiningProfile, readDiningState, readPantry, writeDiningProfile, writeDiningState, writePantry,
 } from './store.ts';
 import {
-  isDrinkName, STEPS, type DiningDish, type DiningDishRef, type DiningLeftover, type DiningMealRecord, type DiningProfile,
+  DINING_MODES, DINING_SLOTS, isDrinkName, STEPS, type DiningDish, type DiningDishRef, type DiningLeftover, type DiningMealRecord, type DiningProfile,
   type DiningSession, type DiningState, type TasteProfile,
 } from './types.ts';
 
 type HookResult = void | Promise<void>;
 export interface DiningToolContext {
+  meals?: LocalNeighborhoodMeal[];
+  myPeerId?: string;
   dataDir: string;
   tz?: string;
   now?: Date;
   weather?: Partial<WeatherSnapshot> | null;
   builtinDiningEnabled?: boolean;
+  neighborhoodEnabled?: boolean;
   diningCookPace?: DiningSession['cookPace'];
   diningNearbyMarketEnabled?: boolean;
   nearbyMarket?: string;
@@ -39,6 +45,11 @@ export interface DiningToolContext {
   isAnniversary?: (date: string) => boolean;
   fromPanel?: boolean;
   petName?: string;
+  mealPeers?(): string[];
+  sharedFridge?(): {
+    sharedPeers: string[];
+    peerOffers: Array<{ ownerName: string; ingredientId: string; ingredientName: string; quantity: number }>;
+  } | undefined;
   segmentEndMinutes?: number;
   hooks?: {
     onChange?: () => void;
@@ -47,6 +58,28 @@ export interface DiningToolContext {
     onFinish?: (meal: DiningMealRecord, deferred?: DeferredOutingSegment) => HookResult;
     onLeftover?: (leftover: DiningLeftover, session?: DiningSession) => HookResult;
   };
+}
+
+function readDiary(ctx: DiningToolContext, meals: DiningMealRecord[], args: Args) {
+  return readHistory('小灶食记', [
+    ...meals.map(m => {
+      const dishes = m.dishes.map(d => d.name).join('、');
+      const title = [DINING_SLOTS[m.mealSlot] ?? m.mealSlot, m.placeName || DINING_MODES[m.mode], dishes].join(' · ');
+      const rating = m.rating ? '评分：' + m.rating + '/5' : '';
+      return {
+        id: m.id, date: m.date, at: m.endedAt, starred: m.starred, title,
+        summary: [rating, m.summary || m.postcard || m.note].filter(Boolean).join(' · '),
+        keywords: [m.note, m.companion, m.summary, m.postcard, m.deliveryNote ?? ''],
+        detail: () => [
+          m.date + ' ' + title + '（' + m.id + '）', m.weatherText, m.companion && '同席：' + m.companion,
+          m.deliveryNote, m.kitchenTwist, ...m.dishes.map(d => [d.name, d.aroma, d.texture, d.bite].filter(Boolean).join(' · ')),
+          ...m.interactions.map(i => [i.by === 'owner' ? m.companion || '主人' : '我', i.action, i.text || i.note].filter(Boolean).join(' ')),
+          '照片：' + m.photos.length + ' 张', ...m.photos.map(p => p.caption), m.note, m.summary, m.postcard, rating,
+        ].filter(Boolean).join('\n'),
+      };
+    }),
+    ...(ctx.meals ?? []).map(m => groupHistory(m, ctx.tz, ctx.myPeerId)),
+  ], args);
 }
 
 export function mealAt(hour: number) {
@@ -140,19 +173,19 @@ export function attachDiningDrawPhotos(dir: string, records: StudioGalleryRecord
   if (before !== s.interactions.length) writeDiningState(dir, state);
 }
 
-export function recordDiningSpeech(dir: string, speech: string[], at: number, lastInputAt: number) {
-  const lines = speech.map(s => clean(s.replace(/【[^】]*】/g, ''), 2000)).filter(Boolean);
+export function recordDiningSpeech(dir: string, speech: readonly (string | SpeechBubble)[], at: number, lastInputAt: number) {
+  const lines = cleanActivitySpeech(speech, 2000);
   if (!lines.length) return;
   const state = readDiningState(dir);
   const s = state.session;
   if (!s) return;
   const latest = Math.max(s.startedAt, lastInputAt, s.interactions.findLast(i => i.by === 'owner')?.at ?? 0);
-  if (at < latest || at - latest > 12 * 60_000) return;
+  if (at < s.startedAt || at - latest > 12 * 60_000) return;
   const before = s.interactions.length;
-  for (const text of lines) {
-    if (s.interactions.some(i => i.by === 'companion' && i.text === text && at - i.at < 60_000)) continue;
+  for (const { text, segments } of lines) {
+    if (s.interactions.some(i => i.by === 'companion' && i.text === text && Math.abs(at - i.at) < 60_000)) continue;
     s.interactions.push({
-      by: 'companion', kind: 'say', text, note: text, at, dishId: s.dishes[0].id, forOwner: false, target: 'owner',
+      by: 'companion', kind: 'say', text, ...(segments && { segments }), note: text, at, dishId: s.dishes[0].id, forOwner: false, target: 'owner',
     });
   }
   if (before !== s.interactions.length) writeDiningState(dir, state);
@@ -175,6 +208,7 @@ export async function handleCompanionDiningTool(ctx: DiningToolContext, args: Ar
   const sky = diningWeather(ctx.weather);
   const mealSlot = clean(args.mealSlot) || mealAt(hour);
   const state = readDiningState(dir);
+  if (args.action === 'diary') return readDiary(ctx, state.meals, args);
   const session = state.session;
   if (session && args.action === 'eat' && args.mode === 'leftover') {
     return '餐桌上还有「' + session.dishes.map(d => d.name).join('、') + '」没收桌呢，先调用 finish 收好这一顿，再去冰箱暖心格热留饭吧～';
@@ -197,7 +231,10 @@ export async function handleCompanionDiningTool(ctx: DiningToolContext, args: Ar
       : '慢慢吃，不必一口气瞬间吃完收桌，过会儿再尝下一口、拍张照'
         + (s.mode === 'leftover' ? '' : '，或用 feed(forOwner=true) 留一份给主人放进冰箱暖心格')
         + '。吃得差不多了再用 finish 写食记、明信片并打分（rating 1–5），喜欢或忌口也可以用 profile 记下来。';
-    return [cook && progress(s, details), tableScene(s.dishes, details, count), surprise, guide, POSTCARD_GUIDE].filter(Boolean).join('\n');
+    const peers = ctx.mealPeers?.();
+    const hint = peers?.length ? peers.join('、') + '也在线，可以用 companion_neighborhood(action="fridge_share_meal", dishName='
+      + JSON.stringify(s.dishes[0].name) + ', peerName=' + JSON.stringify(peers[0]) + ') 给指定伙伴捎一碗热饭。群发时请明确填写 peerNames="all"。' : '';
+    return [cook && progress(s, details), tableScene(s.dishes, details, count), surprise, guide, POSTCARD_GUIDE, hint].filter(Boolean).join('\n');
   };
   const { action } = args;
   const dish = cleanDish(args.dish);
@@ -219,10 +256,18 @@ export async function handleCompanionDiningTool(ctx: DiningToolContext, args: Ar
     if (!selected) return unavailable;
     const d = details(selected);
     const need = missing(pantry, d.ingredients);
+    const shared = ctx.neighborhoodEnabled === true ? ctx.sharedFridge?.() : undefined;
+    const sharedMatch = need.length && shared?.peerOffers.length
+      ? shared.peerOffers.filter(o => need.includes(o.ingredientId)).slice(0, 6)
+      : [];
+    const sharedNeedHint = sharedMatch.length
+      ? '（邻居共享冰箱里有：' + sharedMatch.map(o => `${o.ownerName}的${o.ingredientName}×${o.quantity}`).join('、')
+        + '，可用 companion_neighborhood 的 fridge_take 拿来用）'
+      : '';
     const fans = [profile.owner.favoriteDishIds?.includes(d.id) && '主人',
       profile.companion.favoriteDishIds?.includes(d.id) && '伴侣'].filter(Boolean);
     return [d.name + ' · ' + flavorText(d.tasteScores) + '。' + d.aroma + '，' + d.bite.slice(0, 60)
-      + '。食材：' + (names(d.ingredients, index).slice(0, 80) || '随手搭配') + (need.length ? '，还缺' + names(need, index).slice(0, 60) : '，已齐'),
+      + '。食材：' + (names(d.ingredients, index).slice(0, 80) || '随手搭配') + (need.length ? '，还缺' + names(need, index).slice(0, 60) + sharedNeedHint : '，已齐'),
       '做法：' + d.steps.join(' → '), '吃过' + count(d.id) + '次，' + (fans.length ? fans.join('和') + '喜欢' : '还没有收藏')].join('\n');
   }
   if (action === 'fridge' || action === 'shop') {
@@ -233,8 +278,16 @@ export async function handleCompanionDiningTool(ctx: DiningToolContext, args: Ar
     if (action === 'fridge') {
       writePantry(dir, pantry);
       const saved = savedMarkets(dir);
-      return fridgeText(pantry, now, index) + (saved.length
-        ? '\n已收录买菜地点：' + saved.map(m => m.name).join('、') + '（外出买菜可用 companion_outing 前往）' : '');
+      const shared = ctx.neighborhoodEnabled === true ? ctx.sharedFridge?.() : undefined;
+      const sharedLine = shared && shared.sharedPeers.length
+        ? '\n【共享冰箱】开放伙伴：' + shared.sharedPeers.join('、')
+          + (shared.peerOffers.length
+            ? '；邻居现成可领：' + shared.peerOffers.slice(0, 8).map(o => `${o.ownerName}的${o.ingredientName}×${o.quantity}`).join('、')
+            : '；邻居共享格暂空')
+          + '（可用 companion_neighborhood 的 fridge_take 随时拿来用，或 fridge_offer 把本机富余食材放进共享冰箱）'
+        : '';
+      return fridgeText(pantry, now, index, ctx.neighborhoodEnabled !== false) + (saved.length
+        ? '\n已收录买菜地点：' + saved.map(m => m.name).join('、') + '（外出买菜可用 companion_outing 前往）' : '') + sharedLine;
     }
     const required: string[] = [];
     for (const key of keys) {
@@ -269,7 +322,11 @@ export async function handleCompanionDiningTool(ctx: DiningToolContext, args: Ar
       await ctx.hooks?.onPurchase?.(message);
       return message;
     }
-    return [market.name + ' · 已买好放进冰箱：' + bought + '。', purchaseNote].filter(Boolean).join('\n');
+    const shared = ctx.neighborhoodEnabled === true ? ctx.sharedFridge?.() : undefined;
+    const shareTip = shared && shared.sharedPeers.length
+      ? '多余的食材也可以用 companion_neighborhood(action="fridge_offer", ingredientName=..., quantity=1) 放进共享冰箱和伙伴共用。'
+      : '';
+    return [market.name + ' · 已买好放进冰箱：' + bought + '。', purchaseNote, shareTip].filter(Boolean).join('\n');
   }
 
   if (action === 'finish') {
@@ -301,7 +358,7 @@ export async function handleCompanionDiningTool(ctx: DiningToolContext, args: Ar
       const rawDish = cleanDish(dish || keys[0]);
       if (!rawDish) return '没开餐时单独留饭，请用 dish 写明留给主人的菜名或饮品（如热牛奶、糖炒栗子）。';
       if (locked(state, rawDish)) return unavailable;
-      if (availableLeftovers(pantry, now, false).length >= 20) {
+      if (availableLeftovers(pantry, now, false, ctx.neighborhoodEnabled !== false).length >= 20) {
         return '冰箱暖心格里留给主人的已经满 20 份啦，先等主人吃掉几份吧。';
       }
       const recipe = lookup(dishes, rawDish);
@@ -521,7 +578,8 @@ export async function handleCompanionDiningTool(ctx: DiningToolContext, args: Ar
   if (mode === 'leftover') {
     if (keys.length > 1) return '一次只能领取一份留饭。';
     const raw = cleanDish(keys[0]);
-    const leftovers = availableLeftovers(pantry, now);
+    const includeNb = ctx.neighborhoodEnabled !== false;
+    const leftovers = availableLeftovers(pantry, now, undefined, includeNb);
     let available = raw ? leftovers.filter(i => i.dishName === raw || i.dishId === raw || i.id === raw) : leftovers;
     if (!available.length && raw) {
       const recipe = lookup(dishes, raw);
@@ -534,7 +592,7 @@ export async function handleCompanionDiningTool(ctx: DiningToolContext, args: Ar
     servings.push(toRef(saved));
     item.eatenAt = now;
     notices.push('领到了' + item.by + '留的那一份：' + item.note);
-    notices.push(remainingLeftovers(pantry, now, item.target === 'companion'));
+    notices.push(remainingLeftovers(pantry, now, item.target === 'companion', includeNb));
   } else if (mode === 'cook' && (!keys.length || customName)) {
     const ids = ingredientIds(args.ingredients, index);
     if (!ids || new Set(ids).size !== ids.length) return '自由下厨请选至少 1 样不同的大类食材。';

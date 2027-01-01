@@ -1,14 +1,21 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { BookHeart, Heart, ImagePlus, RotateCcw, Star } from 'lucide-react';
 import { DINING_MODES, DINING_SLOTS, TASTE_AXES, TASTE_LABELS } from '../../../dining/types.ts';
 import type { DiningMealRecord, TasteAxis, WebUiPanelContext } from '../../api/types.ts';
 import { GalleryPickerModal, normalizeGalleryCategory } from '../../components/GalleryPickerModal.tsx';
 import { localMinute, OutingDialog, PagedGrid, TripPhoto } from '../outing/Shared.tsx';
 import type { DiningProps } from './DiningView.tsx';
+import type { LocalNeighborhoodMeal, NeighborhoodSnapshot } from '../../../neighborhood/shared-types';
+import {
+  nbMealDay, nbMealPhotoCount, NeighborhoodMealCard, NeighborhoodMealReaderDialog, useNeighborhoodMeals,
+} from './NeighborhoodMeals';
+import { RebookPlanModal } from '../neighborhood/RebookPlanModal';
 import { acceptanceGrade, Choices, ConversationLine, DeleteButton, DishStickerThumb, Notes, PhotoActions, StudioPortal, TasteRadarChart } from './Shared.tsx';
 
 const names = (meal: DiningMealRecord) => meal.dishes.map(d => d.name).join('、');
-const filters = { all: '全部', starred: '珍藏', pair: '共餐', photo: '含美食照', cook: '下厨', delivery: '外卖', dine_out: '探店' };
+const baseFilters = { all: '全部', starred: '珍藏', pair: '共餐', photo: '含美食照', cook: '下厨', delivery: '外卖', dine_out: '探店' };
+const nbFilters = { all: '全部', starred: '珍藏', pair: '共餐', neighbor: '邻里聚餐', photo: '含美食照', cook: '下厨', delivery: '外卖', dine_out: '探店' };
+type MealFilterKey = keyof typeof nbFilters;
 
 function MealMeta({ meal }: { meal: DiningMealRecord }) {
   return <div className="cw-chips">
@@ -146,29 +153,163 @@ function MealCard({ meal, controls, open }: { meal: DiningMealRecord; controls: 
   </article>;
 }
 
-function Journal(props: DiningProps & { initialDate?: string; targetId?: string }) {
+type UnifiedMealItem =
+  | { kind: 'solo'; id: string; sortAt: number; day: string; meal: DiningMealRecord }
+  | { kind: 'nb'; id: string; sortAt: number; day: string; meal: LocalNeighborhoodMeal };
+
+function Journal(props: DiningProps & {
+  initialDate?: string; targetId?: string; neighborhoodEnabled?: boolean; initialSnapshot?: NeighborhoodSnapshot;
+}) {
+  const nbEnabled = props.neighborhoodEnabled === true;
+  const nb = useNeighborhoodMeals(
+    props.ctx,
+    nbEnabled,
+    props.initialSnapshot?.dining?.recentMeals ?? props.neighborhood?.snapshot?.dining?.recentMeals,
+  );
+  const isNbTarget = typeof props.targetId === 'string' && props.targetId.startsWith('nb-meal-');
+  const nbTargetId = isNbTarget ? props.targetId!.slice('nb-meal-'.length) : undefined;
   const [query, setQuery] = useState(props.initialDate ?? '');
-  const [filter, setFilter] = useState<keyof typeof filters>('all');
-  const [reading, setReading] = useState(props.targetId?.replace(/^dining:/, ''));
-  const meal = props.data.meals.find(m => m.id === reading);
+  const [filter, setFilter] = useState<MealFilterKey>('all');
+  const [readingSoloId, setReadingSoloId] = useState(isNbTarget ? undefined : props.targetId?.replace(/^dining:/, ''));
+  const [readingNbId, setReadingNbId] = useState(nbTargetId);
+  const [rebookId, setRebookId] = useState('');
+  useEffect(() => {
+    setReadingSoloId(isNbTarget ? undefined : props.targetId?.replace(/^dining:/, ''));
+    setReadingNbId(nbTargetId);
+  }, [isNbTarget, nbTargetId, props.targetId]);
+
+  const soloMeal = props.data.meals.find(m => m.id === readingSoloId);
+  const nbMeal = nbEnabled
+    ? nb.meals.find(m => m.activityId === readingNbId || m.publicResult.activityId === readingNbId)
+    : undefined;
+
+  // 按菜名反查本机贴纸，让多宠食记详情弹窗里的每道菜同样呈现精致贴纸图标。
+  const dishStickers: Record<string, string> = {};
+  const stickerUrls = props.data.stickerUrls ?? {};
+  for (const dish of props.data.dishes ?? []) {
+    if (stickerUrls[dish.id]) dishStickers[dish.name] = stickerUrls[dish.id];
+  }
+
+  const allItems: UnifiedMealItem[] = [
+    ...props.data.meals.map((m): UnifiedMealItem => ({
+      kind: 'solo',
+      id: m.id,
+      sortAt: m.endedAt || m.startedAt || 0,
+      day: m.date,
+      meal: m,
+    })),
+    ...(nbEnabled ? nb.meals.map((m): UnifiedMealItem => ({
+      kind: 'nb',
+      id: 'nb-meal-' + m.activityId,
+      sortAt: m.publicResult.finishedAt || m.savedAt || 0,
+      day: nbMealDay(m),
+      meal: m,
+    })) : []),
+  ].sort((a, b) => b.sortAt - a.sortAt);
+
   const search = query.trim().toLowerCase();
-  const meals = props.data.meals.filter(m => {
-    if (filter === 'starred' && !m.starred || filter === 'pair' && !m.companion || filter === 'photo' && !m.photos.length) return false;
-    if (['cook', 'delivery', 'dine_out'].includes(filter) && m.mode !== filter) return false;
-    return !search || [m.date, names(m), m.placeName, m.companion, m.summary, m.postcard, m.note, m.kitchenTwist, m.deliveryNote,
-      ...m.interactions.flatMap(i => [i.text, i.action]), ...m.photos.map(p => p.caption)]
-      .join(' ').toLowerCase().includes(search);
+  const filtered = allItems.filter(item => {
+    if (item.kind === 'solo') {
+      const m = item.meal;
+      if (filter === 'neighbor') return false;
+      if (filter === 'starred' && !m.starred || filter === 'pair' && !m.companion || filter === 'photo' && !m.photos.length) return false;
+      if (['cook', 'delivery', 'dine_out'].includes(filter) && m.mode !== filter) return false;
+      return !search || [m.date, names(m), m.placeName, m.companion, m.summary, m.postcard, m.note, m.kitchenTwist, m.deliveryNote,
+        ...m.interactions.flatMap(i => [i.text, i.action]), ...m.photos.map(p => p.caption)]
+        .join(' ').toLowerCase().includes(search);
+    }
+    const m = item.meal;
+    const t = m.publicResult;
+    const mode = t.mode ?? 'cook';
+    if (filter === 'starred' && !m.starred) return false;
+    if (filter === 'photo' && nbMealPhotoCount(m) === 0) return false;
+    if (['cook', 'delivery', 'dine_out'].includes(filter) && mode !== filter) return false;
+    // 「共餐」与「邻里聚餐」均自然包含多宠聚餐食记。
+    return !search || [
+      item.day, t.title, t.placeName, t.deliveryNote, m.myNote,
+      ...t.dishes.flatMap(d => [d.name, d.addedByName, ...(d.ingredients ?? [])]),
+      ...t.participants.map(p => p.displayName),
+      ...(t.ownerJoined === true ? ['你', '主人'] : []),
+      ...t.actions.flatMap(a => [a.customLabel, a.note, a.dishName]),
+    ].join(' ').toLowerCase().includes(search);
   });
+
+  const nbFocusIndex = readingNbId
+    ? filtered.findIndex(item => item.kind === 'nb' && (item.meal.activityId === readingNbId || item.meal.publicResult.activityId === readingNbId))
+    : -1;
+  const focusPage = nbFocusIndex >= 0 ? Math.floor(nbFocusIndex / 8) + 1 : undefined;
+  const filterOptions = nbEnabled ? nbFilters : baseFilters;
+
   return <>
     <div className="cw-outing-row">
-      <Choices label="筛选食记" options={filters} value={filter} change={setFilter} />
-      <input className="cw-input cw-outing-search" type="search" placeholder="搜日期、菜名或对话…" aria-label="搜索食记" value={query} onChange={e => setQuery(e.target.value)} />
+      <Choices label="筛选食记" options={filterOptions} value={filter} change={v => setFilter(v as MealFilterKey)} />
+      <input className="cw-input cw-outing-search" type="search" placeholder="搜日期、菜名、伙伴或对话…" aria-label="搜索食记" value={query} onChange={e => setQuery(e.target.value)} />
     </div>
-    {meals.length ? <PagedGrid wide items={meals} unit="篇" filters={JSON.stringify([query, filter])} pageSize={8}
-      modes={{ 按天折叠: m => m.date, 按月折叠: m => m.date.slice(0, 7) }}
-      render={m => <MealCard key={m.id} meal={m} controls={props} open={() => setReading(m.id)} />} />
-      : <div className="cw-empty">这里还没有食记。</div>}
-    {meal && <MealReaderDialog key={meal.id} ctx={props.ctx} petName={props.petName} meal={meal} controls={props} close={() => setReading(undefined)} />}
+    {nbEnabled && nb.notice && <div role="status" className="cw-banner">{nb.notice}</div>}
+    {nbEnabled && nb.error && <div role="alert" className="cw-banner is-error">{nb.error}</div>}
+    {filtered.length ? (
+      <PagedGrid
+        wide
+        items={filtered}
+        unit="篇"
+        filters={JSON.stringify([query, filter])}
+        pageSize={8}
+        focusPage={focusPage}
+        modes={{ 按天折叠: item => item.day, 按月折叠: item => item.day.slice(0, 7) }}
+        render={item => item.kind === 'solo' ? (
+          <MealCard key={item.id} meal={item.meal} controls={props} open={() => setReadingSoloId(item.meal.id)} />
+        ) : (
+          <NeighborhoodMealCard
+            key={item.id}
+            ctx={props.ctx}
+            meal={item.meal}
+            busy={nb.busy}
+            diningEnabled
+            highlighted={Boolean(readingNbId && (item.meal.activityId === readingNbId || item.meal.publicResult.activityId === readingNbId))}
+            open={() => setReadingNbId(item.meal.activityId)}
+            onStar={() => void nb.save({ activityId: item.meal.activityId, starred: !item.meal.starred })}
+            onLeaveOwner={dish => void nb.leaveOwner(item.meal.activityId, dish)}
+            onRemove={() => nb.remove(item.meal.activityId)}
+            onRebook={() => setRebookId(item.meal.activityId)}
+          />
+        )}
+      />
+    ) : (
+      <div className="cw-empty">{allItems.length ? '没找到符合条件的食记。' : '这里还没有食记。'}</div>
+    )}
+    {nbEnabled && readingNbId && nb.loaded && !nbMeal && (
+      <div role="status" className="cw-banner">这篇多宠聚餐食记已不在本机记录中（可能已被删除或超过本机留存上限）。</div>
+    )}
+    {soloMeal && <MealReaderDialog key={soloMeal.id} ctx={props.ctx} petName={props.petName} meal={soloMeal} controls={props} close={() => setReadingSoloId(undefined)} />}
+    {nbMeal && (
+      <NeighborhoodMealReaderDialog
+        key={nbMeal.activityId}
+        ctx={props.ctx}
+        petName={props.petName}
+        meal={nbMeal}
+        busy={nb.busy}
+        notice={nb.notice}
+        error={nb.error}
+        diningEnabled
+        dishStickers={dishStickers}
+        close={() => setReadingNbId(undefined)}
+        save={nb.save}
+        remove={() => nb.remove(nbMeal.activityId)}
+        leaveOwner={dish => nb.leaveOwner(nbMeal.activityId, dish)}
+        saveRecipe={dish => nb.saveRecipe(nbMeal.activityId, dish)}
+        onRebook={() => setRebookId(nbMeal.activityId)}
+      />
+    )}
+    {rebookId && (
+      <RebookPlanModal
+        key={`dining:${rebookId}`}
+        ctx={props.ctx}
+        kind="dining"
+        activityId={rebookId}
+        onClose={() => setRebookId('')}
+        onProposed={plan => nb.setNotice(`已发出共同约定「${plan.title}」，等待伙伴答复。`)}
+      />
+    )}
   </>;
 }
 
@@ -314,9 +455,16 @@ function Wishes({ data, busy, run, start, basket = [], addToBasket, removeFromBa
   </>;
 }
 
-export function MealsTab(props: DiningProps & { initialDate?: string; targetId?: string }) {
+export function MealsTab(props: DiningProps & {
+  initialDate?: string; targetId?: string; neighborhoodEnabled?: boolean; initialSnapshot?: NeighborhoodSnapshot;
+}) {
+  const isNbTarget = typeof props.targetId === 'string' && props.targetId.startsWith('nb-meal-');
   const [section, setSection] = useState<'journal' | 'profile' | 'wishes'>('journal');
   const [targetId, setTargetId] = useState(props.targetId);
+  useEffect(() => {
+    setTargetId(props.targetId);
+    if (isNbTarget) setSection('journal');
+  }, [isNbTarget, props.targetId]);
   return <>
     <Choices label="食记分栏" options={{ journal: '餐桌食记', profile: '10 维口味与忌口', wishes: '馋虫想吃清单' }} value={section}
       change={next => { setSection(next); setTargetId(undefined); }} />

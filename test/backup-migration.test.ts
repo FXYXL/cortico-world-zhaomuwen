@@ -5,11 +5,14 @@ import { join } from 'node:path';
 import { test, type TestContext } from 'node:test';
 import {
   createSnapshotBackup,
+  deleteSnapshotBackup,
   exportAssetBundle,
   importAssetBundle,
   listSnapshotBackups,
   restoreSnapshotBackup,
+  updateSnapshotBackup,
 } from '../src/backup.ts';
+import { collectRoomPoseLabels, collectRoomSpotLabels } from '../src/room/service.ts';
 import { companionDefaults } from '../src/config.ts';
 import { createRoomSpace, readRoomState, saveRoomAsset } from '../src/room/store.ts';
 import { writeLoraCatalog } from '../src/studio/comfy-lora-meta.ts';
@@ -171,4 +174,95 @@ test('整库快照备份排除相册原图、拒绝非法 ID、可还原旧数�
   assert.equal(imported.ok, true);
   const restoredRpc = await invoke('settings', 'backup_restore', [{ id: created.backup.id }]) as { ok: boolean };
   assert.equal(restoredRpc.ok, true);
+});
+
+test('快照保险箱：未锁定上限 20 份、锁定豁免清理与禁删、改备注、恢复前自动兜底及点位姿势中文化', async (t) => {
+  const dir = makeTemp(t, 'cw-backup-vault-');
+  const world = new CompanionWorld({
+    id: 'chaomuwen-xishuwen',
+    cfg: { ...companionDefaults(), enabled: true, builtinRoomEnabled: true },
+    timezone: 'Asia/Shanghai',
+    dataDir: dir,
+    botDir: dir,
+  } as never);
+  const dataDir = join(dir, 'private-companion');
+  mkdirSync(dataDir, { recursive: true });
+  writeFileSync(join(dataDir, 'note.json'), JSON.stringify({ step: 0 }), 'utf8');
+
+  // 先创建 1 份锁定里程碑快照，再连续创建 22 份未锁定快照。
+  const pinned = createSnapshotBackup(dataDir, '里程碑底版', { locked: true });
+  for (let i = 1; i <= 22; i += 1) {
+    createSnapshotBackup(dataDir, `普通-${i}`);
+  }
+  const all = listSnapshotBackups(dataDir);
+  assert.equal(all.filter((b) => b.locked).length, 1);
+  assert.equal(all.filter((b) => !b.locked).length, 20);
+  assert.ok(all.some((b) => b.id === pinned.id), '锁定快照永不被自动滚动顶掉');
+
+  // 锁定态禁止删除，改备注正常，解锁后可删除。
+  assert.throws(() => deleteSnapshotBackup(dataDir, pinned.id), /已锁定/);
+  const renamed = updateSnapshotBackup(dataDir, pinned.id, { label: 'v0.7.0 稳定底版' });
+  assert.equal(renamed.label, 'v0.7.0 稳定底版');
+  assert.equal(renamed.locked, true);
+
+  // 通过 settings 面板 RPC 验收改备注、解锁、删除与恢复前自动兜底快照。
+  const invoke = world.webUi().invoke!;
+  writeFileSync(join(dataDir, 'note.json'), JSON.stringify({ step: 99 }), 'utf8');
+  const restored = await invoke('settings', 'backup_restore', [{
+    id: pinned.id,
+    autoBackupBeforeRestore: true,
+  }]) as { ok: boolean; preRestoreBackupId?: string; backups: Array<{ id: string }> };
+  assert.equal(restored.ok, true);
+  assert.ok(restored.preRestoreBackupId, '应自动留存恢复前兜底快照');
+  assert.deepEqual(JSON.parse(readFileSync(join(dataDir, 'note.json'), 'utf8')), { step: 0 });
+  assert.deepEqual(
+    JSON.parse(readFileSync(join(dataDir, 'backups', restored.preRestoreBackupId!, 'note.json'), 'utf8')),
+    { step: 99 },
+  );
+
+  const unlocked = await invoke('settings', 'backup_update', [{ id: pinned.id, locked: false }]) as {
+    ok: boolean; backup: { locked?: boolean };
+  };
+  assert.equal(unlocked.ok, true);
+  assert.equal(Boolean(unlocked.backup.locked), false);
+  const deleted = await invoke('settings', 'backup_delete', [{ id: pinned.id }]) as {
+    ok: boolean; backups: Array<{ id: string }>;
+  };
+  assert.equal(deleted.ok, true);
+  assert.equal(deleted.backups.some((b) => b.id === pinned.id), false);
+
+  // 点位与姿势中文字典覆盖 3D 客厅与日常姿势。
+  const spots = collectRoomSpotLabels(readRoomState(dataDir));
+  assert.equal(spots.dining, '餐桌旁');
+  assert.equal(spots['spot-dining'], '餐桌旁');
+  assert.equal(spots.kitchen, '小灶台旁');
+  assert.equal(spots.kotatsu, '暖被炉边');
+  const poses = collectRoomPoseLabels(dataDir);
+  assert.equal(poses.eating, '用餐');
+  assert.equal(poses.reading, '看书');
+  assert.equal(poses.sit, '坐姿 / 专注');
+});
+
+test('满 20 份未锁定快照时恢复最旧快照并自动兜底，不会提前误删恢复目标', (t) => {
+  const dir = makeTemp(t, 'cw-backup-oldest-');
+  const dataDir = join(dir, 'private-companion');
+  mkdirSync(dataDir, { recursive: true });
+  let oldestId = '';
+  for (let i = 1; i <= 20; i += 1) {
+    writeFileSync(join(dataDir, 'note.json'), JSON.stringify({ step: i }), 'utf8');
+    const snap = createSnapshotBackup(dataDir, `快照-${i}`);
+    if (i === 1) oldestId = snap.id;
+  }
+  writeFileSync(join(dataDir, 'note.json'), JSON.stringify({ step: 999 }), 'utf8');
+  const restored = restoreSnapshotBackup(dataDir, oldestId, { autoBackupBeforeRestore: true });
+  assert.equal(restored.ok, true);
+  assert.ok(restored.preRestoreBackupId, '应成功创建恢复前兜底快照');
+  assert.deepEqual(JSON.parse(readFileSync(join(dataDir, 'note.json'), 'utf8')), { step: 1 });
+  assert.deepEqual(
+    JSON.parse(readFileSync(join(dataDir, 'backups', restored.preRestoreBackupId!, 'note.json'), 'utf8')),
+    { step: 999 },
+  );
+  const after = listSnapshotBackups(dataDir);
+  assert.equal(after.filter((b) => !b.locked).length, 20);
+  assert.ok(after.some((b) => b.id === restored.preRestoreBackupId));
 });

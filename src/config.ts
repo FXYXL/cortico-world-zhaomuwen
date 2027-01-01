@@ -28,6 +28,8 @@ export interface CompanionConfig {
   builtinOutingEnabled: boolean;
   builtinDiningEnabled: boolean;
   builtinLettersEnabled: boolean;
+  builtinNeighborhoodEnabled: boolean;
+  neighborhoodSharedDir: string;
   diningCookPace: 'light' | 'guided';
   diningNearbyMarketEnabled: boolean;
   outingNearbyEnabled: boolean;
@@ -183,6 +185,8 @@ export const COMPANION_DEFAULTS: CompanionConfig = {
   builtinOutingEnabled: false,
   builtinDiningEnabled: false,
   builtinLettersEnabled: false,
+  builtinNeighborhoodEnabled: false,
+  neighborhoodSharedDir: '',
   diningCookPace: 'light',
   diningNearbyMarketEnabled: true,
   outingNearbyEnabled: false,
@@ -309,6 +313,16 @@ export const COMPANION_CONFIG_GROUP: CompanionConfigGroup = {
         title: '连续日程与动态日型引擎',
         description: '开启后支持 00:00–24:00 连续分段日程、记忆驱动规划明天、动态日型权重与能力工具口子。',
         'x-hot': true,
+      },
+      'worlds.chaomuwen-xishuwen.builtinNeighborhoodEnabled': {
+        type: 'boolean',
+        title: '朝暮邻里',
+        description: '开启本机邻居配对与公共客厅，重启插件生效。',
+      },
+      'worlds.chaomuwen-xishuwen.neighborhoodSharedDir': {
+        type: 'string',
+        title: '邻里共享目录',
+        description: '同机实例使用相同的本地路径，留空使用当前用户的默认目录。重启插件生效。',
       },
       'worlds.chaomuwen-xishuwen.builtinWardrobeEnabled': {
         type: 'boolean',
@@ -896,6 +910,7 @@ const MEMORY_KEYS = [
   'webSearchEnabled', 'webSearchModel', 'webSearchMaxSearches', 'webSearchMaxTokens',
 ];
 const BUILTIN_KEYS = [
+  'builtinNeighborhoodEnabled', 'neighborhoodSharedDir',
   'builtinWardrobeEnabled',
   'builtinImggenEnabled',
   'builtinRoomEnabled',

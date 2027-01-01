@@ -61,6 +61,7 @@ async function startWorld(t: TestContext) {
   };
   const world = new CompanionWorld({
     id: 'chaomuwen-xishuwen', cfg, timezone: tz, dataDir: dir, botDir: dir,
+    persist: (patch: Record<string, unknown>) => Object.assign(cfg, patch),
   } as never);
   t.after(async () => {
     await world.stop();
@@ -140,4 +141,21 @@ test('忽略后正文立即移除对应条目，单项恢复和恢复全部均�
   assert.ok(!allIgnored.sections.some((section) => section.key === 'userModel'));
   await invoke('life', 'user_model_reset_ignores', []);
   assert.deepEqual(await preview(), before);
+});
+
+test('记忆库此刻上下文（life 面板）可直接调用 fields 和 save 读写上下文注入配置，且拦截非白名单设置', async (t) => {
+  const { invoke, preview } = await startWorld(t);
+  const all = await invoke('life', 'fields', []) as Array<{ key: string; group: string; path: string; value: unknown }>;
+  const recentField = all.find((item) => item.key === 'recentMemoryInPrompt');
+  const nbField = all.find((item) => item.key === 'builtinNeighborhoodEnabled');
+  assert.ok(recentField && nbField);
+  assert.equal(recentField.value, 2);
+  const saved = await invoke('life', 'save', [[{
+    group: recentField.group,
+    values: { [recentField.path]: 4, [nbField.path]: true },
+  }]]) as { saved: number };
+  assert.equal(saved.saved, 1);
+  assert.equal((await preview()).configSummary.recentMemoryInPrompt, 4);
+  const refreshed = await invoke('life', 'fields', []) as Array<{ key: string; value: unknown }>;
+  assert.equal(refreshed.find((item) => item.key === 'builtinNeighborhoodEnabled')?.value, false);
 });

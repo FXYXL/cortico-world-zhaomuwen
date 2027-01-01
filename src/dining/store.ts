@@ -4,7 +4,7 @@ import { BUILTIN_DISHES } from './dishes.ts';
 import { enrichDish, validTasteScores } from './enrichment.ts';
 import { BUILTIN_INGREDIENTS, evaluateFreshness, ingredientsById, type IngredientIndex } from './ingredients.ts';
 import { normalizeMarket } from './nearby-market.ts';
-import { availableLeftovers } from './market.ts';
+import { availableLeftovers, isNeighborhoodLeftover } from './market.ts';
 import { containsLockedSecret, SECRET_DISHES } from './secrets.ts';
 import { CATEGORIES, STEPS, TASTE_AXES, type Ingredient } from './types.ts';
 import type {
@@ -94,10 +94,10 @@ export function readActiveDiningSession(dir: string) {
   return activeSession(read(dir, 'state').session);
 }
 
-export function readDiningNow(dir: string) {
+export function readDiningNow(dir: string, includeNeighborhood = true) {
   const stage = readActiveDiningSession(dir)?.stage;
   if (stage) return stage;
-  return availableLeftovers(readPantry(dir), Date.now(), false).length ? 'leftover' : undefined;
+  return availableLeftovers(readPantry(dir), Date.now(), false, includeNeighborhood).length ? 'leftover' : undefined;
 }
 
 export function readDiningState(dir: string): DiningState {
@@ -122,9 +122,10 @@ export function readDiningState(dir: string): DiningState {
 }
 
 export function readPantry(dir: string, index = ingredientIndex(dir)): Pantry {
-  const { items, leftovers, favoriteMarket, marketCache: m } = read(dir, 'pantry');
+  const { items, leftovers, favoriteMarket, marketCache: m, inventoryOperationId } = read(dir, 'pantry');
   const market = normalizeMarket(favoriteMarket);
   return {
+    ...(name(inventoryOperationId) && { inventoryOperationId }),
     ...(market && { favoriteMarket: market }),
     items: rows<PantryItem>(items, i => name(i.id) && name(i.ingredientId) && index.has(i.ingredientId)
       && name(i.name) && oneOf(i.zone, ['fridge', 'freezer', 'pantry'])
@@ -194,7 +195,7 @@ function validDish(d: Row, index: IngredientIndex) {
     && strings(d.aliases) && strings(d.weather) && d.weather.every(w => ['rain', 'cold', 'hot', 'sunny', 'mild'].includes(w));
 }
 
-export function readCustomDishes(dir: string, index = ingredientIndex(dir), unlocked = readDiningState(dir).unlockedSecrets): CustomDishes {
+export function readCustomDishes(dir: string, index: IngredientIndex = ingredientIndex(dir), unlocked = readDiningState(dir).unlockedSecrets): CustomDishes {
   return normalizeCustomDishes(read(dir, 'custom-dishes'), index, unlocked);
 }
 export function normalizeCustomDishes(data: Row, index: IngredientIndex = ingredientsById,
@@ -224,23 +225,24 @@ export const writeDiningState = (dir: string, s: DiningState) => writeJsonAtomic
 const MAX_EATEN_LEFTOVERS = 12;
 
 export function writePantry(dir: string, p: Pantry) {
-  // 自动清理过多的已吃完历史留饭，保留所有未领留饭与最近 12 条已吃记录，防文件无限膨胀且不依赖系统时钟。
+  // 未领取的留饭全部保留，两类已领记录分别计数。
+  let ordinary = 0, neighborhood = 0;
   const active = p.leftovers.filter(item => item.eatenAt === undefined);
   const eaten = p.leftovers
     .filter(item => item.eatenAt !== undefined)
     .sort((a, b) => (b.eatenAt ?? 0) - (a.eatenAt ?? 0))
-    .slice(0, MAX_EATEN_LEFTOVERS);
+    .filter(item => (isNeighborhoodLeftover(item) ? ++neighborhood : ++ordinary) <= MAX_EATEN_LEFTOVERS);
   writeJsonAtomic(file(dir, 'pantry'), { ...p, leftovers: [...active, ...eaten] });
 }
 export const writeDiningProfile = (dir: string, p: DiningProfile) => writeJsonAtomic(file(dir, 'profile'), p);
 export const writeCustomDishes = (dir: string, d: CustomDishes) => writeJsonAtomic(file(dir, 'custom-dishes'), d);
 
-export function buildDiningEnvLine(dir: string, now = Date.now()) {
+export function buildDiningEnvLine(dir: string, now = Date.now(), includeNeighborhood = true) {
   const s = readActiveDiningSession(dir);
   const pantry = readPantry(dir);
   const urgent = [...new Set(pantry.items.filter(i => evaluateFreshness(i, now) === 'urgent').map(i => i.name.slice(0, 10)))];
-  const forCompanionItems = availableLeftovers(pantry, now, true);
-  const forOwner = availableLeftovers(pantry, now, false).length;
+  const forCompanionItems = availableLeftovers(pantry, now, true, includeNeighborhood);
+  const forOwner = availableLeftovers(pantry, now, false, includeNeighborhood).length;
   const forCompanionText = !forCompanionItems.length
     ? ''
     : forCompanionItems.length === 1

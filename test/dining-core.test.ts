@@ -13,7 +13,7 @@ import { readDiningPanel } from '../src/dining/panel.ts';
 import { diningBudgetMinutes, evaluateDiningPulse } from '../src/dining/pulse.ts';
 import { seasonalMenu } from '../src/dining/seasonal.ts';
 import { SECRET_DISHES } from '../src/dining/secrets.ts';
-import { handleCompanionDiningTool, type DiningToolContext } from '../src/dining/service.ts';
+import { handleCompanionDiningTool, recordDiningSpeech, type DiningToolContext } from '../src/dining/service.ts';
 import { dishStatistics } from '../src/dining/taste-profile.ts';
 import {
   buildDiningEnvLine, normalizeCustomDishes, readCustomDishes, readCustomIngredients, readDiningNow, readDiningProfile, readDiningState, readPantry,
@@ -37,6 +37,20 @@ function setup(t: TestContext) {
   const profile = () => readDiningProfile(dataDir);
   return { dataDir, ctx, call, state, pantry, profile };
 }
+
+test('开餐后插话时间略晚于气泡不吞回话，开餐前和超窗回话仍被过滤', async t => {
+  const { dataDir, call, state } = setup(t);
+  await call('eat', { mode: 'delivery', dish: '糖拌西红柿' });
+  const start = state().session!.startedAt;
+  const input = start + 20 * 60_000;
+  recordDiningSpeech(dataDir, ['餐前'], start - 1, input);
+  recordDiningSpeech(dataDir, ['好香'], input - 10, input);
+  recordDiningSpeech(dataDir, ['【笑】好香'], input, input);
+  recordDiningSpeech(dataDir, ['好香'], input + 60_000, input);
+  recordDiningSpeech(dataDir, ['窗内'], input + 12 * 60_000, input);
+  recordDiningSpeech(dataDir, ['窗外'], input + 12 * 60_000 + 1, input);
+  assert.deepEqual(state().session!.interactions.filter(i => i.kind === 'say').map(i => i.text), ['好香', '好香', '窗内']);
+});
 
 test('小灶默认关闭，热切换隐藏工具与环境行，旧句柄也不能写入', async t => {
   const { dataDir } = setup(t);
@@ -68,13 +82,13 @@ test('小灶默认关闭，热切换隐藏工具与环境行，旧句柄也不�
   }
 });
 
-test('发布工具与运行时共用十个动作，含摘要也不超过 2200 字符', () => {
+test('发布工具与运行时共用十一个动作，含摘要也不超过 2200 字符', () => {
   const specs = TOOL_SPECS.filter(s => s.name === 'companion_dining');
   assert.equal(specs.length, 1);
   const description = JSON.parse(readFileSync(new URL('../describe.json', import.meta.url), 'utf8'));
   const tool = description.tools.find((s: { name: string }) => s.name === 'companion_dining');
   assert.deepEqual(tool.parameters.properties.action.enum,
-    ['menu', 'taste', 'fridge', 'shop', 'cook', 'eat', 'feed', 'finish', 'profile', 'save_dish']);
+    ['menu', 'taste', 'fridge', 'shop', 'cook', 'eat', 'feed', 'finish', 'profile', 'save_dish', 'diary']);
   assert.deepEqual(tool.parameters.properties.forWho.enum, ['both', 'owner', 'companion']);
   assert.equal(tool.parameters.properties.marketName.type, 'string');
   assert.deepEqual(tool.parameters.properties.tags, { type: 'array', items: { type: 'string' } });

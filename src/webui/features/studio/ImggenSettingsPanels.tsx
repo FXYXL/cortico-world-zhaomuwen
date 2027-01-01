@@ -1207,6 +1207,47 @@ export function ImggenDeliveryTab({
           />
           <span>切换本地架构（如 MOSS ↔ Qwen-Image ↔ Krea2）前，自动温和调用 POST /free 卸载旧模型释放显存（推荐开启，不动你的 ComfyUI 进程）</span>
         </label>
+        <div className="cw-stack-sm" style={{ gap: 6, padding: '8px 10px', borderRadius: 'var(--cw-radius-sm)', background: 'var(--cw-surface-muted)', border: '1px solid var(--cw-border)' }}>
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap' }}>
+            <span style={{ fontSize: 12.5, fontWeight: 600 }}>空闲自动卸载模型与释放显存 / 虚拟内存（分钟）</span>
+            <div style={{ display: 'inline-flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+              <input
+                type="number"
+                className="cw-input"
+                min={0}
+                max={1440}
+                step={1}
+                style={{ width: 88 }}
+                value={draft.comfyIdleFreeMinutes ?? 0}
+                onChange={(e) => {
+                  const raw = Number(e.target.value);
+                  const next = Number.isFinite(raw) ? Math.max(0, Math.min(1440, Math.round(raw))) : 0;
+                  setDraft((prev) => ({ ...prev, comfyIdleFreeMinutes: next }));
+                  setDirty(true);
+                }}
+              />
+              {[0, 5, 10, 15, 30].map((min) => {
+                const active = (draft.comfyIdleFreeMinutes ?? 0) === min;
+                return (
+                  <button
+                    key={min}
+                    type="button"
+                    className={`cw-btn is-sm${active ? ' is-primary' : ' is-ghost'}`}
+                    onClick={() => {
+                      setDraft((prev) => ({ ...prev, comfyIdleFreeMinutes: min }));
+                      setDirty(true);
+                    }}
+                  >
+                    {min === 0 ? '关闭' : `${min} 分钟`}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+          <span className="cw-time">
+            设为大于 0 时，本地生图队列清空并空闲满设定时长后，会先检测 ComfyUI 队列是否完全空闲（绝不打断其他实例或手动出图），确认空闲后自动发送 POST /free 卸载模型、释放显存与系统/虚拟内存。
+          </span>
+        </div>
         <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 12.5, cursor: 'pointer' }}>
           <input
             type="checkbox"

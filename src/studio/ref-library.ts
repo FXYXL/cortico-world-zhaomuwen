@@ -1,3 +1,4 @@
+import { probeImageDimensions } from './imggen-store.ts';
 /**
  * 生图工坊 · 自定义参考图库磁盘存储（独立于衣柜，位于 <dataDir>/studio/refs/）。
  * 支持主人手动上传、伴侣从聊天附件/工作区/相册收录，以及按配置字段裁剪返回给伴侣查询。
@@ -201,8 +202,7 @@ export function addCustomRef(
     filename,
     ext,
     bytes: input.bytes.length,
-    ...(sniff.width ? { width: sniff.width } : {}),
-    ...(sniff.height ? { height: sniff.height } : {}),
+    ...probeImageDimensions(input.bytes),
     createdAt: now,
     updatedAt: now,
     source: input.source ?? 'owner',
@@ -258,8 +258,7 @@ export function updateCustomRef(
       filename: nextFilename,
       ext,
       bytes: patch.bytes.length,
-      width: sniff.width || undefined,
-      height: sniff.height || undefined,
+      width: undefined, height: undefined, ...probeImageDimensions(patch.bytes),
       ...(patch.source ? { source: patch.source } : {}),
     };
   }

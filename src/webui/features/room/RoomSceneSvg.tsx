@@ -3,6 +3,7 @@
  * 同时支持完整「小房间」页签与「此刻」迷你橱窗复用，实时响应主题、昼夜天色、雨雪天气、暖灯与墙上挂画。
  */
 import { useState, type ReactNode } from 'react';
+import { Camera } from 'lucide-react';
 import { anchorPercent, cameraFrame, dioramaHomeView, homeView, isDiorama, radians, roomComposition } from '../../../room/diorama.ts';
 import { RoomDioramaSvg } from './dioramaSvg/RoomDioramaSvg';
 import type { AimMode, RoomHit } from './diorama/placement';
@@ -137,6 +138,7 @@ export interface RoomSceneSvgProps {
   customBgDataUrl?: string;
   compact?: boolean;
   enable3d?: boolean;
+  neighborhoodEnabled?: boolean;
   disableOrbit?: boolean;
   paused?: boolean;
   children?: (project: RoomProjector, live3d?: boolean) => ReactNode;
@@ -202,6 +204,9 @@ function DioramaScene(props: RoomSceneSvgProps) {
             setRetry(n => n + 1);
           } else props.onSwitch3d?.(true);
         }}>{failed || lost ? '重试真 3D' : '切回真 3D'}</button>}
+      {props.captureRef && props.onCapture && <button type="button" className="cw-room-shutter"
+        disabled={props.capturing} title="拍进时光相册" aria-label="拍进时光相册"
+        onClick={() => props.onCapture?.(props.captureRef!)}><Camera size={15} /></button>}
     </div>}
     {props.children?.(projector(props, view, svg), !svg)}
   </>;

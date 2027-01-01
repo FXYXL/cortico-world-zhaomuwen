@@ -20,6 +20,8 @@ export function stride(from: Point, to: Point, elapsed: number) {
 
 interface Props {
   point: Point;
+  preview?: Point;
+  peerId?: string;
   spot: string;
   project: RoomProjector;
   walk: boolean;
@@ -29,18 +31,19 @@ interface Props {
   children: ReactNode;
 }
 
-export function WalkingStand({ point, spot, project, walk, iso, three, decorating, children }: Props) {
+export function WalkingStand({ point, preview, peerId, spot, project, walk, iso, three, decorating, children }: Props) {
   const ref = useRef<HTMLDivElement>(null);
   const previous = useRef<{ point: Point; spot: string } | null>(null);
   const projection = useRef(project);
   const current = useRef<Point | null>(null);
-  const destination = project(point, spot);
+  const destination = preview ?? project(point, spot);
   const anchor = iso ? '-94%' : '-78%';
   const transform = (scale: number) => `translate(-50%, ${anchor}) scale(${scale})`;
 
   // 镜头移动只更新投影。换点才开始走动，连续换点时从当前落脚处接续。
   useLayoutEffect(() => { projection.current = project; });
   useLayoutEffect(() => {
+    if (preview) return;
     const last = previous.current;
     previous.current = { point, spot };
     const node = ref.current!;
@@ -49,6 +52,7 @@ export function WalkingStand({ point, spot, project, walk, iso, three, decoratin
     const place = (p: Point) => {
       node.style.left = p.x + '%';
       node.style.top = p.y + '%';
+      node.dataset.depth = String(p.y);
       node.style.transform = transform(p.scale);
     };
     const finish = () => {
@@ -83,9 +87,10 @@ export function WalkingStand({ point, spot, project, walk, iso, three, decoratin
       cancelAnimationFrame(frame);
       document.removeEventListener('visibilitychange', stop);
     };
-  }, [walk, spot, point.x, point.y, point.scale, point.pos3d?.[0], point.pos3d?.[1], point.pos3d?.[2]]);
+  }, [!!preview, walk, spot, point.x, point.y, point.scale, point.pos3d?.[0], point.pos3d?.[1], point.pos3d?.[2]]);
 
-  return <div ref={ref} data-floor={point.pos3d?.[1]} className={`cw-room-stand${three ? ' is-iso is-3d' : iso ? ' is-iso' : ''}`} style={{
+  return <div ref={ref} data-actor-kind="self" data-peer-id={peerId} data-allow-photo="true" data-depth={destination.y}
+    data-floor={point.pos3d?.[1]} className={`cw-room-stand${three ? ' is-iso is-3d' : iso ? ' is-iso' : ''}`} style={{
     left: destination.x + '%', top: destination.y + '%',
     transform: transform(destination.scale), transformOrigin: iso ? '50% 94%' : 'center',
     transition: iso || decorating ? 'none' : 'left .7s ease, top .7s ease',

@@ -28,7 +28,7 @@ import type {
 import { GalleryPickerModal } from '../../components/GalleryPickerModal';
 import { PaginationBar } from '../../components/PaginationBar';
 import { getThumbCache, runWithConcurrency, setThumbCache } from '../../utils/viewCache';
-import { collectMilestoneNotes, MilestoneDetailModal } from './MilestoneDetailModal';
+import { CollapsibleMilestoneText, collectMilestoneNotes, MilestoneDetailModal } from './MilestoneDetailModal';
 import { matchesMilestoneKind } from './milestoneFilter.ts';
 
 const KIND_LABELS: Record<MilestoneKind, string> = {
@@ -548,7 +548,7 @@ export function MilestoneWall({
             <textarea
               className="cw-textarea"
               rows={3}
-              maxLength={800}
+              maxLength={20000}
               placeholder="写下这一天最想记住的心情、细节或小约定…"
               value={userNoteInput}
               onChange={(e) => setUserNoteInput(e.target.value)}
@@ -705,7 +705,7 @@ export function MilestoneWall({
                           )}
                         </span>
                       </div>
-                      <p className="cw-prose" style={{ fontSize: 13, whiteSpace: 'pre-wrap' }}>{n.text}</p>
+                      <CollapsibleMilestoneText text={n.text} />
                     </div>
                     {shouldFold && idx === 0 && (
                       <button
@@ -734,7 +734,7 @@ export function MilestoneWall({
                     <textarea
                       className="cw-textarea"
                       rows={2}
-                      maxLength={800}
+                      maxLength={20000}
                       autoFocus
                       placeholder="补写一句此刻的新感受（保留原寄语不覆盖）..."
                       value={quickAppendText}

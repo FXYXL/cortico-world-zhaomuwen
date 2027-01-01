@@ -5,6 +5,8 @@
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  ArrowDown,
+  ArrowUp,
   Check,
   ChevronDown,
   ChevronRight,
@@ -24,6 +26,7 @@ import {
   Trash2,
   Upload,
   User,
+  Users,
   X,
 } from 'lucide-react';
 import { toErrorMessage } from '../../api/client';
@@ -33,6 +36,7 @@ import type {
   StudioLibraryCategory,
   StudioLibraryEntry,
   StudioLibraryOverviewPayload,
+  StudioLoraArchBinding,
   StudioLoraBinding,
   WardrobeListConfigPayload,
   WardrobeState,
@@ -79,6 +83,7 @@ interface LoraRowDraft {
 
 interface EntryFormDraft {
   isNew: boolean;
+  isMultiMode: boolean;
   id: string;
   category: StudioLibraryCategory;
   name: string;
@@ -91,6 +96,7 @@ interface EntryFormDraft {
   expressions: string;
   defaultOutfit: string;
   outfitByContextText: string;
+  memberCharacters: string[];
   loraRows: LoraRowDraft[];
   cover: string;
   images: string[];
@@ -102,35 +108,68 @@ function formatContextMap(map: Record<string, string>): string {
     .join(', ');
 }
 
-function lorasToRows(loras: Record<string, StudioLoraBinding>): LoraRowDraft[] {
-  return Object.entries(loras).map(([arch, b]) => ({
-    arch,
-    file: b.file,
-    strength: b.strength !== undefined ? String(b.strength) : '0.8',
-    trigger: b.trigger ?? '',
-  }));
+function normalizeLoraList(raw: StudioLoraArchBinding | undefined): StudioLoraBinding[] {
+  if (!raw) return [];
+  return Array.isArray(raw) ? raw : [raw];
 }
 
-function rowsToLoras(rows: LoraRowDraft[]): Record<string, StudioLoraBinding> {
-  const out: Record<string, StudioLoraBinding> = {};
+function countEntryLoras(loras: Record<string, StudioLoraArchBinding> | undefined): number {
+  if (!loras) return 0;
+  let total = 0;
+  for (const val of Object.values(loras)) {
+    total += normalizeLoraList(val).length;
+  }
+  return total;
+}
+
+function lorasToRows(loras: Record<string, StudioLoraArchBinding>): LoraRowDraft[] {
+  const rows: LoraRowDraft[] = [];
+  for (const [arch, raw] of Object.entries(loras)) {
+    for (const b of normalizeLoraList(raw)) {
+      rows.push({
+        arch,
+        file: b.file,
+        strength: b.strength !== undefined ? String(b.strength) : '0.8',
+        trigger: b.trigger ?? '',
+      });
+    }
+  }
+  return rows;
+}
+
+function rowsToLoras(rows: LoraRowDraft[]): Record<string, StudioLoraArchBinding> {
+  const grouped: Record<string, StudioLoraBinding[]> = {};
   for (const row of rows) {
     const arch = row.arch.trim().toLowerCase().replace(/[^\w-]/g, '');
     const file = row.file.trim();
     const trigger = row.trigger.trim();
     if (!arch || (!file && !trigger)) continue;
     const strengthNum = Number(row.strength);
-    out[arch] = {
+    const binding: StudioLoraBinding = {
       file,
       ...(file && Number.isFinite(strengthNum) ? { strength: strengthNum } : {}),
       ...(trigger ? { trigger } : {}),
     };
+    if (!grouped[arch]) grouped[arch] = [];
+    grouped[arch].push(binding);
+  }
+  const out: Record<string, StudioLoraArchBinding> = {};
+  for (const [arch, list] of Object.entries(grouped)) {
+    out[arch] = list.length === 1 ? list[0] : list;
   }
   return out;
 }
 
-function emptyDraft(category: StudioLibraryCategory): EntryFormDraft {
+function isMultiCharacterEntry(entry: StudioLibraryEntry): boolean {
+  if (entry.category !== 'characters') return false;
+  if ((entry.memberCharacters?.length ?? 0) > 0) return true;
+  return Object.values(entry.loras).some((val) => Array.isArray(val) && val.length > 1);
+}
+
+function emptyDraft(category: StudioLibraryCategory, multiMode = false): EntryFormDraft {
   return {
     isNew: true,
+    isMultiMode: category === 'characters' && multiMode,
     id: '',
     category,
     name: '',
@@ -143,6 +182,7 @@ function emptyDraft(category: StudioLibraryCategory): EntryFormDraft {
     expressions: '',
     defaultOutfit: '',
     outfitByContextText: '',
+    memberCharacters: [],
     loraRows: [],
     cover: '',
     images: [],
@@ -152,6 +192,7 @@ function emptyDraft(category: StudioLibraryCategory): EntryFormDraft {
 function entryToDraft(entry: StudioLibraryEntry): EntryFormDraft {
   return {
     isNew: false,
+    isMultiMode: isMultiCharacterEntry(entry),
     id: entry.id,
     category: entry.category,
     name: entry.name,
@@ -164,6 +205,7 @@ function entryToDraft(entry: StudioLibraryEntry): EntryFormDraft {
     expressions: entry.expressions,
     defaultOutfit: entry.defaultOutfit,
     outfitByContextText: formatContextMap(entry.outfitByContext),
+    memberCharacters: [...(entry.memberCharacters ?? [])],
     loraRows: lorasToRows(entry.loras),
     cover: entry.cover,
     images: [...entry.images],
@@ -211,6 +253,8 @@ export function WardrobeView({ ctx, dashboard, petDisplayName, refreshDashboard 
   const [editing, setEditing] = useState<EntryFormDraft | null>(null);
   const [pendingUploads, setPendingUploads] = useState<Array<{ dataUrl: string; filename: string }>>([]);
   const [loraSectionOpen, setLoraSectionOpen] = useState<boolean>(false);
+  const [multiSectionOpen, setMultiSectionOpen] = useState<boolean>(false);
+  const [chibiSectionOpen, setChibiSectionOpen] = useState<boolean>(true);
   const [saving, setSaving] = useState<boolean>(false);
   const [uploading, setUploading] = useState<boolean>(false);
 
@@ -673,19 +717,41 @@ export function WardrobeView({ ctx, dashboard, petDisplayName, refreshDashboard 
 
   const openNew = () => {
     setChibiOutfitId('');
-    setEditing(emptyDraft(activeCat));
+    setEditing(emptyDraft(activeCat, false));
     setPendingUploads([]);
     setPendingChibi({});
     setPendingCustomPoses([]);
     setPendingChibiRef('');
     setNewPoseOpen(false);
     setLoraSectionOpen(false);
+    setMultiSectionOpen(false);
+    setChibiSectionOpen(true);
     setDefaultOutfitCustomMode(false);
     setCustomLoraArchRows({});
+    setCustomLoraFileRows({});
+    setError('');
+  };
+
+  const openNewMultiCharacter = () => {
+    setActiveCat('characters');
+    setChibiOutfitId('');
+    setEditing(emptyDraft('characters', true));
+    setPendingUploads([]);
+    setPendingChibi({});
+    setPendingCustomPoses([]);
+    setPendingChibiRef('');
+    setNewPoseOpen(false);
+    setMultiSectionOpen(true);
+    setLoraSectionOpen(true);
+    setChibiSectionOpen(false);
+    setDefaultOutfitCustomMode(false);
+    setCustomLoraArchRows({});
+    setCustomLoraFileRows({});
     setError('');
   };
 
   const openEdit = (entry: StudioLibraryEntry) => {
+    const isMulti = isMultiCharacterEntry(entry);
     setChibiOutfitId('');
     setEditing(entryToDraft(entry));
     setPendingUploads([]);
@@ -693,12 +759,87 @@ export function WardrobeView({ ctx, dashboard, petDisplayName, refreshDashboard 
     setPendingCustomPoses([]);
     setPendingChibiRef('');
     setNewPoseOpen(false);
-    setLoraSectionOpen(Object.keys(entry.loras).length > 0);
+    setLoraSectionOpen(countEntryLoras(entry.loras) > 0 || isMulti);
+    setMultiSectionOpen(isMulti);
+    setChibiSectionOpen(!isMulti);
     setCustomLoraArchRows({});
     setCustomLoraFileRows({});
     setDefaultOutfitCustomMode(false);
-    setCustomLoraArchRows({});
     setError('');
+  };
+
+  const handleImportMemberLoras = (weightScale?: number) => {
+    if (!editing || editing.category !== 'characters' || !data) return;
+    const allChars = data.byCategory.characters;
+    const selectedEntries = editing.memberCharacters
+      .map((ref) => allChars.find((c) => c.id === ref || c.name === ref))
+      .filter((c): c is StudioLibraryEntry => Boolean(c));
+    if (selectedEntries.length === 0) {
+      showToast('请先在上方勾选至少 1 位单人角色成员');
+      return;
+    }
+    const nextRows: LoraRowDraft[] = [...editing.loraRows];
+    const existingKeys = new Set(
+      nextRows.map((r) => `${r.arch.trim().toLowerCase()}|${r.file.trim().toLowerCase()}|${r.trigger.trim().toLowerCase()}`),
+    );
+    let added = 0;
+    for (const member of selectedEntries) {
+      for (const [arch, raw] of Object.entries(member.loras)) {
+        for (const item of normalizeLoraList(raw)) {
+          const baseStrength = item.strength !== undefined ? item.strength : 0.8;
+          const finalStrength = weightScale !== undefined && item.file
+            ? Math.max(-2, Math.min(3, Math.round(baseStrength * weightScale * 100) / 100))
+            : baseStrength;
+          const key = `${arch.trim().toLowerCase()}|${item.file.trim().toLowerCase()}|${(item.trigger ?? '').trim().toLowerCase()}`;
+          if (existingKeys.has(key)) continue;
+          existingKeys.add(key);
+          nextRows.push({
+            arch,
+            file: item.file,
+            strength: String(finalStrength),
+            trigger: item.trigger ?? '',
+          });
+          added += 1;
+        }
+      }
+    }
+    setEditing({ ...editing, isMultiMode: true, loraRows: nextRows });
+    setLoraSectionOpen(true);
+    setCustomLoraArchRows({});
+    setCustomLoraFileRows({});
+    showToast(
+      added > 0
+        ? `已汇总 ${added} 条成员 LoRA 到下方串${weightScale ? `（已按 ${Math.round(weightScale * 100)}% 预调多人防冲突权重）` : ''}，可继续微调`
+        : '所选成员的 LoRA 已全部在下方列表中，或尚未绑定本地 LoRA',
+    );
+  };
+
+  const handleMergeMemberDescs = () => {
+    if (!editing || editing.category !== 'characters' || !data) return;
+    const allChars = data.byCategory.characters;
+    const pieces = editing.memberCharacters
+      .map((ref) => allChars.find((c) => c.id === ref || c.name === ref))
+      .filter((c): c is StudioLibraryEntry => Boolean(c && c.desc.trim()))
+      .map((c) => `${c.name}：${c.desc.trim()}`);
+    if (pieces.length === 0) {
+      showToast('所选成员暂未填写外貌描写');
+      return;
+    }
+    const merged = pieces.join('；');
+    setEditing({ ...editing, desc: editing.desc.trim() ? `${editing.desc.trim()}\n${merged}` : merged });
+    showToast(`已汇总 ${pieces.length} 位成员的外貌描写`);
+  };
+
+  const moveLoraRow = (idx: number, delta: -1 | 1) => {
+    if (!editing) return;
+    const nextIdx = idx + delta;
+    if (nextIdx < 0 || nextIdx >= editing.loraRows.length) return;
+    const next = [...editing.loraRows];
+    const [picked] = next.splice(idx, 1);
+    next.splice(nextIdx, 0, picked);
+    setCustomLoraArchRows({});
+    setCustomLoraFileRows({});
+    setEditing({ ...editing, loraRows: next });
   };
 
   const handleSaveEntry = async () => {
@@ -728,6 +869,7 @@ export function WardrobeView({ ctx, dashboard, petDisplayName, refreshDashboard 
           expressions: editing.expressions,
           defaultOutfit: editing.defaultOutfit,
           outfitByContext: editing.outfitByContextText,
+          memberCharacters: editing.category === 'characters' ? editing.memberCharacters : undefined,
           loras: rowsToLoras(editing.loraRows),
           cover: editing.cover || undefined,
         },
@@ -1257,6 +1399,16 @@ export function WardrobeView({ ctx, dashboard, petDisplayName, refreshDashboard 
             <button type="button" className="cw-btn is-sm" onClick={openNew}>
               <Plus size={13} /> 新建{CATEGORY_TABS.find((t) => t.id === activeCat)?.label}
             </button>
+            {activeCat === 'characters' && (
+              <button
+                type="button"
+                className="cw-btn is-sm is-primary"
+                onClick={openNewMultiCharacter}
+                title="配置多位角色同框的多 LoRA 串组合卡，试画与 AI 生图一键联动多条角色 LoRA"
+              >
+                <Users size={13} /> 新建多人 LoRA 串
+              </button>
+            )}
           </div>
         </div>
 
@@ -1291,10 +1443,15 @@ export function WardrobeView({ ctx, dashboard, petDisplayName, refreshDashboard 
         <section className="cw-card cw-stack-sm" style={{ borderColor: 'var(--cw-accent)', gap: 12 }}>
           <div className="cw-card-head" style={{ marginBottom: 0 }}>
             <h3 className="cw-card-title" style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
-              <Pencil size={14} />
+              {editing.isMultiMode ? <Users size={14} /> : <Pencil size={14} />}
               {editing.isNew ? '新增' : '编辑'}
-              {CATEGORY_TABS.find((t) => t.id === editing.category)?.label}
+              {editing.category === 'characters' && editing.isMultiMode
+                ? '多人人物 / LoRA 串'
+                : CATEGORY_TABS.find((t) => t.id === editing.category)?.label}
               {!editing.isNew && <span className="cw-tag">{editing.id}</span>}
+              {editing.category === 'characters' && editing.isMultiMode && (
+                <span className="cw-pill tone-accent" style={{ fontSize: 11 }}>多人 LoRA 串</span>
+              )}
             </h3>
             <button type="button" className="cw-btn is-ghost is-sm" onClick={() => setEditing(null)}>
               <X size={14} /> 收起
@@ -1307,7 +1464,13 @@ export function WardrobeView({ ctx, dashboard, petDisplayName, refreshDashboard 
               <input
                 type="text"
                 className="cw-input"
-                placeholder={editing.category === 'outfits' ? '如：星蓝居家毛衣' : editing.category === 'characters' ? '如：Gemini猫猫' : '填写正名'}
+                placeholder={
+                  editing.category === 'outfits'
+                    ? '如：星蓝居家毛衣'
+                    : editing.category === 'characters'
+                      ? editing.isMultiMode ? '如：猫猫与小鲸鱼合影' : '如：Gemini猫猫'
+                      : '填写正名'
+                }
                 value={editing.name}
                 onChange={(e) => setEditing({ ...editing, name: e.target.value })}
               />
@@ -1598,8 +1761,129 @@ export function WardrobeView({ ctx, dashboard, petDisplayName, refreshDashboard 
             )}
           </div>
 
-          {/* 人物人设卡专属：2D 小房间透明底 Q 版小人贴纸槽（新建与编辑均可用） */}
+          {/* 人物人设卡专属：多人角色组合与成员 LoRA 串入口（可折叠） */}
           {editing.category === 'characters' && (() => {
+            const candidateMembers = (data?.byCategory.characters ?? []).filter(
+              (c) => c.id !== editing.id && (c.memberCharacters?.length ?? 0) === 0,
+            );
+            return (
+              <div
+                style={{
+                  borderTop: '1px dashed var(--cw-border)',
+                  paddingTop: 8,
+                }}
+              >
+                <button
+                  type="button"
+                  className="cw-btn is-ghost is-sm"
+                  style={{ paddingLeft: 0 }}
+                  onClick={() => setMultiSectionOpen((v) => !v)}
+                >
+                  {multiSectionOpen ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
+                  <Users size={13} />
+                  多人角色组合 / 多 LoRA 串入口
+                  {editing.memberCharacters.length > 0 && (
+                    <span className="cw-tag" style={{ marginLeft: 4 }}>已选 {editing.memberCharacters.length} 人</span>
+                  )}
+                </button>
+                {multiSectionOpen && (
+                  <div
+                    className="cw-stack-sm"
+                    style={{
+                      gap: 8,
+                      marginTop: 8,
+                      padding: '10px 12px',
+                      borderRadius: 'var(--cw-radius-sm)',
+                      background: 'var(--cw-surface-muted)',
+                      border: '1px solid var(--cw-border)',
+                    }}
+                  >
+                    <div className="cw-time" style={{ lineHeight: 1.55 }}>
+                      不用单独训练多人 LoRA：可勾选多位已有单人人物，下方同一架构支持添加多条 LoRA 串联挂载并单独调权重；若下方对应架构留空，本地生图也会自动按顺序串接所选成员的 LoRA，云端/参考图模式会自动兜底成员参考图。
+                    </div>
+                    {candidateMembers.length === 0 ? (
+                      <div className="cw-time">当前还没有可供组合的单人人物卡，可直接先在下方同一架构添加多条人物 LoRA 串。</div>
+                    ) : (
+                      <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, alignItems: 'center' }}>
+                        <span style={{ fontSize: 12, fontWeight: 600, color: 'var(--cw-ink-2)' }}>组合角色成员：</span>
+                        {candidateMembers.map((member) => {
+                          const selected = editing.memberCharacters.includes(member.id) || editing.memberCharacters.includes(member.name);
+                          const loraTotal = countEntryLoras(member.loras);
+                          return (
+                            <button
+                              key={member.id}
+                              type="button"
+                              className={`cw-chip${selected ? ' is-active' : ''}`}
+                              style={{ padding: '3px 10px', fontSize: 12 }}
+                              onClick={() => {
+                                const nextMembers = selected
+                                  ? editing.memberCharacters.filter((ref) => ref !== member.id && ref !== member.name)
+                                  : [...editing.memberCharacters, member.id];
+                                setEditing({
+                                  ...editing,
+                                  isMultiMode: editing.isMultiMode || nextMembers.length >= 2,
+                                  memberCharacters: nextMembers,
+                                });
+                              }}
+                            >
+                              {selected ? '✓ ' : '+ '}{member.name}
+                              {loraTotal > 0 ? ` (${loraTotal} LoRA)` : ''}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    )}
+                    {editing.memberCharacters.length > 0 && (
+                      <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, alignItems: 'center' }}>
+                        <button
+                          type="button"
+                          className="cw-btn is-sm is-primary"
+                          onClick={() => handleImportMemberLoras(0.85)}
+                          title="将所选成员的各架构 LoRA 串联填入下方并默认按 85% 缩放权重，减少多人 LoRA 互相打架"
+                        >
+                          <Sparkles size={12} /> 一键汇总成员 LoRA 串（推荐 85% 权重）
+                        </button>
+                        <button
+                          type="button"
+                          className="cw-btn is-sm is-ghost"
+                          onClick={() => handleImportMemberLoras()}
+                          title="按原单人权重汇总所选成员的各架构 LoRA"
+                        >
+                          <Layers size={12} /> 按原权重汇总 LoRA
+                        </button>
+                        <button
+                          type="button"
+                          className="cw-btn is-sm is-ghost"
+                          onClick={handleMergeMemberDescs}
+                        >
+                          汇总成员外貌描写
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+            );
+          })()}
+
+          {/* 人物人设卡专属：2D 小房间透明底 Q 版小人贴纸槽（新建与编辑均可用；多人卡默认折叠避免干扰） */}
+          {editing.category === 'characters' && (
+            <div style={{ borderTop: '1px dashed var(--cw-border)', paddingTop: 6 }}>
+              <button
+                type="button"
+                className="cw-btn is-ghost is-sm"
+                style={{ paddingLeft: 0 }}
+                onClick={() => setChibiSectionOpen((v) => !v)}
+              >
+                {chibiSectionOpen ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
+                2D 小房间 · 透明底 Q 版小人贴纸
+                {(editing.isMultiMode || editing.memberCharacters.length > 0) && (
+                  <span className="cw-time" style={{ marginLeft: 4 }}>（多人合影卡主要用于生图，按需展开）</span>
+                )}
+              </button>
+            </div>
+          )}
+          {editing.category === 'characters' && chibiSectionOpen && (() => {
             const currentEntry = !editing.isNew && editing.id
               ? data?.byCategory.characters.find((e) => e.id === editing.id)
               : undefined;
@@ -2053,13 +2337,13 @@ export function WardrobeView({ ctx, dashboard, petDisplayName, refreshDashboard 
             >
               {loraSectionOpen ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
               <Layers size={13} />
-              本地 ComfyUI LoRA 绑定（共 {editing.loraRows.length} 项，供本地生图自动挂载）
+              本地 ComfyUI LoRA 串绑定（共 {editing.loraRows.length} 条，支持同架构串联多条 LoRA）
             </button>
             {loraSectionOpen && (
               <div className="cw-stack-sm" style={{ gap: 7, marginTop: 8 }}>
                 <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap' }}>
                   <span className="cw-time">
-                    {comfyLoraHint || '按架构绑定专属 LoRA 或纯触发词（选 all 且留空文件名 = 全部本地架构通用的纯激活词，如原装服装触发词）。'}
+                    {comfyLoraHint || '支持同一架构添加多条 LoRA 形成多人/复合 LoRA 串（按从上到下顺序加载，不互相覆盖；选 all 且留空文件名 = 全部本地架构通用的纯激活词）。'}
                   </span>
                   <button
                     type="button"
@@ -2223,34 +2507,62 @@ export function WardrobeView({ ctx, dashboard, petDisplayName, refreshDashboard 
                         })
                       }
                     />
-                    <button
-                      type="button"
-                      className="cw-btn is-danger is-sm"
-                      onClick={() => {
-                        setCustomLoraArchRows({});
-                        setEditing({
-                          ...editing,
-                          loraRows: editing.loraRows.filter((_, i) => i !== idx),
-                        });
-                      }}
-                    >
-                      <Trash2 size={12} />
-                    </button>
+                    <div style={{ display: 'flex', gap: 4, alignItems: 'center' }}>
+                      {editing.loraRows.length > 1 && (
+                        <>
+                          <button
+                            type="button"
+                            className="cw-btn is-ghost is-sm"
+                            style={{ padding: '4px 5px' }}
+                            disabled={idx === 0}
+                            title="上移 LoRA 挂载顺序"
+                            onClick={() => moveLoraRow(idx, -1)}
+                          >
+                            <ArrowUp size={11} />
+                          </button>
+                          <button
+                            type="button"
+                            className="cw-btn is-ghost is-sm"
+                            style={{ padding: '4px 5px' }}
+                            disabled={idx === editing.loraRows.length - 1}
+                            title="下移 LoRA 挂载顺序"
+                            onClick={() => moveLoraRow(idx, 1)}
+                          >
+                            <ArrowDown size={11} />
+                          </button>
+                        </>
+                      )}
+                      <button
+                        type="button"
+                        className="cw-btn is-danger is-sm"
+                        onClick={() => {
+                          setCustomLoraArchRows({});
+                          setCustomLoraFileRows({});
+                          setEditing({
+                            ...editing,
+                            loraRows: editing.loraRows.filter((_, i) => i !== idx),
+                          });
+                        }}
+                      >
+                        <Trash2 size={12} />
+                      </button>
+                    </div>
                   </div>
                   );
                 })}
-                <div>
+                <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
                   <button
                     type="button"
                     className="cw-btn is-ghost is-sm"
-                    onClick={() =>
+                    onClick={() => {
+                      const lastArch = editing.loraRows.length > 0 ? editing.loraRows[editing.loraRows.length - 1].arch : 'illustrious';
                       setEditing({
                         ...editing,
-                        loraRows: [...editing.loraRows, { arch: 'illustrious', file: '', strength: '0.8', trigger: '' }],
-                      })
-                    }
+                        loraRows: [...editing.loraRows, { arch: lastArch || 'illustrious', file: '', strength: '0.8', trigger: '' }],
+                      });
+                    }}
                   >
-                    <Plus size={12} /> 添加架构 LoRA 绑定
+                    <Plus size={12} /> 添加 LoRA（同架构可串多条）
                   </button>
                 </div>
               </div>
@@ -2299,10 +2611,18 @@ export function WardrobeView({ ctx, dashboard, petDisplayName, refreshDashboard 
               && Boolean(data?.wardrobe.currentOutfit)
               && (data?.wardrobe.currentOutfitId === entry.id || data?.wardrobe.currentOutfit === entry.name);
             const charList = data?.byCategory.characters ?? [];
+            const isMultiChar = isMultiCharacterEntry(entry);
+            const singleCharList = charList.filter((c) => !isMultiCharacterEntry(c));
             const isPrimaryChar = entry.category === 'characters'
+              && !isMultiChar
               && (data?.wardrobe.activeCharacterId
                 ? data.wardrobe.activeCharacterId === entry.id
-                : charList.length === 1);
+                : singleCharList.length === 1 && singleCharList[0].id === entry.id);
+            const loraTotal = countEntryLoras(entry.loras);
+            const memberLabels = (entry.memberCharacters ?? []).map((ref) => {
+              const hit = charList.find((c) => c.id === ref || c.name === ref);
+              return hit ? hit.name : ref;
+            });
             const chibiCount = Object.keys(entry.chibiSprites ?? {}).length
               + Object.values(entry.chibiOutfitSprites ?? {}).reduce((n, set) => n + Object.keys(set).length, 0);
             return (
@@ -2314,9 +2634,10 @@ export function WardrobeView({ ctx, dashboard, petDisplayName, refreshDashboard 
                     else openEdit(entry);
                   }}
                 >
-                  {thumbUrl ? <img src={thumbUrl} alt={entry.name} /> : <ImageIcon size={28} />}
+                  {thumbUrl ? <img src={thumbUrl} alt={entry.name} /> : isMultiChar ? <Users size={28} /> : <ImageIcon size={28} />}
                   {isWearing && <span className="cw-studio-wearing-badge">穿着中</span>}
                   {isPrimaryChar && <span className="cw-studio-wearing-badge">★ 主角色</span>}
+                  {isMultiChar && <span className="cw-studio-wearing-badge">多人串</span>}
                   {entry.images.length > 0 && <span className="cw-studio-img-count">{entry.images.length} 张图</span>}
                 </div>
                 <div className="cw-studio-card-body">
@@ -2325,14 +2646,22 @@ export function WardrobeView({ ctx, dashboard, petDisplayName, refreshDashboard 
                       {entry.name}
                     </b>
                     <div style={{ display: 'flex', gap: 4, flexShrink: 0 }}>
+                      {memberLabels.length > 0 && (
+                        <span className="cw-tag" title={`成员：${memberLabels.join(' + ')}`}>{memberLabels.length} 人</span>
+                      )}
                       {chibiCount > 0 && (
                         <span className="cw-tag" title="已配置 2D 小房间 Q 版透明贴纸">Q版 {chibiCount}</span>
                       )}
-                      {Object.keys(entry.loras).length > 0 && (
-                        <span className="cw-tag" title="已绑定本地 ComfyUI LoRA">LoRA {Object.keys(entry.loras).length}</span>
+                      {loraTotal > 0 && (
+                        <span className="cw-tag" title="已绑定本地 ComfyUI LoRA 条数">LoRA {loraTotal}</span>
                       )}
                     </div>
                   </div>
+                  {memberLabels.length > 0 && (
+                    <div className="cw-time" style={{ fontSize: 11.5 }}>
+                      成员：{memberLabels.join(' + ')}
+                    </div>
+                  )}
                   {(entry.seasons.length > 0 || entry.occasions.length > 0 || entry.aliases.length > 0) && (
                     <div style={{ display: 'flex', gap: 4, flexWrap: 'wrap' }}>
                       {entry.seasons.map((s) => (
@@ -2371,15 +2700,21 @@ export function WardrobeView({ ctx, dashboard, petDisplayName, refreshDashboard 
                         {isWearing ? '正在穿着' : '换上这套'}
                       </button>
                     ) : entry.category === 'characters' ? (
-                      <button
-                        type="button"
-                        className={`cw-btn is-sm ${isPrimaryChar ? 'is-ghost' : 'is-primary'}`}
-                        disabled={settingActiveCharId === entry.id || isPrimaryChar}
-                        onClick={() => void handleSetActiveCharacter(entry)}
-                        title="设为默认主角色后，2D 小房间与试画工坊将自动默认跟随此人设卡"
-                      >
-                        <Star size={11} /> {isPrimaryChar ? '当前主角色' : '设为主角色'}
-                      </button>
+                      isMultiChar ? (
+                        <span className="cw-time" style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+                          <Users size={11} /> 生图多人串
+                        </span>
+                      ) : (
+                        <button
+                          type="button"
+                          className={`cw-btn is-sm ${isPrimaryChar ? 'is-ghost' : 'is-primary'}`}
+                          disabled={settingActiveCharId === entry.id || isPrimaryChar}
+                          onClick={() => void handleSetActiveCharacter(entry)}
+                          title="设为默认主角色后，2D 小房间与试画工坊将自动默认跟随此人设卡"
+                        >
+                          <Star size={11} /> {isPrimaryChar ? '当前主角色' : '设为主角色'}
+                        </button>
+                      )
                     ) : (
                       <span className="cw-time">{entry.defaultOutfit ? `默认：${entry.defaultOutfit}` : ''}</span>
                     )}

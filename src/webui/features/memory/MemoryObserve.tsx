@@ -2,10 +2,17 @@
  * 观察视角子视图（融汇原「她的胡思乱想」观察页体验）：
  * 胡思乱想 / 她的感受 / 挂着的约定。
  */
-import { useEffect, useMemo, useState } from 'react';
-import { EMO_ORDER, daysFromDue, pickUserEmotion } from '../../api/client';
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import { ChevronDown, ChevronRight, SlidersHorizontal } from 'lucide-react';
+import { EMO_ORDER, daysFromDue, pickUserEmotion, toErrorMessage } from '../../api/client';
 import { MemoryCard } from '../../components/MemoryCard';
-import type { ContextPreviewPayload, ContextPreviewUserModelItem, MemoryRecordItem, WebUiPanelContext } from '../../api/types';
+import type {
+  ContextPreviewPayload,
+  ContextPreviewUserModelItem,
+  MemoryRecordItem,
+  SettingFieldItem,
+  WebUiPanelContext,
+} from '../../api/types';
 
 type ObserveTab = 'musing' | 'felt' | 'promises';
 
@@ -211,12 +218,132 @@ function SectionShare({ value, total, unit }: { value: number; total: number; un
   );
 }
 
+const CONTEXT_SETTING_KEYS = [
+  'memoryNotesInPrompt',
+  'selfBeliefsInPrompt',
+  'selfBeliefsOrder',
+  'recentMemoryInPrompt',
+  'memorySnippetChars',
+  'contextRulesMaxChars',
+  'journalInPrompt',
+  'userModelInPrompt',
+  'workingMemoryInPrompt',
+  'emotionEchoEnabled',
+] as const;
+
+const CONTEXT_ENUM_LABELS: Record<string, string> = {
+  off: '关闭',
+  summary: '摘要',
+  balanced: '经典与新感悟兼顾',
+  importance: '重要度优先',
+  recent: '最新感悟优先',
+};
+
+function validateContextField(field: SettingFieldItem, value: unknown): string {
+  const s = field.schema;
+  if (s.type === 'integer' || s.type === 'number') {
+    if (typeof value !== 'number' || !Number.isFinite(value)) return '请输入有效数字';
+    if (s.type === 'integer' && !Number.isInteger(value)) return '请输入整数';
+    if (s.minimum !== undefined && value < s.minimum) return `最小值为 ${s.minimum}`;
+    if (s.maximum !== undefined && value > s.maximum) return `最大值为 ${s.maximum}`;
+  }
+  return '';
+}
+
 export function MemoryContextPreview({ ctx }: { ctx: WebUiPanelContext }) {
   const [preview, setPreview] = useState<ContextPreviewPayload | null>(null);
   const [revision, setRevision] = useState(0);
   const [busy, setBusy] = useState(true);
   const [error, setError] = useState('');
   const [copyNotice, setCopyNotice] = useState('');
+  const [configOpen, setConfigOpen] = useState(false);
+  const [configLoading, setConfigLoading] = useState(false);
+  const [configSaving, setConfigSaving] = useState(false);
+  const [configFields, setConfigFields] = useState<SettingFieldItem[]>([]);
+  const [configDraft, setConfigDraft] = useState<Record<string, unknown>>({});
+  const [configMsg, setConfigMsg] = useState('');
+  const [configErr, setConfigErr] = useState('');
+
+  const loadConfigFields = useCallback(async () => {
+    setConfigLoading(true);
+    setConfigErr('');
+    try {
+      const all = await ctx.invoke<SettingFieldItem[]>('fields');
+      if (ctx.signal.aborted) return;
+      const byKey = new Map((Array.isArray(all) ? all : []).map((item) => [item.key, item]));
+      const ordered = CONTEXT_SETTING_KEYS
+        .map((k) => byKey.get(k))
+        .filter((item): item is SettingFieldItem => Boolean(item));
+      setConfigFields(ordered);
+    } catch (err) {
+      if (!ctx.signal.aborted) {
+        setConfigErr(`读取上下文配置失败：${toErrorMessage(err)}`);
+      }
+    } finally {
+      if (!ctx.signal.aborted) setConfigLoading(false);
+    }
+  }, [ctx]);
+
+  useEffect(() => {
+    if (configOpen && configFields.length === 0 && !configLoading) {
+      void loadConfigFields();
+    }
+  }, [configOpen, configFields.length, configLoading, loadConfigFields]);
+
+  const dirtyKeys = Object.keys(configDraft);
+
+  function updateContextField(field: SettingFieldItem, nextValue: unknown) {
+    setConfigMsg('');
+    setConfigDraft((prev) => {
+      const next = { ...prev };
+      if (Object.is(nextValue, field.value)) {
+        delete next[field.key];
+      } else {
+        next[field.key] = nextValue;
+      }
+      return next;
+    });
+    const problem = validateContextField(field, nextValue);
+    setConfigErr(problem ? `${field.schema.title}：${problem}` : '');
+  }
+
+  async function saveContextConfig() {
+    if (configSaving || dirtyKeys.length === 0) return;
+    const grouped = new Map<string, Record<string, unknown>>();
+    for (const field of configFields) {
+      if (!Object.prototype.hasOwnProperty.call(configDraft, field.key)) continue;
+      const val = configDraft[field.key];
+      const problem = validateContextField(field, val);
+      if (problem) {
+        setConfigErr(`${field.schema.title}：${problem}`);
+        return;
+      }
+      const bucket = grouped.get(field.group) ?? {};
+      bucket[field.path] = val;
+      grouped.set(field.group, bucket);
+    }
+    const payload = Array.from(grouped.entries()).map(([group, values]) => ({ group, values }));
+    setConfigSaving(true);
+    setConfigErr('');
+    setConfigMsg('');
+    try {
+      await ctx.invoke('save', [payload]);
+      if (ctx.signal.aborted) return;
+      setConfigFields((prev) => prev.map((f) => (
+        Object.prototype.hasOwnProperty.call(configDraft, f.key) ? { ...f, value: configDraft[f.key] } : f
+      )));
+      setConfigDraft({});
+      setConfigMsg('配置已保存，正在刷新上下文预览…');
+      await ctx.refresh?.();
+      setRevision((v) => v + 1);
+    } catch (err) {
+      if (!ctx.signal.aborted) {
+        setConfigErr(`保存失败：${toErrorMessage(err)}`);
+      }
+    } finally {
+      if (!ctx.signal.aborted) setConfigSaving(false);
+    }
+  }
 
   useEffect(() => {
     let active = true;
@@ -271,6 +398,17 @@ export function MemoryContextPreview({ ctx }: { ctx: WebUiPanelContext }) {
         <div className="cw-card-head" style={{ marginBottom: 0 }}>
           <h3 className="cw-card-title">上下文体检</h3>
           <div className="cw-chips">
+            <button
+              type="button"
+              className={`cw-btn is-sm${configOpen ? ' is-primary' : ''}`}
+              aria-expanded={configOpen}
+              onClick={() => setConfigOpen((v) => !v)}
+            >
+              <SlidersHorizontal size={13} />
+              调整上下文配置
+              {dirtyKeys.length > 0 && `（${dirtyKeys.length}）`}
+              {configOpen ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
+            </button>
             <button type="button" className="cw-btn is-sm" disabled={busy || !preview} onClick={copyText}>
               复制全文
             </button>
@@ -294,6 +432,118 @@ export function MemoryContextPreview({ ctx }: { ctx: WebUiPanelContext }) {
               <span>单条截断 {config.memorySnippetChars} 字</span>
             </div>
           </>
+        )}
+
+        {configOpen && (
+          <div
+            className="cw-stack-sm"
+            style={{
+              marginTop: 8,
+              padding: '12px 14px',
+              borderRadius: 'var(--cw-radius-md)',
+              background: 'var(--cw-surface-muted)',
+              border: '1px solid var(--cw-border)',
+            }}
+          >
+            <div className="cw-card-head" style={{ marginBottom: 0 }}>
+              <strong style={{ fontSize: 13 }}>上下文注入与预算配置（与配置中心实时同步）</strong>
+              <div className="cw-chips">
+                {dirtyKeys.length > 0 && (
+                  <button
+                    type="button"
+                    className="cw-btn is-sm is-ghost"
+                    disabled={configSaving}
+                    onClick={() => { setConfigDraft({}); setConfigErr(''); setConfigMsg(''); }}
+                  >
+                    还原修改
+                  </button>
+                )}
+                <button
+                  type="button"
+                  className="cw-btn is-sm is-primary"
+                  disabled={configSaving || dirtyKeys.length === 0 || Boolean(configErr)}
+                  onClick={() => void saveContextConfig()}
+                >
+                  {configSaving ? '保存中…' : '保存并刷新预览'}
+                </button>
+              </div>
+            </div>
+            {configErr && <div className="cw-banner is-error" role="alert">{configErr}</div>}
+            {configMsg && <div className="cw-time" role="status">{configMsg}</div>}
+            {configLoading ? (
+              <div className="cw-time">正在读取配置项…</div>
+            ) : (
+              <div className="cw-stack-sm">
+                {configFields.map((field) => {
+                  const hasDraft = Object.prototype.hasOwnProperty.call(configDraft, field.key);
+                  const val = hasDraft ? configDraft[field.key] : field.value;
+                  const s = field.schema;
+                  const isNumeric = s.type === 'number' || s.type === 'integer';
+                  const inputId = `cw-mem-ctx-${field.key}`;
+                  return (
+                    <div key={field.key} className="cw-setting-row">
+                      <div className="cw-setting-copy">
+                        <label className="cw-setting-label" htmlFor={inputId}>
+                          {s.title}
+                          {hasDraft && <span className="cw-pill tone-accent" style={{ marginLeft: 8 }}>已修改</span>}
+                        </label>
+                        {s.description && <div className="cw-setting-desc">{s.description}</div>}
+                      </div>
+                      <div className="cw-setting-control">
+                        {s.enum ? (
+                          <select
+                            id={inputId}
+                            value={String(val ?? '')}
+                            disabled={configSaving}
+                            onChange={(e) => updateContextField(field, e.target.value)}
+                          >
+                            {Array.from(new Set([...s.enum, val].filter((v) => v !== null && v !== undefined))).map((opt) => (
+                              <option key={String(opt)} value={String(opt)}>
+                                {CONTEXT_ENUM_LABELS[String(opt)] || String(opt)}
+                              </option>
+                            ))}
+                          </select>
+                        ) : s.type === 'boolean' ? (
+                          <input
+                            id={inputId}
+                            type="checkbox"
+                            role="switch"
+                            className="cw-switch"
+                            checked={val === true}
+                            disabled={configSaving}
+                            onChange={(e) => updateContextField(field, e.target.checked)}
+                          />
+                        ) : (
+                          <input
+                            id={inputId}
+                            className="cw-input"
+                            type={isNumeric ? 'number' : 'text'}
+                            min={isNumeric ? s.minimum : undefined}
+                            max={isNumeric ? s.maximum : undefined}
+                            step={isNumeric ? s.multipleOf || s.step || (s.type === 'integer' ? 1 : 'any') : undefined}
+                            disabled={configSaving}
+                            value={val === null || val === undefined ? '' : String(val)}
+                            onChange={(e) => {
+                              if (isNumeric) {
+                                updateContextField(field, e.target.value === '' ? NaN : e.target.valueAsNumber);
+                              } else {
+                                updateContextField(field, e.target.value);
+                              }
+                            }}
+                          />
+                        )}
+                        {s['x-suffix'] && (
+                          <span style={{ fontSize: 12, color: 'var(--cw-ink-3)', whiteSpace: 'nowrap' }}>
+                            {s['x-suffix']}
+                          </span>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
         )}
       </section>
 

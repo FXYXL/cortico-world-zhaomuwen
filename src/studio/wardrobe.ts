@@ -279,7 +279,10 @@ export function handleWardrobeTool(
     }
     const chars = snap.byCategory.characters;
     if (chars.length > 0) {
-      lines.push(`人物人设卡（共 ${chars.length} 张）：${chars.slice(0, 8).map((c) => c.name).join('、')}`);
+      const charLabels = chars.slice(0, 8).map((c) => (
+        c.memberCharacters?.length ? `${c.name}[多人:${c.memberCharacters.join('+')}]` : c.name
+      ));
+      lines.push(`人物人设卡（共 ${chars.length} 张）：${charLabels.join('、')}`);
     }
     return lines.join('\n');
   }
@@ -327,6 +330,7 @@ export function handleWardrobeTool(
       if (includeTags && it.tags.length) {
         meta.push(`标签:${it.tags.slice(0, 6).join('/')}`);
       }
+      if (it.memberCharacters?.length) meta.push(`多人串:${it.memberCharacters.join('+')}`);
       if (it.defaultOutfit) meta.push(`默认穿搭:${it.defaultOutfit}`);
       const descPart = withDesc && it.desc ? ` — ${it.desc.slice(0, 60)}${it.desc.length > 60 ? '…' : ''}` : '';
       lines.push(`- ${it.name}${meta.length ? `（${meta.join(' · ')}）` : ''}${descPart}`);
@@ -348,6 +352,7 @@ export function handleWardrobeTool(
       hit.desc ? `外观/款式描述：${hit.desc}` : '',
       hit.expressions ? `神态特点：${hit.expressions}` : '',
       hit.persona ? `人设备注：${hit.persona}` : '',
+      hit.memberCharacters?.length ? `多人串成员：${hit.memberCharacters.join('、')}` : '',
       hit.defaultOutfit ? `默认服饰：${hit.defaultOutfit}` : '',
       Object.keys(hit.outfitByContext).length
         ? `情境穿搭：${Object.entries(hit.outfitByContext).map(([k, v]) => `${k}→${v}`).join('、')}`

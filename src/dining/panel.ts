@@ -8,7 +8,7 @@ import { seasonalMenu } from './seasonal.ts';
 import { dishStatistics, tasteRadars } from './taste-profile.ts';
 import { diningWeather, toRef } from './kitchen.ts';
 import { findIngredient } from './ingredients.ts';
-import { availableLeftovers, consume, missing, names, refreshMarket, rankDishes, rollPicks, rollTableCombo } from './market.ts';
+import { availableLeftovers, consume, isNeighborhoodLeftover, missing, names, refreshMarket, rankDishes, rollPicks, rollTableCombo } from './market.ts';
 import { collectMarketOuting, normalizeMarket, savedMarkets } from './nearby-market.ts';
 import { diningStickerUrls, removeDiningDishFromRoom } from './room-bridge.ts';
 import { SECRET_DISHES, secretVariant } from './secrets.ts';
@@ -18,7 +18,7 @@ import {
   readCustomDishes, readDiningProfile, readDiningState, readPantry, writeCustomDishes, writeDiningProfile,
   writeDiningState, writePantry,
 } from './store.ts';
-import { isDrinkName, TASTE_AXES, type DiningLeftover, type DiningSession, type DiningState, type TasteAxis } from './types.ts';
+import { isDrinkName, TASTE_AXES, type Pantry, type DiningLeftover, type DiningSession, type DiningState, type TasteAxis } from './types.ts';
 
 export function readDiningPanel(ctx: DiningToolContext, method: string, p: Args) {
   if (ctx.builtinDiningEnabled === false) throw new Error('朝暮小灶未开启');
@@ -88,8 +88,11 @@ export function readDiningPanel(ctx: DiningToolContext, method: string, p: Args)
     total: all.length, cuisines: [...new Set(all.map(d => d.cuisine))], flavors: [...new Set(all.flatMap(d => d.flavors))],
     categories: Object.fromEntries([...new Set(all.map(d => d.category))].map(c => [c, all.filter(d => d.category === c).length])),
   };
+  const visiblePantry = ctx.neighborhoodEnabled === false
+    ? { ...pantry, leftovers: pantry.leftovers.filter(item => !isNeighborhoodLeftover(item)) }
+    : pantry;
   return {
-    ...state, ...menu, stats, dishStats, radars, pantry, market, savedMarkets: savedMarkets(dir), ingredients: [...index.values()], profile, wishes: profile.wishes,
+    ...state, ...menu, stats, dishStats, radars, pantry: visiblePantry, market, savedMarkets: savedMarkets(dir), ingredients: [...index.values()], profile, wishes: profile.wishes,
     secretCatalog, customDishes, cookPace: ctx.diningCookPace ?? 'light', weather, mealSlot, activeMarketTrip,
   };
 }
@@ -100,7 +103,13 @@ function preferenceList(value: unknown, state: DiningState) {
   return [...new Set(values.map(v => clean(v)))];
 }
 
-export function updateDiningCollection(dir: string, method: string, p: Args) {
+function filterVisiblePantry(pantry: Pantry, includeNeighborhood: boolean): Pantry {
+  return includeNeighborhood
+    ? pantry
+    : { ...pantry, leftovers: pantry.leftovers.filter(item => !isNeighborhoodLeftover(item)) };
+}
+
+export function updateDiningCollection(dir: string, method: string, p: Args, includeNeighborhood = true) {
   const id = clean(p.id ?? p.wishId ?? p.itemId ?? p.dishId);
   if (method === 'dining_market_collect_outing') return collectMarketOuting(dir, p.market);
   if (method === 'dining_favorite_market_set') {
@@ -114,16 +123,17 @@ export function updateDiningCollection(dir: string, method: string, p: Args) {
     }
     delete pantry.marketCache;
     writePantry(dir, pantry);
-    return { ok: true, pantry, favoriteMarket: pantry.favoriteMarket ?? null };
+    return { ok: true, pantry: filterVisiblePantry(pantry, includeNeighborhood), favoriteMarket: pantry.favoriteMarket ?? null };
   }
   if (method === 'dining_leftover_remove') {
     const pantry = readPantry(dir);
     const index = pantry.leftovers.findIndex(i => i.id === clean(p.leftoverId) && i.eatenAt === undefined
+      && (includeNeighborhood || !isNeighborhoodLeftover(i))
       && (i.target === 'companion' || (i.expiresAt !== undefined && i.expiresAt <= Date.now())));
     if (index < 0) throw new Error('只能收回自己留给她的未领留饭，或清理已过期的留饭');
     const [removed] = pantry.leftovers.splice(index, 1);
     writePantry(dir, pantry);
-    return { ok: true, pantry, removedRoomNoteId: removed?.roomNoteId };
+    return { ok: true, pantry: filterVisiblePantry(pantry, includeNeighborhood), removedRoomNoteId: removed?.roomNoteId };
   }
   if (method === 'dining_pantry_remove') {
     const pantry = readPantry(dir);
@@ -131,7 +141,7 @@ export function updateDiningCollection(dir: string, method: string, p: Args) {
     if (index < 0) throw new Error('冰箱里没有这份食材');
     pantry.items.splice(index, 1);
     writePantry(dir, pantry);
-    return { ok: true, pantry };
+    return { ok: true, pantry: filterVisiblePantry(pantry, includeNeighborhood) };
   }
   const state = readDiningState(dir);
   if (method === 'dining_ingredient_save' || method === 'dining_ingredient_delete') {
@@ -352,7 +362,8 @@ export function addStandaloneLeftover(ctx: DiningToolContext, p: Args) {
   const raw = cleanDish(p.dish ?? p.dishId ?? p.name);
   if (!raw) throw new Error('请填写要留给她的菜名或点心');
   if (locked(state, raw)) throw new Error(unavailable);
-  if (availableLeftovers(pantry, now, true).length >= 20) {
+  const includeNb = ctx.neighborhoodEnabled !== false;
+  if (availableLeftovers(pantry, now, true, includeNb).length >= 20) {
     throw new Error('暖心留饭格里已经留了 20 份啦，先等她吃掉几份或收回一些吧');
   }
   const dishes = catalog(dir, state, index);
@@ -378,11 +389,11 @@ export function addStandaloneLeftover(ctx: DiningToolContext, p: Args) {
   pantry.leftovers.push(leftover);
   writePantry(dir, pantry);
   const shortIngredients = shortIds.length ? names(shortIds, index).split('、').filter(Boolean) : [];
-  return { leftover, pantry, shortIngredients };
+  return { leftover, pantry: filterVisiblePantry(pantry, includeNb), shortIngredients };
 }
 
 /** 主人从冰箱随手吃/喝掉 1 份食材，或喊伴侣帮忙把这份食材热/弄来吃喝。 */
-export function usePantryItem(dir: string, p: Args) {
+export function usePantryItem(dir: string, p: Args, includeNeighborhood = true) {
   const index = ingredientIndex(dir);
   const pantry = readPantry(dir, index);
   const itemId = clean(p.itemId ?? p.id);
@@ -407,7 +418,7 @@ export function usePantryItem(dir: string, p: Args) {
       ok: true,
       mode,
       item: consumed,
-      pantry,
+      pantry: filterVisiblePantry(pantry, includeNeighborhood),
       eventText,
       message: '已随手' + (drink ? '喝' : '吃') + '掉 1 份「' + consumed.name + '」。',
     };
@@ -423,7 +434,7 @@ export function usePantryItem(dir: string, p: Args) {
     ok: true,
     mode,
     item,
-    pantry,
+    pantry: filterVisiblePantry(pantry, includeNeighborhood),
     eventText,
     message: '已喊她帮你把「' + item.name + '」弄来' + (drink ? '喝' : '吃') + '啦～',
   };

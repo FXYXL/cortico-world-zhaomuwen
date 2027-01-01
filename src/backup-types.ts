@@ -60,6 +60,7 @@ export interface BackupSnapshotInfo {
   id: string;
   createdAt: string;
   label?: string;
+  locked?: boolean;
   filesCount: number;
   totalBytes: number;
 }

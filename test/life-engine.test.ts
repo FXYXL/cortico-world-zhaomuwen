@@ -293,7 +293,7 @@ test('World 集成：三轨待办双向同步记忆 thread、实录沉淀记忆�
   const savedCaps = writeCapabilities(w.dataDir, {
     ...readCapabilities(w.dataDir),
   });
-  assert.equal(savedCaps.slots.length, 6);
+  assert.equal(savedCaps.slots.length, 7);
   assert.equal(pickDynamicDayType(DEFAULT_DAY_TYPES, { targetDate: '2026-12-06', recentDays: [] }).picked.enabled, true);
 });
 
@@ -1026,24 +1026,24 @@ test('纪念卡片时光留言册：双人续写默认追加不覆盖，支持�
   // 1. 主人创建卡片（初始寄语）
   const created = await w.invokeMemoryPanel('life', 'milestones_save', [{
     date: '2026-11-01',
-    title: '“雅汐”',
+    title: '“小雪”',
     kind: 'anniversary',
     theme: 'amber',
-    userNote: '这片海只属于我。',
+    userNote: '初雪的纪念留在这里。',
   }]);
   const cardId = created.item.id;
-  assert.equal(created.item.userNote, '这片海只属于我。');
+  assert.equal(created.item.userNote, '初雪的纪念留在这里。');
 
   // 2. 角色首次写寄语（填入 companionNote）
   await w.life.handleToolMilestone({
     action: 'update',
     id: cardId,
-    companionNote: '这片海我留着。',
+    companionNote: '这份纪念我留着。',
     companionMood: '有点不好意思',
     remember: true,
   });
   let listRes = await w.invokeMemoryPanel('life', 'milestones_list', []);
-  assert.equal(listRes.items[0].companionNote, '这片海我留着。');
+  assert.equal(listRes.items[0].companionNote, '这份纪念我留着。');
   assert.equal(listRes.items[0].entries, undefined);
   const firstCompanionAt = listRes.items[0].companionUpdatedAt;
 
@@ -1056,7 +1056,7 @@ test('纪念卡片时光留言册：双人续写默认追加不覆盖，支持�
     companionMood: '暖暖的',
   });
   listRes = await w.invokeMemoryPanel('life', 'milestones_list', []);
-  assert.equal(listRes.items[0].companionNote, '这片海我留着。');
+  assert.equal(listRes.items[0].companionNote, '这份纪念我留着。');
   assert.equal(listRes.items[0].companionUpdatedAt, firstCompanionAt);
   assert.equal(listRes.items[0].entries?.length, 1);
   assert.equal(listRes.items[0].entries[0].author, 'companion');
@@ -1068,7 +1068,7 @@ test('纪念卡片时光留言册：双人续写默认追加不覆盖，支持�
     id: cardId,
     text: '周年再来补一句，一直喜欢你。',
   }]);
-  assert.equal(appended.item.userNote, '这片海只属于我。');
+  assert.equal(appended.item.userNote, '初雪的纪念留在这里。');
   assert.equal(appended.item.entries?.length, 2);
   const userEntryId = appended.item.entries[1].id;
   assert.equal(appended.item.entries[1].author, 'user');
@@ -1088,9 +1088,9 @@ test('纪念卡片时光留言册：双人续写默认追加不覆盖，支持�
   assert.equal(deleted.item.entries?.length, 1);
 
   // 6. 再次点击「请她续写」时，邀请正文带出既有寄语且明确指示 action="append" 不覆盖原话
-  await w.invokeMemoryPanel('life', 'milestones_invite', [{ cardId, date: '2026-11-01', title: '“雅汐”' }]);
+  await w.invokeMemoryPanel('life', 'milestones_invite', [{ cardId, date: '2026-11-01', title: '“小雪”' }]);
   const inviteText = String(pushedEvents.at(-1)?.e?.text ?? '');
-  assert.ok(inviteText.includes('这片海我留着。'));
+  assert.ok(inviteText.includes('这份纪念我留着。'));
   assert.ok(inviteText.includes('action="append"'));
   assert.ok(inviteText.includes('绝不覆盖'));
   assert.match(inviteText, /第一人称.*「你」/);

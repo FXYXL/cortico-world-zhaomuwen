@@ -16,6 +16,8 @@ import type {
 } from './types.ts';
 
 const MILESTONES_FILE = 'milestones.json';
+/** 纪念卡片与时光年鉴单条寄语最大字符数（支持万字长信不截断）。 */
+export const MILESTONE_NOTE_MAX_LEN = 20000;
 
 const VALID_KINDS = new Set<MilestoneKind>(['anniversary', 'moment', 'countdown']);
 const VALID_THEMES = new Set<MilestoneTheme>(['rose', 'amber', 'sage', 'plum']);
@@ -34,7 +36,7 @@ function sanitizeEntries(raw: unknown, fallbackIso: string): MilestoneNoteEntry[
   for (const item of raw) {
     if (!item || typeof item !== 'object') continue;
     const e = item as Record<string, unknown>;
-    const text = cleanStr(e.text, 800);
+    const text = cleanStr(e.text, MILESTONE_NOTE_MAX_LEN);
     if (!text) continue;
     const author: 'user' | 'companion' = e.author === 'companion' ? 'companion' : 'user';
     const mood = cleanStr(e.mood, 24) || undefined;
@@ -74,8 +76,8 @@ function sanitizeCard(raw: unknown): MilestoneCard | null {
     ? (r.theme as MilestoneTheme)
     : 'rose';
   const nowIso = new Date().toISOString();
-  const userNote = cleanStr(r.userNote, 800);
-  const companionNote = cleanStr(r.companionNote, 800);
+  const userNote = cleanStr(r.userNote, MILESTONE_NOTE_MAX_LEN);
+  const companionNote = cleanStr(r.companionNote, MILESTONE_NOTE_MAX_LEN);
   const entries = sanitizeEntries(r.entries, cleanStr(r.updatedAt, 40) || nowIso);
   const author = resolveAuthor(userNote, companionNote, entries);
   return {
@@ -142,11 +144,11 @@ export function upsertMilestone(dataDir: string, input: UpsertMilestoneInput): M
     const nextTitle = cleanStr(input.title, 80) || prev.title;
     const nextKind: MilestoneKind = input.kind && VALID_KINDS.has(input.kind) ? input.kind : prev.kind;
     const nextTheme: MilestoneTheme = input.theme && VALID_THEMES.has(input.theme) ? input.theme : prev.theme;
-    const userNote = input.userNote !== undefined ? cleanStr(input.userNote, 800) : prev.userNote;
+    const userNote = input.userNote !== undefined ? cleanStr(input.userNote, MILESTONE_NOTE_MAX_LEN) : prev.userNote;
     const userNoteChanged = input.userNote !== undefined && userNote !== prev.userNote;
     const userUpdatedAt = input.userUpdatedAt
       ?? (userNoteChanged && userNote ? nowIso : prev.userUpdatedAt);
-    const companionNote = input.companionNote !== undefined ? cleanStr(input.companionNote, 800) : prev.companionNote;
+    const companionNote = input.companionNote !== undefined ? cleanStr(input.companionNote, MILESTONE_NOTE_MAX_LEN) : prev.companionNote;
     const author = resolveAuthor(userNote, companionNote, prev.entries);
     const updated: MilestoneCard = {
       ...prev,
@@ -178,8 +180,8 @@ export function upsertMilestone(dataDir: string, input: UpsertMilestoneInput): M
   if (!title) throw new Error('纪念卡片标题不能为空');
   const kind: MilestoneKind = input.kind && VALID_KINDS.has(input.kind) ? input.kind : 'moment';
   const theme: MilestoneTheme = input.theme && VALID_THEMES.has(input.theme) ? input.theme : 'rose';
-  const userNote = cleanStr(input.userNote, 800);
-  const companionNote = cleanStr(input.companionNote, 800);
+  const userNote = cleanStr(input.userNote, MILESTONE_NOTE_MAX_LEN);
+  const companionNote = cleanStr(input.companionNote, MILESTONE_NOTE_MAX_LEN);
   const author: MilestoneCard['author'] =
     userNote && companionNote ? 'both' : companionNote ? 'companion' : 'user';
 
@@ -221,7 +223,7 @@ export function appendMilestoneEntry(
   const list = readMilestones(dataDir);
   const idx = list.findIndex((c) => c.id === input.id);
   if (idx < 0) throw new Error('未找到对应的纪念卡片');
-  const text = cleanStr(input.text, 800);
+  const text = cleanStr(input.text, MILESTONE_NOTE_MAX_LEN);
   if (!text) throw new Error('寄语内容不能为空');
 
   const prev = list[idx];
@@ -281,7 +283,7 @@ export function updateMilestoneEntry(
   const list = readMilestones(dataDir);
   const idx = list.findIndex((c) => c.id === cardId);
   if (idx < 0) throw new Error('未找到对应的纪念卡片');
-  const cleanText = cleanStr(text, 800);
+  const cleanText = cleanStr(text, MILESTONE_NOTE_MAX_LEN);
   if (!cleanText) throw new Error('寄语内容不能为空');
 
   const prev = list[idx];

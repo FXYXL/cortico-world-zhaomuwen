@@ -2327,6 +2327,58 @@
   margin-bottom: 4px;
 }
 
+.cw-milestone-note-body {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 6px;
+}
+
+.cw-milestone-note-text {
+  margin: 0;
+  width: 100%;
+  font-size: 13px;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.cw-milestone-note-text.is-compact {
+  font-size: 12.5px;
+}
+
+.cw-milestone-note-text.is-clamped {
+  display: -webkit-box;
+  -webkit-line-clamp: 4;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.cw-milestone-note-text.is-compact.is-clamped {
+  -webkit-line-clamp: 3;
+}
+
+.cw-milestone-note-toggle {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 9px;
+  border-radius: 999px;
+  border: 1px solid color-mix(in srgb, var(--cw-accent) 32%, var(--cw-border));
+  background: var(--cw-surface);
+  color: var(--cw-accent-strong);
+  font-size: 11.5px;
+  font-weight: 500;
+  line-height: 1.5;
+  cursor: pointer;
+  transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+}
+
+.cw-milestone-note-toggle:hover {
+  background: var(--cw-accent-soft);
+  border-color: var(--cw-accent);
+}
+
 .cw-milestone-foot {
   display: flex;
   align-items: center;
@@ -3180,6 +3232,21 @@
 .cw-outing-bubble.is-photo .cw-outing-photo img { height: 154px; object-fit: cover; }
 .cw-outing-bubble.is-photo .cw-chip { font-size: 12px; padding: 3px 7px; }
 .cw-outing-bubble small { color: var(--cw-ink-2); font-size: 11.5px; }
+.cw-speech-segs { display: flex; flex-direction: column; gap: 4px; }
+.cw-speech-seg { overflow-wrap: anywhere; }
+.cw-speech-mood {
+  display: inline-block;
+  margin-inline-start: 6px;
+  border-radius: var(--cw-radius-md);
+  padding: 1px 6px;
+  font-size: 11px;
+  white-space: nowrap;
+  color: var(--cw-plum);
+  background: var(--cw-plum-soft);
+}
+.cw-speech-mood:is([data-mood="happy"], [data-mood="surprised"]) { color: var(--cw-amber); background: var(--cw-amber-soft); }
+.cw-speech-mood:is([data-mood="thinking"], [data-mood="sad"]) { color: var(--cw-slate); background: var(--cw-slate-soft); }
+.cw-speech-mood[data-mood="custom"] { color: var(--cw-sage); background: var(--cw-sage-soft); }
 .cw-outing-bubble.is-owner {
   align-self: flex-end;
   border-radius: 14px 3px 14px 14px;

@@ -35,7 +35,7 @@ import {
   type ComposeExtraRef,
 } from './compose.ts';
 import {
-  findGalleryRecord,
+  findGalleryRecord, hiddenGalleryPath,
   readGalleryRecords,
   readImggenSecrets,
   readImggenSettings,
@@ -402,7 +402,7 @@ function resolveFlexibleImageSource(
     candidates.push(resolve(dataDir, raw));
   }
   for (const cand of candidates) {
-    if (!existsSync(cand)) continue;
+    if (!existsSync(cand) || hiddenGalleryPath(dataDir, cand)) continue;
     try {
       const bytes = readFileSync(cand);
       const sniff = sniffStudioImage(bytes);
@@ -1222,7 +1222,7 @@ export async function executeStudioDraw(
 
     // 统一走单卡 FIFO 队列防止多任务并发撞车
     if (hooks?.queue) {
-      let captured: Awaited<ReturnType<typeof runCore>> | null = null;
+      const task: { captured?: Awaited<ReturnType<typeof runCore>> } = {};
       const { job, position, wait } = hooks.queue.enqueue(
         {
           profileId: profile.id,
@@ -1231,9 +1231,11 @@ export async function executeStudioDraw(
           prompt: rawPrompt,
           source: req.source ?? 'tool',
           isRedraw: Boolean(initImage),
+          comfyUrl: profile.comfyUrl || 'http://127.0.0.1:8188',
         },
         async (qCtx) => {
-          captured = await runCore(qCtx);
+          const captured = await runCore(qCtx);
+          task.captured = captured;
           return {
             recordIds: captured.savedItems.map((it) => it.record.id),
             filenames: captured.savedItems.map((it) => it.record.filename),
@@ -1242,6 +1244,7 @@ export async function executeStudioDraw(
         useAsync
           ? async (outcome) => {
               if (!hooks.onAsyncDone) return;
+              const captured = task.captured;
               if (outcome.ok && captured) {
                 const done = await prepareCompletedOutcome({
                   profile,
@@ -1263,7 +1266,7 @@ export async function executeStudioDraw(
                   jobId: outcome.job.id,
                   text: done.message,
                   blobs: done.blobs,
-                  meta: { jobId: outcome.job.id, filenames: outcome.result.filenames },
+                  meta: { jobId: outcome.job.id, recordIds: outcome.result.recordIds, filenames: outcome.result.filenames },
                 });
               } else if (!outcome.ok && !outcome.cancelled) {
                 await hooks.onAsyncDone({
@@ -1295,6 +1298,7 @@ export async function executeStudioDraw(
       }
 
       const settled = await wait;
+      const captured = task.captured;
       if (!settled.ok || !captured) {
         return {
           ok: false,
@@ -1484,7 +1488,12 @@ export async function executeStudioDraw(
           jobId,
           text: done.message,
           blobs: done.blobs,
-          meta: { jobId, backend: 'cloud', filenames: res.savedItems.map((it) => it.record.filename) },
+          meta: {
+            jobId,
+            backend: 'cloud',
+            recordIds: res.savedItems.map((it) => it.record.id),
+            filenames: res.savedItems.map((it) => it.record.filename),
+          },
         });
       } catch (err) {
         const errMsg = err instanceof Error ? err.message : String(err);

@@ -289,7 +289,8 @@ test('心理轨迹主动开口控制台 RPC：读取雷达、热保存设置与�
   };
   assert.equal(sent.ok, true);
   assert.equal(sent.delivered, true);
-  assert.equal(sent.overview.status.countToday, 1);
+  // 启动时可能已触发主动开口，试推只应增加一次，演练不占用次数。
+  assert.equal(sent.overview.status.countToday, initial.status.countToday + 1);
   const proactiveMsgs = pushedEvents.filter((e) => e.type === 'companion.proactive');
   assert.equal(proactiveMsgs.length, beforeCount + 1);
   assert.match(proactiveMsgs.at(-1)!.text, /bili_recommend/);

@@ -7,7 +7,7 @@ import type { JournalEntry } from '../store.ts';
 import { DINING_MODES, type DiningMealRecord } from '../dining/types.ts';
 import type { OutingTrip } from '../outing/types.ts';
 import type { StudioGalleryRecord } from '../studio/imggen-types.ts';
-import { readGalleryImageDataUrl } from '../studio/imggen-store.ts';
+import { isNeighborhoodPhoto, readGalleryImageDataUrl } from '../studio/imggen-store.ts';
 import { localParts } from '../time.ts';
 import type { MilestoneCard } from './types.ts';
 import { readWeatherHistory } from './weather-archive.ts';
@@ -24,6 +24,7 @@ export interface MonthBookExportInput {
   journal: JournalEntry[];
   milestones: MilestoneCard[];
   gallery: StudioGalleryRecord[];
+  neighborhoodEnabled?: boolean;
   meals?: DiningMealRecord[];
   outings?: OutingTrip[];
   /** HTML 格式是否内嵌图片 Data URL（默认 true）。 */
@@ -81,20 +82,20 @@ function parseIsoMs(raw: string | undefined, fallback: number): number {
 function formatLocalHm(iso: string, tz: string): string {
   const ms = Date.parse(iso);
   if (!Number.isFinite(ms)) return '';
-  const lp = localParts(ms, tz);
+  const lp = localParts(new Date(ms), tz);
   return `${String(lp.hour).padStart(2, '0')}:${String(lp.minute).padStart(2, '0')}`;
 }
 
 function formatLocalDate(iso: string, tz: string): string {
   const ms = Date.parse(iso);
   if (!Number.isFinite(ms)) return '';
-  return localParts(ms, tz).date;
+  return localParts(new Date(ms), tz).date;
 }
 
 function formatShortStamp(iso: string, tz: string): string {
   const ms = Date.parse(iso);
   if (!Number.isFinite(ms)) return '';
-  const lp = localParts(ms, tz);
+  const lp = localParts(new Date(ms), tz);
   return `${lp.date} ${String(lp.hour).padStart(2, '0')}:${String(lp.minute).padStart(2, '0')}`;
 }
 
@@ -179,7 +180,8 @@ export function buildMonthMemoryBook(input: MonthBookExportInput): MonthBookExpo
 
   // 2. 筛选当月常规照片（不含 Q 版贴纸、摆件或房间底图），统一按部署时区归日
   const allPhotosById = new Map<string, StudioGalleryRecord>();
-  for (const r of input.gallery ?? []) allPhotosById.set(r.id, r);
+  const visibleGallery = (input.gallery ?? []).filter(r => input.neighborhoodEnabled === true || !isNeighborhoodPhoto(r));
+  for (const r of visibleGallery) allPhotosById.set(r.id, r);
   const photoDateKey = (r: StudioGalleryRecord) => (
     Number.isFinite(r.createdAt) && r.createdAt > 0
       ? formatLocalDate(new Date(r.createdAt).toISOString(), input.tz)
@@ -193,7 +195,7 @@ export function buildMonthMemoryBook(input: MonthBookExportInput): MonthBookExpo
     ? `朝暮小灶 ${meals.length} 顿${diningCompanionCount ? ` · 共餐 ${diningCompanionCount} 次` : ''}`
     : '';
 
-  const monthPhotos = (input.gallery ?? [])
+  const monthPhotos = visibleGallery
     .filter((r) => (!r.category || r.category === 'photo') && photoDateKey(r).startsWith(`${month}-`))
     .sort((a, b) => a.createdAt - b.createdAt);
 
@@ -260,7 +262,7 @@ export function buildMonthMemoryBook(input: MonthBookExportInput): MonthBookExpo
   let embeddedImageCount = 0;
 
   const tryEmbedImage = (galleryId: string | undefined): string | null => {
-    if (!includeImages || !galleryId) return null;
+    if (!includeImages || !galleryId || !allPhotosById.has(galleryId)) return null;
     if (imageCache.has(galleryId)) return imageCache.get(galleryId) ?? null;
     if (embeddedImageCount >= maxImages) return null;
     if (deferImages) {
@@ -353,8 +355,9 @@ export function buildMonthMemoryBook(input: MonthBookExportInput): MonthBookExpo
         for (const meal of day.meals) {
           mdLines.push('- ' + mealLine(meal), '', '> ' + meal.postcard.replace(/\r?\n/g, ' '), '');
           for (const photo of meal.photos) {
-            const filename = allPhotosById.get(photo.id)?.filename ?? photo.id;
-            mdLines.push('![餐桌配图](' + encodeURIComponent(filename) + ')', '');
+            const visible = allPhotosById.get(photo.id);
+            if (!visible) continue;
+            mdLines.push('![餐桌配图](' + encodeURIComponent(visible.filename) + ')', '');
           }
         }
         if (day.photos.length > 0) {
@@ -444,18 +447,21 @@ export function buildMonthMemoryBook(input: MonthBookExportInput): MonthBookExpo
             <div class="journal-meta">漫游手账</div>
             <div class="journal-text">${escapeHtml(text)}</div>
           </div>`).join('')}
-        ${day.meals.map(meal => `
+        ${day.meals.map(meal => {
+          const visiblePhotos = meal.photos.filter(photo => allPhotosById.has(photo.id));
+          return `
           <div class="journal-block">
             <div class="journal-meta">当日食记 · ${escapeHtml(mealLine(meal))}</div>
             <div class="journal-text">${escapeHtml(meal.postcard)}</div>
-            ${meal.photos.length > 0 ? `<div class="photo-grid">${meal.photos.map(photo => {
+            ${visiblePhotos.length > 0 ? `<div class="photo-grid">${visiblePhotos.map(photo => {
               const url = imageCache.get(photo.id);
               const caption = photo.caption || allPhotosById.get(photo.id)?.filename || photo.id;
               if (!url) return `<div class="photo-cap">配图 · ${escapeHtml(caption)}</div>`;
               const idx = lbSeq++;
               return `<figure class="photo-card"><div class="photo-thumb-wrap"><img class="zoomable-img" src="${escapeHtml(url)}" alt="${escapeHtml(caption)}" data-lb-idx="${idx}" data-lb-title="${escapeHtml(`${day.date} · 当日食记`)}" data-lb-meta="${escapeHtml(mealLine(meal))}" data-lb-cap="${escapeHtml(caption)}" /></div><figcaption><div class="photo-cap">${escapeHtml(caption.slice(0, 64))}${caption.length > 64 ? '…' : ''}</div></figcaption></figure>`;
             }).join('')}</div>` : ''}
-          </div>`).join('')}
+          </div>`;
+        }).join('')}
         ${day.photos.length > 0 ? `
           <div class="photo-grid">
             ${day.photos.map((p) => {
