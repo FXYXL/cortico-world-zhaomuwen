@@ -1586,7 +1586,7 @@ export class MemoryStore {
     return this.removeWhere((record) => set.has(record.id));
   }
 
-  /** 人工编辑既有记忆记录（改正文/类型/日期/重要度/标签/感受/锁定状态）。 */
+  /** 编辑既有记忆记录（改正文/类型/日期/重要度/标签/感受/情绪/锁定状态；支持完整 id 或唯一前缀）。 */
   updateRecord(
     id: string,
     patch: {
@@ -1596,12 +1596,21 @@ export class MemoryStore {
       importance?: number;
       tags?: string[];
       howIFelt?: string;
+      userEmotion?: { label?: string; cause?: string; intensity?: number };
       pinned?: boolean;
       archived?: boolean;
+      reason?: string;
     },
   ): MemoryRecord | null {
     this.assertWritable();
-    const record = this.records.find((item) => item.id === id);
+    const key = String(id ?? '').trim();
+    if (!key) return null;
+    let record = this.records.find((item) => item.id === key);
+    if (!record) {
+      const hits = this.records.filter((item) => item.id.startsWith(key));
+      if (hits.length > 1) throw new Error('id 前缀命中多条记忆，请传更完整的 id');
+      record = hits[0];
+    }
     if (!record) return null;
     const prevText = record.text;
     if (typeof patch.text === 'string') {
@@ -1633,6 +1642,9 @@ export class MemoryStore {
       if (felt) nextDetails.howIFelt = felt;
       else delete nextDetails.howIFelt;
     }
+    if (patch.userEmotion && typeof patch.userEmotion === 'object') {
+      nextDetails.userEmotion = patch.userEmotion;
+    }
     if (typeof patch.pinned === 'boolean') {
       if (patch.pinned) nextDetails.pinned = true;
       else delete nextDetails.pinned;
@@ -1649,7 +1661,7 @@ export class MemoryStore {
         version: current + 1,
         text: record.text,
         observedAt: nowIso(),
-        reason: '面板手工修订',
+        reason: shortStr(patch.reason, 40) || '面板手工修订',
       });
       record.version = current + 1;
       record.versions = versions.slice(-20);

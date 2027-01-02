@@ -5,7 +5,7 @@
  */
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { fetchFullGalleryImage, getFullImageCache, getThumbCache, setThumbCache } from '../../utils/viewCache';
-import { Bell, BookOpen, Camera, Image as ImageIcon, Save, Search, Send, Sliders } from 'lucide-react';
+import { Bell, BookOpen, Camera, Check, Edit3, Image as ImageIcon, Save, Search, Send, Sliders, X } from 'lucide-react';
 import {
   formatFriendlyDay,
   formatLocalClock,
@@ -108,6 +108,12 @@ export function JournalView({ ctx, dashboard, loadingDashboard, refreshDashboard
   const [notice, setNotice] = useState<string>('');
   const [error, setError] = useState<string>('');
 
+  /** 手记卡片原地编辑状态 */
+  const [editingTs, setEditingTs] = useState<string | null>(null);
+  const [editKind, setEditKind] = useState<string>('');
+  const [editText, setEditText] = useState<string>('');
+  const [savingEdit, setSavingEdit] = useState<boolean>(false);
+
   /** 同日生图相册配图联动（不侵入 journal.jsonl 结构） */
   const [galleryByDay, setGalleryByDay] = useState<Record<string, StudioGalleryRecord[]>>({});
   const [galleryThumbs, setGalleryThumbs] = useState<Record<string, string>>({});
@@ -116,6 +122,33 @@ export function JournalView({ ctx, dashboard, loadingDashboard, refreshDashboard
   const [lightbox, setLightbox] = useState<{ url: string; record: StudioGalleryRecord } | null>(null);
 
   useEscapeClose(!!lightbox, () => setLightbox(null));
+  useEscapeClose(!lightbox && !!editingTs, () => {
+    if (!savingEdit) setEditingTs(null);
+  });
+
+  const startEditEntry = (entry: JournalEntry) => {
+    setEditingTs(entry.ts);
+    setEditKind(entry.kind || '日记');
+    setEditText(entry.text);
+    setError('');
+  };
+
+  const saveEditEntry = async (ts: string) => {
+    const clean = editText.trim();
+    if (!clean || savingEdit) return;
+    setSavingEdit(true);
+    setError('');
+    try {
+      await ctx.invoke('journal_update', [{ ts, kind: editKind.trim() || '日记', text: clean }]);
+      setEditingTs(null);
+      setNotice('已保存手记修改。');
+      refreshDashboard();
+    } catch (err) {
+      setError(toErrorMessage(err));
+    } finally {
+      setSavingEdit(false);
+    }
+  };
 
   useEffect(() => {
     if (showMail || !dashboard?.journal.length) return;
@@ -627,18 +660,76 @@ export function JournalView({ ctx, dashboard, loadingDashboard, refreshDashboard
                       )}
                     </div>
                   )}
-                  {list.map((entry, entryIdx) => (
-                    <article key={`${entry.ts}-${entryIdx}`} className="cw-card">
-                      <div className="cw-card-meta">
-                        <span className="cw-time">{formatLocalClock(entry.ts)}</span>
-                        <span className="cw-pill tone-accent">{entry.kind || '日常'}</span>
-                        <span className="cw-time" style={{ marginLeft: 'auto' }}>{entry.text.length} 字</span>
-                      </div>
-                      <p className="cw-prose">{entry.text}</p>
-                      <Whispers ctx={ctx} ts={entry.ts} petName={petName} comments={notes.get(entry.ts) ?? []}
-                        reload={() => setRevision(v => v + 1)} />
-                    </article>
-                  ))}
+                  {list.map((entry, entryIdx) => {
+                    const isEditing = editingTs === entry.ts;
+                    return (
+                      <article key={`${entry.ts}-${entryIdx}`} className="cw-card">
+                        <div className="cw-card-meta">
+                          <span className="cw-time">{formatLocalClock(entry.ts)}</span>
+                          <span className="cw-pill tone-accent">{entry.kind || '日常'}</span>
+                          <span className="cw-time" style={{ marginLeft: 'auto' }}>{entry.text.length} 字</span>
+                          {!isEditing && (
+                            <button
+                              type="button"
+                              className="cw-btn is-sm is-ghost"
+                              onClick={() => startEditEntry(entry)}
+                              title="修改这篇手记"
+                            >
+                              <Edit3 size={12} /> 编辑
+                            </button>
+                          )}
+                        </div>
+                        {isEditing ? (
+                          <div className="cw-stack-sm" style={{ gap: 8, marginTop: 6 }}>
+                            <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                              <span className="cw-time">分类</span>
+                              <input
+                                type="text"
+                                className="cw-input"
+                                value={editKind}
+                                maxLength={10}
+                                disabled={savingEdit}
+                                onChange={(e) => setEditKind(e.target.value)}
+                                style={{ width: 120 }}
+                              />
+                              <span className="cw-time" style={{ marginLeft: 'auto' }}>{editText.trim().length} 字</span>
+                            </div>
+                            <textarea
+                              className="cw-input"
+                              rows={5}
+                              maxLength={Math.max(maxChars, 4000)}
+                              autoFocus
+                              disabled={savingEdit}
+                              value={editText}
+                              onChange={(e) => setEditText(e.target.value)}
+                            />
+                            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 6 }}>
+                              <button
+                                type="button"
+                                className="cw-btn is-sm is-ghost"
+                                disabled={savingEdit}
+                                onClick={() => setEditingTs(null)}
+                              >
+                                <X size={12} /> 取消
+                              </button>
+                              <button
+                                type="button"
+                                className="cw-btn is-sm is-primary"
+                                disabled={savingEdit || !editText.trim()}
+                                onClick={() => void saveEditEntry(entry.ts)}
+                              >
+                                <Check size={12} /> {savingEdit ? '保存中…' : '保存修改'}
+                              </button>
+                            </div>
+                          </div>
+                        ) : (
+                          <p className="cw-prose">{entry.text}</p>
+                        )}
+                        <Whispers ctx={ctx} ts={entry.ts} petName={petName} comments={notes.get(entry.ts) ?? []}
+                          reload={() => setRevision(v => v + 1)} />
+                      </article>
+                    );
+                  })}
                 </div>
               </CollapsibleSection>
             );

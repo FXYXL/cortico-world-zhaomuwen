@@ -314,6 +314,43 @@ export function appendDayActual(
   return { actual, record, duplicate: false };
 }
 
+/** 修订某日单条实录的活动名或备注（支持完整 id 或唯一前缀，省略 id 修订当日最新一条）。 */
+export function updateDayActual(
+  dataDir: string,
+  date: string,
+  patch: { id?: string; activity?: string; note?: string },
+): { actual: DayActual; record: ActualActivityRecord } | null {
+  const actual = readDayActual(dataDir, date);
+  if (actual.done.length === 0) return null;
+  const rawId = cleanStr(patch.id, 64);
+  let idx = -1;
+  if (!rawId) {
+    idx = actual.done.length - 1;
+  } else {
+    idx = actual.done.findIndex((item) => item.id === rawId);
+    if (idx < 0) {
+      const hits = actual.done
+        .map((item, i) => ({ item, i }))
+        .filter(({ item }) => item.id.startsWith(rawId));
+      if (hits.length > 1) throw new Error('id 前缀命中多条实录，请传更完整的 id');
+      if (hits.length === 1) idx = hits[0].i;
+    }
+  }
+  if (idx < 0) return null;
+  const prev = actual.done[idx];
+  const nextActivity = patch.activity !== undefined ? cleanStr(patch.activity, 80) : prev.activity;
+  if (!nextActivity) throw new Error('实际活动名称不能为空');
+  const nextNote = patch.note !== undefined ? cleanStr(patch.note, 300) : prev.note;
+  const record: ActualActivityRecord = {
+    ...prev,
+    activity: nextActivity,
+    note: nextNote,
+  };
+  actual.done = actual.done.map((item, i) => (i === idx ? record : item));
+  writeDayActual(dataDir, actual);
+  return { actual, record };
+}
+
 /** 读取自定义日型列表（缺省返回内置 7 项）。 */
 export function readDayTypes(dataDir: string): DayTypeDef[] {
   const raw = readJsonStrict<unknown>(dayTypesFilePath(dataDir));

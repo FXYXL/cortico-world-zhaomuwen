@@ -96,3 +96,73 @@ export function readJournal(dir: string, limit = 5): JournalEntry[] {
     return [];
   }
 }
+
+/** 原子修订单篇手记正文或分类（严格保留原 ts 不变，保证批注与年鉴勾选不断链）。 */
+export function updateJournal(
+  dir: string,
+  patch: { ts?: string; text: string; kind?: string },
+): JournalEntry | null {
+  const cleanText = typeof patch.text === 'string' ? patch.text.trim() : '';
+  if (!cleanText) throw new Error('手记正文不能为空');
+  const file = journalPath(dir);
+  let rawLines: string[];
+  try {
+    rawLines = readFileSync(file, 'utf8').split(/\r?\n/).filter((l) => l.trim().length > 0);
+  } catch {
+    return null;
+  }
+  const entries: JournalEntry[] = [];
+  for (const line of rawLines) {
+    try {
+      const parsed = JSON.parse(line) as JournalEntry;
+      if (parsed && typeof parsed.text === 'string' && typeof parsed.ts === 'string') {
+        entries.push(parsed);
+      }
+    } catch {
+      // 跳过损坏半行
+    }
+  }
+  if (entries.length === 0) return null;
+
+  const targetTs = typeof patch.ts === 'string' ? patch.ts.trim() : '';
+  let targetIdx = -1;
+  if (!targetTs) {
+    targetIdx = entries.length - 1;
+  } else {
+    targetIdx = entries.findIndex((e) => e.ts === targetTs);
+    if (targetIdx < 0) {
+      const matches = entries
+        .map((e, i) => ({ e, i }))
+        .filter(({ e }) => e.ts.startsWith(targetTs));
+      if (matches.length > 1) {
+        throw new Error('匹配到多篇手记，请提供更完整的 ts 时间戳');
+      }
+      if (matches.length === 1) targetIdx = matches[0].i;
+    }
+  }
+  if (targetIdx < 0) return null;
+
+  const prev = entries[targetIdx];
+  const nextKind = typeof patch.kind === 'string' && patch.kind.trim()
+    ? patch.kind.trim().slice(0, 10)
+    : prev.kind;
+  const updated: JournalEntry = {
+    ts: prev.ts,
+    kind: nextKind || '日记',
+    text: cleanText,
+  };
+  entries[targetIdx] = updated;
+
+  ensureDir(dir);
+  const payload = entries.map((e) => JSON.stringify(e)).join('\n') + '\n';
+  const tmp = `${file}.tmp-${process.pid}-${randomUUID().slice(0, 8)}`;
+  writeFileSync(tmp, payload, 'utf8');
+  try {
+    renameSync(tmp, file);
+  } catch {
+    writeFileSync(file, payload, 'utf8');
+  } finally {
+    rmSync(tmp, { force: true });
+  }
+  return updated;
+}

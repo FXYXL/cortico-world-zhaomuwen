@@ -171,10 +171,11 @@ export const TOOL_SPECS: ToolSpec[] = [
   },
   {
     name: 'companion_journal',
-    description: '读写手记：write 记一篇，read 按日期、关键词和页码翻阅历史。',
+    description: '读写改手记：write 记一篇，update 修订正文或分类（可传 ts，省略改最新一篇），read 按日期、关键词和页码翻阅历史。',
     parameters: obj(
       {
-        action: { type: 'string', enum: ['write', 'read'] },
+        action: { type: 'string', enum: ['write', 'read', 'update'] },
+        ts: { type: 'string', description: 'update 时指定手记时间戳；省略则改最新一篇' },
         text: { type: 'string', description: '正文' },
         kind: { type: 'string', description: '日记/梦/事件，默认 日记' },
         ...dateRangeParams,
@@ -220,9 +221,10 @@ export const TOOL_SPECS: ToolSpec[] = [
   },
   {
     name: 'companion_remember',
-    description: '写入记忆（episode 经历/fact 事实/person 人物/thread 约定/self 自我/rule 硬规则）；同 subjectKey 更新版本。',
+    description: '写入或修订记忆（episode 经历/fact 事实/person 人物/thread 约定/self 自我/rule 硬规则）；传 id（8 位前缀）可直接订正既有记录，同 subjectKey 更新版本。',
     parameters: obj(
       {
+        id: { type: 'string', description: '修订既有记忆时传 id（8 位前缀即可）；省略为写入新记忆' },
         kind: { type: 'string', enum: ['episode', 'fact', 'person', 'thread', 'self', 'rule'] },
         text: { type: 'string', description: '完整独立的一句话' },
         scope: { type: 'string', description: '默认 main' },
@@ -241,7 +243,7 @@ export const TOOL_SPECS: ToolSpec[] = [
           },
         },
       },
-      ['kind', 'text'],
+      ['text'],
     ),
     tags: ['write'],
   },
@@ -389,10 +391,11 @@ export const TOOL_SPECS: ToolSpec[] = [
   },
   {
     name: 'companion_life_log',
-    description: '记录实际做过的事：record 记实录（remember=true 同步写入 episode）；list 查某日；skip_free 跳过今日剩余自由轻唤。',
+    description: '记录或修订实际做过的事：record 记实录（remember=true 同步写入 episode）；update 修订（可传 id，省略改当日最新一条）；list 查某日；skip_free 跳过今日剩余自由轻唤。',
     parameters: obj(
       {
-        action: { type: 'string', enum: ['record', 'list', 'skip_free'] },
+        action: { type: 'string', enum: ['record', 'list', 'update', 'skip_free'] },
+        id: { type: 'string', description: 'update 时的实录 id（8 位前缀即可）；省略改当日最新一条' },
         date: { type: 'string', description: 'YYYY-MM-DD' },
         activity: { type: 'string' },
         note: { type: 'string' },

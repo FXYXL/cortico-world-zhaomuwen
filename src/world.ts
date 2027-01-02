@@ -96,7 +96,7 @@ import { fetchWeather, weatherTrigger } from './weather.ts';
 import { fetchHolidays, fixedHolidays } from './holidays.ts';
 import { searchGitmem, workspaceFor } from './gitmem.ts';
 import {
-  MAIN_KEY, appendJournal, emptyProfile, ensureDir, journalPath, readJournal, readJson, writeJsonAtomic,
+  MAIN_KEY, appendJournal, emptyProfile, ensureDir, journalPath, readJournal, readJson, updateJournal, writeJsonAtomic,
   type JournalEntry, type Profile, type ProfileMap,
 } from './store.ts';
 import { formatLocal, hmToMinutes, humanSpan, inWindow, localParts, startOfLocalDayMs, type LocalParts } from './time.ts';
@@ -3344,6 +3344,18 @@ export class CompanionWorld implements World {
       }
     }
     if (method.startsWith('focus_')) return this.focusPanel(method, list[0]);
+    if (method === 'journal_update') {
+      const payload = (list[0] && typeof list[0] === 'object' ? list[0] : {}) as Record<string, unknown>;
+      const ts = trimText(payload.ts, 64);
+      const text = trimText(payload.text, Math.max(this.journalMaxChars(), 4000));
+      const kind = payload.kind !== undefined ? trimText(payload.kind, 10) : undefined;
+      if (!ts) throw new Error('缺少手记时间戳 ts');
+      if (!text) throw new Error('手记正文不能为空');
+      const updated = updateJournal(this.dataDir, { ts, text, ...(kind ? { kind } : {}) });
+      if (!updated) throw new Error('未找到对应的手记');
+      this.mind('action', `面板修订手记（${updated.kind}）：${updated.text.slice(0, 50)}`);
+      return { entry: updated };
+    }
     if (method.startsWith('journal_comment')) return this.journalNotesPanel(method, (list[0] ?? {}) as Record<string, unknown>);
     if (method === 'letters_list' || method.startsWith('letter_')) {
       return this.lettersPanel(method, (list[0] ?? {}) as Record<string, unknown>);
@@ -6723,8 +6735,19 @@ public static class IdleCheck {
       const text = trimText(args.text, this.journalMaxChars());
       if (!text) return '写日记需要 text。';
       const kind = trimText(args.kind, 10) || '日记';
-      appendJournal(this.dataDir, { ts: new Date().toISOString(), kind, text });
-      return `记下了（${kind}，${text.length} 字）。`;
+      const ts = new Date().toISOString();
+      appendJournal(this.dataDir, { ts, kind, text });
+      return `记下了（${kind}，${text.length} 字，ts=${ts}）。`;
+    }
+    if (action === 'update') {
+      const text = trimText(args.text, this.journalMaxChars());
+      if (!text) return '修订手记需要新的正文 text。';
+      const ts = trimText(args.ts, 64) || undefined;
+      const kind = args.kind !== undefined ? (trimText(args.kind, 10) || undefined) : undefined;
+      const updated = updateJournal(this.dataDir, { ts, text, kind });
+      if (!updated) return ts ? `没找到 ts=${ts} 对应的手记。` : '目前还没有可修订的手记。';
+      this.mind('action', `修订手记（${updated.kind}）：${updated.text.slice(0, 50)}`);
+      return `已修订手记（${updated.kind}，${updated.text.length} 字，ts=${updated.ts}）。`;
     }
     const { from, to } = historyDates(args);
     const { limit, offset } = historyPage(args, 3);
@@ -6739,7 +6762,7 @@ public static class IdleCheck {
     const page = rows.slice(offset, offset + limit);
     return [
       historyHeading('手记', '篇', rows.length, offset, page.length),
-      ...page.map(r => formatLocal(r.ts, this.tz()) + ' [' + r.kind + '] ' + r.text),
+      ...page.map(r => formatLocal(r.ts, this.tz()) + ' [' + r.kind + '] ' + r.text + ' (ts=' + r.ts + ')'),
     ].join('\n');
   }
 
@@ -6900,6 +6923,35 @@ public static class IdleCheck {
     if (!this.cfg().memoryEnabled) return '内置记忆已关闭（设置 → 朝暮温-夕拾温 → 内置记忆）。';
     const text = trimText(args.text, 600);
     if (!text) return '要记什么？text 不能为空。';
+    const targetId = trimText(args.id, 64);
+    if (targetId) {
+      const hasKind = args.kind !== undefined && args.kind !== null && String(args.kind).trim() !== '';
+      const nextKind = hasKind ? (String(args.kind) as MemoryKind) : undefined;
+      if (nextKind && !MEMORY_KINDS.includes(nextKind)) {
+        return this.fail(`kind 只能是 ${MEMORY_KINDS.join(' / ')}；没有 note/profile/relationship 这些旧写法。`);
+      }
+      const nextTags = Array.isArray(args.tags) ? args.tags.map((t) => trimText(t, 20)).filter(Boolean) : undefined;
+      const nextEmotion = args.userEmotion && typeof args.userEmotion === 'object'
+        ? (args.userEmotion as { label?: string; cause?: string; intensity?: number })
+        : undefined;
+      try {
+        const updated = this.memoryStore.updateRecord(targetId, {
+          text,
+          ...(nextKind ? { kind: nextKind } : {}),
+          ...(typeof args.importance === 'number' ? { importance: args.importance } : {}),
+          ...(nextTags !== undefined ? { tags: nextTags } : {}),
+          ...(typeof args.howIFelt === 'string' ? { howIFelt: trimText(args.howIFelt, 200) } : {}),
+          ...(nextEmotion ? { userEmotion: nextEmotion } : {}),
+          reason: '伴侣工具修订',
+        });
+        if (!updated) return this.fail(`没找到 id=${targetId} 对应的记忆，请先用 companion_recall 核对 id。`);
+        this.userModelCache = null;
+        this.mind('memory', `修订 ${updated.kind}：${updated.text}`, { memoryId: updated.id, kind: updated.kind });
+        return `已修订记忆（${updated.kind}，id ${updated.id.slice(0, 8)}，v${updated.version ?? 1}）。`;
+      } catch (err) {
+        return this.fail(err instanceof Error ? err.message : String(err));
+      }
+    }
     const kind = String(args.kind ?? 'fact') as MemoryKind;
     if (!MEMORY_KINDS.includes(kind)) {
       return this.fail(`kind 只能是 ${MEMORY_KINDS.join(' / ')}；没有 note/profile/relationship 这些旧写法。`);
@@ -6939,7 +6991,7 @@ public static class IdleCheck {
       memoryId: result.id,
       kind,
     });
-    return `记下了（${kind}）。`;
+    return `记下了（${kind}，id ${result.id.slice(0, 8)}）。`;
   }
 
   /** episode 没显式写 userEmotion 时，按文本做一次保守识别；只补空，不覆盖模型/手工标签。 */

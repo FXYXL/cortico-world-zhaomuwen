@@ -83,6 +83,7 @@ import {
   readDayPlan,
   readDayTypes,
   readLocalTodos,
+  updateDayActual,
   updateLocalTodo,
   writeCapabilities,
   writeDayActual,
@@ -1594,7 +1595,38 @@ export class LifeService {
       if (!page.length) return `${date} 共记下 ${actual.done.length} 件做过的事，offset=${offset} 已超出范围。`;
       const range = actual.done.length > page.length ? `（当前展示第 ${offset + 1}–${offset + page.length} 条，可调 limit/offset 查看其余）` : '';
       return `${date} 已记下 ${actual.done.length} 件做过的事${range}：\n`
-        + page.map((d) => `- ${d.hm} ${d.activity}${d.note ? `：${d.note}` : ''}`).join('\n');
+        + page.map((d) => `- ${d.hm} ${d.activity}${d.note ? `：${d.note}` : ''} — id ${d.id.slice(0, 8)}`).join('\n');
+    }
+
+    if (action === 'update') {
+      const date = isValidDateKey(String(args.date ?? '')) ? String(args.date) : p.date;
+      const id = cleanStr(args.id, 64) || undefined;
+      const hasActivity = args.activity !== undefined;
+      const hasNote = args.note !== undefined;
+      if (!hasActivity && !hasNote) throw new Error('修订实录请至少提供新的 activity 或 note');
+      const res = updateDayActual(this.host.dataDir, date, {
+        id,
+        ...(hasActivity ? { activity: String(args.activity ?? '') } : {}),
+        ...(hasNote ? { note: String(args.note ?? '') } : {}),
+      });
+      if (!res) return id ? `${date} 没找到 id=${id} 对应的实录。` : `${date} 还没有可修订的实录。`;
+      const { record } = res;
+      let syncedMemory = false;
+      if (record.rememberedId && this.host.cfg().memoryEnabled) {
+        const syncedText = record.note ? `${record.activity}：${record.note}` : record.activity;
+        const howIFelt = typeof args.howIFelt === 'string' ? cleanStr(args.howIFelt, 200) : undefined;
+        try {
+          syncedMemory = Boolean(this.host.memoryStore.updateRecord(record.rememberedId, {
+            text: syncedText,
+            ...(howIFelt !== undefined ? { howIFelt } : {}),
+            reason: '实录同步修订',
+          }));
+        } catch {
+          // 记忆可能已被人工归档或删除，不影响实录修订
+        }
+      }
+      this.host.mind('action', `修订实录：${record.activity}${record.note ? `（${record.note.slice(0, 60)}）` : ''}`);
+      return `已修订实录（${date} ${record.hm}，id ${record.id.slice(0, 8)}）：${record.activity}${record.note ? `——${record.note}` : ''}${syncedMemory ? '（关联记忆已同步更新）' : ''}。`;
     }
 
     if (action === 'skip_free') {
@@ -1624,7 +1656,7 @@ export class LifeService {
       rememberedId = res?.id;
     }
 
-    const { actual, duplicate } = appendDayActual(this.host.dataDir, p.date, {
+    const { actual, record, duplicate } = appendDayActual(this.host.dataDir, p.date, {
       at: now.getTime(),
       hm: nowHm,
       activity,
@@ -1638,7 +1670,7 @@ export class LifeService {
         ...(rememberedId ? { memoryId: rememberedId } : {}),
       });
     }
-    return `已记下实录：${nowHm} ${activity}${note ? `——${note}` : ''}（今日累计 ${actual.done.length} 条${rememberedId ? '，已同步沉淀进记忆' : ''}）。`;
+    return `已记下实录：${nowHm} ${activity}${note ? `——${note}` : ''}（id ${record.id.slice(0, 8)}，今日累计 ${actual.done.length} 条${rememberedId ? '，已同步沉淀进记忆' : ''}）。`;
   }
 
   async handleToolTodo(args: Record<string, unknown>): Promise<string> {
